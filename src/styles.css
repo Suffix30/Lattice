@@ -64,8 +64,10 @@
   }
 }
 
-/* MapLibre popups and controls, themed to match Lattice. */
-.maplibregl-popup-content {
+/* MapLibre popups and controls, themed to match Lattice. MapLibre's own stylesheet
+   loads from the lazy map chunk (after this file), so these are scoped to the popup's
+   class and the control's own classes to out-specify its light defaults. */
+.lattice-map-popup .maplibregl-popup-content {
   background: var(--color-surface);
   border: 1px solid var(--color-line);
   color: var(--color-fg);
@@ -73,14 +75,26 @@
   padding: 8px 10px;
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
 }
-.maplibregl-popup-tip {
-  border-top-color: var(--color-surface) !important;
-  border-bottom-color: var(--color-surface) !important;
+.lattice-map-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+.lattice-map-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+.lattice-map-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--color-surface);
 }
-.maplibregl-ctrl-attrib {
+.lattice-map-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+.lattice-map-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+.lattice-map-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--color-surface);
+}
+.lattice-map-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--color-surface);
+}
+.lattice-map-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--color-surface);
+}
+.maplibregl-ctrl.maplibregl-ctrl-attrib {
   background: color-mix(in srgb, var(--color-surface) 80%, transparent);
   color: var(--color-muted);
 }
-.maplibregl-ctrl-attrib a {
+.maplibregl-ctrl.maplibregl-ctrl-attrib a {
   color: var(--color-muted);
 }
