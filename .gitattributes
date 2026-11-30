@@ -1,0 +1,9 @@
+# Same line endings on every OS: Unix (LF) in the repo and in every checkout.
+* text=auto eol=lf
+
+# Binary files are never touched.
+*.png binary
+*.jpg binary
+*.ico binary
+*.woff binary
+*.woff2 binary

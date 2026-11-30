@@ -1,0 +1,1827 @@
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import {
+  Flame,
+  Globe,
+  ListTree,
+  LocateFixed,
+  Map as MapIcon,
+  Minus,
+  Pin,
+  Plus,
+  Radar,
+  RotateCw,
+  Search,
+  Share2,
+  SlidersHorizontal,
+  Snowflake,
+  Upload,
+  X,
+} from "lucide-react";
+import { parseScan } from "@/lib/graph/import";
+import { geolocateGraph } from "@/lib/geo/from-graph";
+import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
+import { haversineKm } from "@/lib/geo/distance";
+import { GeoInspector, GeoNodes } from "@/components/lattice/GeoPanels";
+import { geolocate, jitter } from "@/lib/geo/geoip";
+import { geolocateOnline } from "@/lib/geo/online";
+import type { GeoHost } from "@/lib/geo/types";
+import { ImportSection } from "@/components/lattice/ImportSection";
+import type { GlobeHandle } from "@/components/lattice/GlobeView";
+// three.js + globe.gl are heavy and only needed for the globe, so load them on demand.
+const GlobeView = lazy(() =>
+  import("@/components/lattice/GlobeView").then((m) => ({ default: m.GlobeView })),
+);
+import type { MapHandle } from "@/components/lattice/MapView";
+// maplibre-gl is heavy and only needed for the map, so load it on demand.
+const MapView = lazy(() =>
+  import("@/components/lattice/MapView").then((m) => ({ default: m.MapView })),
+);
+const MiniMap = lazy(() =>
+  import("@/components/lattice/MiniMap").then((m) => ({ default: m.MiniMap })),
+);
+import { RunTab, type MapMeta } from "@/components/lattice/RunTab";
+import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
+import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
+import {
+  ForceSim,
+  hitTest,
+  type Camera,
+  type Forces,
+  type SimNode,
+  DEFAULT_FORCES,
+} from "@/lib/graph/simulation";
+import type { GraphData, GraphNode, Kind } from "@/lib/graph/types";
+
+type Api = {
+  reheat: () => void;
+  toggleFreeze: () => void;
+  fit: () => void;
+  zoomBy: (factor: number) => void;
+  centerOn: (id: string, onlyIfHidden: boolean) => void;
+  toggleHold: (id: string) => boolean;
+  onChromeChange: () => void;
+  load: (data: GraphData) => void;
+  recolor: () => void;
+  setForces: (forces: Forces) => void;
+};
+
+const KINDS: Kind[] = ["host", "port", "web", "tech", "finding", "mail", "net"];
+
+/** The four things you can do, one per icon in the side bar. */
+type Section = "run" | "import" | "nodes" | "map";
+
+const SECTIONS: Array<{ id: Section; label: string; hint: string; icon: typeof Radar }> = [
+  { id: "run", label: "Run", hint: "Run a scan", icon: Radar },
+  { id: "import", label: "Import", hint: "Import a scan file", icon: Upload },
+  { id: "nodes", label: "Nodes", hint: "Search and browse what's on the map", icon: ListTree },
+  { id: "map", label: "Layout", hint: "Legend and layout controls", icon: SlidersHorizontal },
+];
+
+const PANEL = { min: 300, max: 760, initial: 420 };
+const DETAILS = { min: 280, max: 640, initial: 380 };
+/** The map always keeps at least this much width when panels are dragged wider. */
+const MAP_MIN = 360;
+
+function readPref<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writePref(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage can be off in private windows; the layout just won't be remembered.
+  }
+}
+
+export function LatticeApp() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  const heatRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef<HTMLSpanElement>(null);
+  const apiRef = useRef<Api | null>(null);
+  const wakeRef = useRef<() => void>(() => {});
+  const toggleHoldRef = useRef<(id: string) => void>(() => {});
+  const stateRef = useRef({
+    selectedId: null as string | null,
+    hoverId: null as string | null,
+    matchIds: null as Set<string> | null,
+    importOpen: false,
+    layoutOpen: false,
+    dockOpen: true,
+  });
+
+  const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
+  const [section, setSection] = useState<Section | null>(null);
+  const [panelW, setPanelW] = useState(PANEL.initial);
+  const [detailsW, setDetailsW] = useState(DETAILS.initial);
+  const [scansRunning, setScansRunning] = useState(0);
+  const [view, setView] = useState<"graph" | "globe" | "map">("graph");
+  const [geo, setGeo] = useState<GeoHost[]>([]);
+  const [geoSelId, setGeoSelId] = useState<string | null>(null);
+  const [spin, setSpin] = useState(true);
+  const globeRef = useRef<GlobeHandle>(null);
+  const mapViewRef = useRef<MapHandle>(null);
+  const [radiusOn, setRadiusOn] = useState(false);
+  const [radiusCenter, setRadiusCenter] = useState<{ lat: number; lon: number } | null>(null);
+  const [radiusKm, setRadiusKm] = useState(1500);
+  const [lookAt, setLookAt] = useState<{ lat: number; lon: number } | null>(null);
+  const shownGeo = useMemo(
+    () =>
+      radiusOn && radiusCenter
+        ? geo.filter(
+            (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
+          )
+        : geo,
+    [geo, radiusOn, radiusCenter, radiusKm],
+  );
+  const setCenter = (lat: number, lon: number) => {
+    setRadiusCenter({ lat, lon });
+    setRadiusOn(true);
+  };
+  const worldView = view === "globe" || view === "map";
+  const geoSel = geo.find((h) => h.id === geoSelId) ?? null;
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupNote, setLookupNote] = useState<string | null>(null);
+  const focusGeo = (host: GeoHost) => {
+    setGeoSelId(host.id);
+    if (view === "globe") globeRef.current?.focus(host.lat, host.lon, 0.6);
+    else mapViewRef.current?.flyTo(host.lat, host.lon);
+  };
+  /** Add a located host to the map, select it, and fly to it (switching to the map if needed). */
+  const plotHost = (host: GeoHost) => {
+    setGeo((prev) => {
+      const without = prev.filter((h) => h.id !== host.id);
+      return [...without, host];
+    });
+    setGeoSelId(host.id);
+    if (view === "globe") globeRef.current?.focus(host.lat, host.lon, 0.6);
+    else if (view === "map") mapViewRef.current?.flyTo(host.lat, host.lon);
+    else {
+      setView("map");
+      window.setTimeout(() => mapViewRef.current?.flyTo(host.lat, host.lon), 700);
+    }
+  };
+  /**
+   * Look up a single IP the person typed and drop it on the map. Tries the online service
+   * first for a city-level fix, then falls back to the offline country-level database.
+   */
+  async function lookupHost(ip: string) {
+    setLookupNote(null);
+    setLookupBusy(true);
+    try {
+      const online = await geolocateOnline(ip);
+      if (online) {
+        plotHost({
+          id: `geo:${ip}`,
+          ip,
+          lat: online.lat,
+          lon: online.lon,
+          label: ip,
+          city: online.city,
+          country: online.country,
+          org: online.org,
+          ports: [],
+        });
+        return;
+      }
+      const loc = await geolocate(ip);
+      if (!loc) {
+        setLookupNote(`Couldn't place ${ip}. It may be private, reserved, or not in the database.`);
+        return;
+      }
+      plotHost({
+        id: `geo:${ip}`,
+        ip,
+        lat: jitter(ip, loc.lat, 0.4),
+        lon: jitter(`${ip}x`, loc.lon, 0.4),
+        label: ip,
+        country: loc.cc,
+        ports: [],
+        notes: ["Country-level only — the city service didn't answer."],
+      });
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+  /** Find and plot this connection's public exit (the VPN exit, if one is on). */
+  async function locateConnection() {
+    setLookupNote(null);
+    setLookupBusy(true);
+    try {
+      const me = await geolocateOnline();
+      if (!me) {
+        setLookupNote("Couldn't reach the location service. Check your connection and try again.");
+        return;
+      }
+      const where = [me.city, me.country].filter(Boolean).join(", ");
+      plotHost({
+        id: `geo:me`,
+        ip: me.ip,
+        lat: me.lat,
+        lon: me.lon,
+        label: "Your connection",
+        city: me.city,
+        country: me.country,
+        org: me.org,
+        ports: [],
+        notes: [`Your public exit is ${me.ip}${where ? ` — ${where}` : ""}.`],
+      });
+    } finally {
+      setLookupBusy(false);
+    }
+  }
+  const [draft, setDraft] = useState("");
+  const [importNote, setImportNote] = useState<string | null>(null);
+  const [forces, setForces] = useState<Forces>(DEFAULT_FORCES);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [focusSearch, setFocusSearch] = useState(0);
+  const [frozen, setFrozen] = useState(false);
+  const [holds, setHolds] = useState<Set<string>>(() => new Set());
+
+  const matches = useMemo(() => searchNodes(graph.nodes, query), [graph, query]);
+  const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
+
+  stateRef.current.selectedId = selectedId;
+  stateRef.current.matchIds = matches ? new Set(matches.map((m) => m.id)) : null;
+  stateRef.current.importOpen = section !== null;
+
+  // Remember the open section and panel sizes between visits.
+  useEffect(() => {
+    setSection(readPref<Section | null>("lattice.section", null));
+    setPanelW(readPref("lattice.panelWidth", PANEL.initial));
+    setDetailsW(readPref("lattice.detailsWidth", DETAILS.initial));
+  }, []);
+  useEffect(() => writePref("lattice.section", section), [section]);
+  useEffect(() => writePref("lattice.panelWidth", panelW), [panelW]);
+  useEffect(() => writePref("lattice.detailsWidth", detailsW), [detailsW]);
+
+  // "/" opens Nodes and puts the cursor in its search box.
+  useEffect(() => {
+    if (focusSearch) searchRef.current?.focus();
+  }, [focusSearch]);
+
+  useEffect(() => {
+    apiRef.current?.onChromeChange();
+    wakeRef.current();
+  }, [selectedId, query]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    if (!ctx) return;
+
+    const sim = new ForceSim(EMPTY_GRAPH);
+    sim.settle();
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let cam: Camera = { x: 0, y: 0, k: 1 };
+    let camAnim: { from: Camera; to: Camera; t0: number; dur: number } | null = null;
+    let palette: Palette = readPalette(canvas.parentElement);
+    const view = { w: 1, h: 1, dpr: 1 };
+    let userMoved = false;
+    let fitted = false;
+    let running = false;
+    let raf = 0;
+    let mode: "none" | "pan" | "drag" | "pinch" = "none";
+    let dragNode: SimNode | null = null;
+    let moved = 0;
+    let last = { x: 0, y: 0 };
+    let pinchDist = 1;
+    let pinchMid = { x: 0, y: 0 };
+    const pts = new Map<number, { x: number; y: number }>();
+
+    const resize = () => {
+      const rect = canvas.getBoundingClientRect();
+      const prevW = view.w;
+      const prevH = view.h;
+      view.w = Math.max(1, rect.width);
+      view.h = Math.max(1, rect.height);
+      if (fitted && prevW > 1 && prevH > 1) {
+        // Keep the spot in the middle of the view in the middle, and scale with the
+        // area so opening then closing a panel lands back where you were.
+        const wx = (prevW / 2 - cam.x) / cam.k;
+        const wy = (prevH / 2 - cam.y) / cam.k;
+        cam.k = clamp(cam.k * Math.sqrt((view.w * view.h) / (prevW * prevH)), 0.22, 3.4);
+        cam.x = view.w / 2 - wx * cam.k;
+        cam.y = view.h / 2 - wy * cam.k;
+      }
+      view.dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(view.w * view.dpr);
+      canvas.height = Math.round(view.h * view.dpr);
+    };
+
+    // Panels sit beside the map now, so it only needs breathing room at the edges.
+    const pads = () => ({ top: 24, bottom: 24, left: 24, right: 24 });
+
+    const cameraForFit = (): Camera => {
+      // Nothing to frame yet: keep the origin in the middle of the view.
+      if (!sim.nodes.length) return { k: 1, x: view.w / 2, y: view.h / 2 };
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const n of sim.nodes) {
+        minX = Math.min(minX, n.x - n.r - 36);
+        minY = Math.min(minY, n.y - n.r - 20);
+        maxX = Math.max(maxX, n.x + n.r + 36);
+        maxY = Math.max(maxY, n.y + n.r + 42);
+      }
+      const p = pads();
+      const bw = Math.max(80, maxX - minX);
+      const bh = Math.max(80, maxY - minY);
+      const availW = Math.max(48, view.w - p.left - p.right);
+      const availH = Math.max(48, view.h - p.top - p.bottom);
+      const k = clamp(Math.min(availW / bw, availH / bh), 0.22, 1.65);
+      const sx = p.left + availW / 2;
+      const sy = p.top + availH / 2;
+      return { k, x: sx - ((minX + maxX) / 2) * k, y: sy - ((minY + maxY) / 2) * k };
+    };
+
+    const wake = () => {
+      if (running) return;
+      running = true;
+      raf = requestAnimationFrame(frame);
+    };
+    wakeRef.current = wake;
+
+    const paint = () => {
+      const status = sim.frozen
+        ? "Frozen"
+        : sim.dragging
+          ? "Dragging"
+          : sim.alpha > 0.02
+            ? "Cooling"
+            : "Settled";
+      if (statusRef.current) {
+        statusRef.current.textContent = `${sim.nodes.length} nodes · ${sim.links.length} links · ${status}`;
+      }
+      if (heatRef.current)
+        heatRef.current.style.width = `${Math.round(Math.min(1, sim.alpha) * 100)}%`;
+      if (zoomRef.current) zoomRef.current.textContent = `${Math.round(cam.k * 100)}%`;
+      drawGraph(ctx, {
+        sim,
+        cam,
+        width: view.w,
+        height: view.h,
+        dpr: view.dpr,
+        palette,
+        selectedId: stateRef.current.selectedId,
+        hoverId: stateRef.current.hoverId,
+        matchIds: stateRef.current.matchIds,
+      });
+    };
+
+    function frame(now: number) {
+      let again = false;
+      if (camAnim) {
+        const u = Math.min(1, (now - camAnim.t0) / camAnim.dur);
+        const e = 1 - (1 - u) ** 3;
+        cam.x = camAnim.from.x + (camAnim.to.x - camAnim.from.x) * e;
+        cam.y = camAnim.from.y + (camAnim.to.y - camAnim.from.y) * e;
+        cam.k = camAnim.from.k + (camAnim.to.k - camAnim.from.k) * e;
+        if (u >= 1) camAnim = null;
+        else again = true;
+      }
+      if (sim.tick()) again = true;
+      // Until you pan or zoom yourself, the camera keeps the whole map framed as it moves.
+      if (!userMoved && fitted && !camAnim && !sim.dragging && sim.alpha > 0.002) {
+        const target = cameraForFit();
+        cam.x += (target.x - cam.x) * 0.18;
+        cam.y += (target.y - cam.y) * 0.18;
+        cam.k += (target.k - cam.k) * 0.18;
+      }
+      paint();
+      if (again || sim.alpha > 0.0015 || sim.dragging || mode !== "none") {
+        raf = requestAnimationFrame(frame);
+      } else {
+        running = false;
+      }
+    }
+
+    const snapFit = () => {
+      const next = cameraForFit();
+      cam = next;
+      camAnim = null;
+      fitted = true;
+      wake();
+    };
+
+    const animateTo = (target: Camera) => {
+      if (reduced || !fitted) {
+        cam.x = target.x;
+        cam.y = target.y;
+        cam.k = target.k;
+        fitted = true;
+        camAnim = null;
+        wake();
+        return;
+      }
+      camAnim = { from: { ...cam }, to: target, t0: performance.now(), dur: 320 };
+      wake();
+    };
+
+    const toWorld = (sx: number, sy: number) => ({
+      x: (sx - cam.x) / cam.k,
+      y: (sy - cam.y) / cam.k,
+    });
+
+    const local = (e: { clientX: number; clientY: number }) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    };
+
+    const zoomAt = (sx: number, sy: number, nextK: number) => {
+      const k = clamp(nextK, 0.22, 3.4);
+      const wx = (sx - cam.x) / cam.k;
+      const wy = (sy - cam.y) / cam.k;
+      cam.k = k;
+      cam.x = sx - wx * k;
+      cam.y = sy - wy * k;
+      userMoved = true;
+      camAnim = null;
+      wake();
+    };
+
+    const endDrag = () => {
+      if (!dragNode) return;
+      sim.dragging = false;
+      if (dragNode.held) {
+        dragNode.fx = dragNode.x;
+        dragNode.fy = dragNode.y;
+      } else {
+        dragNode.fx = null;
+        dragNode.fy = null;
+      }
+      dragNode = null;
+    };
+
+    apiRef.current = {
+      reheat: () => {
+        sim.reheat();
+        setFrozen(false);
+        wake();
+      },
+      toggleFreeze: () => {
+        if (sim.frozen) {
+          sim.frozen = false;
+          sim.alpha = 0;
+          setFrozen(false);
+        } else {
+          endDrag();
+          mode = "none";
+          sim.freeze();
+          setFrozen(true);
+        }
+        wake();
+      },
+      fit: () => {
+        // Fit also turns framing back on, so later panel changes and reheats stay framed.
+        userMoved = false;
+        animateTo(cameraForFit());
+      },
+      zoomBy: (factor) => {
+        const p = pads();
+        zoomAt(
+          p.left + (view.w - p.left - p.right) / 2,
+          p.top + (view.h - p.top - p.bottom) / 2,
+          cam.k * factor,
+        );
+      },
+      centerOn: (id, onlyIfHidden) => {
+        const n = sim.byId.get(id);
+        if (!n) return;
+        const sx = n.x * cam.k + cam.x;
+        const sy = n.y * cam.k + cam.y;
+        const p = pads();
+        const hidden = sx < p.left || sx > view.w - p.right || sy < p.top || sy > view.h - p.bottom;
+        if (onlyIfHidden && !hidden) return;
+        const k = clamp(Math.max(cam.k, 1), 0.22, 3.4);
+        const cx = (p.left + view.w - p.right) / 2;
+        const cy = (p.top + view.h - p.bottom) / 2;
+        userMoved = true;
+        animateTo({ k, x: cx - n.x * k, y: cy - n.y * k });
+      },
+      toggleHold: (id) => sim.toggleHold(id),
+      load: (data) => {
+        endDrag();
+        mode = "none";
+        sim.replace(data);
+        setFrozen(false);
+        userMoved = false;
+        palette = readPalette(canvas.parentElement);
+        snapFit();
+      },
+      recolor: () => {
+        palette = readPalette(canvas.parentElement);
+        wake();
+      },
+      setForces: (next) => {
+        sim.setForces(next);
+        wake();
+      },
+      onChromeChange: () => {
+        if (!userMoved) {
+          if (!fitted) snapFit();
+          else animateTo(cameraForFit());
+        } else wake();
+      },
+    };
+
+    const pick = (sx: number, sy: number) => {
+      const w = toWorld(sx, sy);
+      return hitTest(sim, w.x, w.y, cam.k, [stateRef.current.hoverId, stateRef.current.selectedId]);
+    };
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      canvas.setPointerCapture(e.pointerId);
+      const p = local(e);
+      pts.set(e.pointerId, p);
+      moved = 0;
+      if (pts.size >= 2) {
+        endDrag();
+        const arr = [...pts.values()];
+        mode = "pinch";
+        pinchDist = Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y) || 1;
+        pinchMid = { x: (arr[0].x + arr[1].x) / 2, y: (arr[0].y + arr[1].y) / 2 };
+        return;
+      }
+      const hit = pick(p.x, p.y);
+      if (hit) {
+        mode = "drag";
+        dragNode = hit;
+        setSelectedId(hit.id);
+        if (!sim.frozen) {
+          hit.fx = hit.x;
+          hit.fy = hit.y;
+          sim.dragging = true;
+          sim.alpha = Math.max(sim.alpha, 0.42);
+        }
+      } else {
+        mode = "pan";
+        dragNode = null;
+      }
+      last = p;
+      canvas.style.cursor = "grabbing";
+      wake();
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const p = local(e);
+      if (!pts.has(e.pointerId) && mode === "none") {
+        const hit = pick(p.x, p.y);
+        const next = hit?.id ?? null;
+        canvas.style.cursor = hit ? "pointer" : "grab";
+        if (stateRef.current.hoverId !== next) {
+          stateRef.current.hoverId = next;
+          wake();
+        }
+        return;
+      }
+      if (!pts.has(e.pointerId)) return;
+      const prev = pts.get(e.pointerId)!;
+      moved += Math.hypot(p.x - prev.x, p.y - prev.y);
+      pts.set(e.pointerId, p);
+
+      if (mode === "pinch" && pts.size >= 2) {
+        const arr = [...pts.values()];
+        const dist = Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y) || 1;
+        const mid = { x: (arr[0].x + arr[1].x) / 2, y: (arr[0].y + arr[1].y) / 2 };
+        cam.x += mid.x - pinchMid.x;
+        cam.y += mid.y - pinchMid.y;
+        const k = clamp(cam.k * (dist / pinchDist), 0.22, 3.4);
+        const wx = (mid.x - cam.x) / cam.k;
+        const wy = (mid.y - cam.y) / cam.k;
+        cam.k = k;
+        cam.x = mid.x - wx * k;
+        cam.y = mid.y - wy * k;
+        pinchDist = dist;
+        pinchMid = mid;
+        userMoved = true;
+        camAnim = null;
+        wake();
+        return;
+      }
+      if (mode === "drag" && dragNode) {
+        const w = toWorld(p.x, p.y);
+        dragNode.x = w.x;
+        dragNode.y = w.y;
+        dragNode.vx = 0;
+        dragNode.vy = 0;
+        if (!sim.frozen) {
+          dragNode.fx = w.x;
+          dragNode.fy = w.y;
+          sim.dragging = true;
+          sim.alpha = Math.max(sim.alpha, 0.42);
+        } else if (dragNode.held) {
+          dragNode.fx = w.x;
+          dragNode.fy = w.y;
+        }
+        if (moved > 3) userMoved = true;
+        wake();
+        return;
+      }
+      if (mode === "pan") {
+        cam.x += p.x - last.x;
+        cam.y += p.y - last.y;
+        last = p;
+        if (moved > 3) {
+          userMoved = true;
+          camAnim = null;
+        }
+        wake();
+      }
+    };
+
+    const onPointerUp = (e: PointerEvent) => {
+      pts.delete(e.pointerId);
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      if (pts.size >= 2) return;
+      if (pts.size === 1) {
+        mode = "pan";
+        endDrag();
+        const only = [...pts.values()][0];
+        last = only;
+        return;
+      }
+      if (mode === "pan" && moved < 5) setSelectedId(null);
+      endDrag();
+      mode = "none";
+      const p = local(e);
+      const hit = pick(p.x, p.y);
+      stateRef.current.hoverId = hit?.id ?? null;
+      canvas.style.cursor = hit ? "pointer" : "grab";
+      wake();
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const p = local(e);
+      const factor = Math.exp(-e.deltaY * 0.0014);
+      zoomAt(p.x, p.y, cam.k * factor);
+    };
+
+    const onDbl = (e: MouseEvent) => {
+      const p = local(e);
+      const hit = pick(p.x, p.y);
+      if (hit) toggleHoldRef.current(hit.id);
+    };
+
+    const onKey = (e: KeyboardEvent) => {
+      const typing =
+        e.target instanceof HTMLElement &&
+        (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
+      if (e.key === "Escape") {
+        setSelectedId(null);
+        return;
+      }
+      // Leave browser shortcuts (Ctrl/Cmd+F, Ctrl+R, Ctrl+0) to the browser.
+      if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        setSection("nodes");
+        setFocusSearch((n) => n + 1);
+      } else if (e.key === "r" || e.key === "R") {
+        apiRef.current?.reheat();
+      } else if (e.key === "f" || e.key === "F") {
+        apiRef.current?.toggleFreeze();
+      } else if (e.key === "0") {
+        apiRef.current?.fit();
+      }
+    };
+
+    resize();
+    snapFit();
+    palette = readPalette(canvas.parentElement);
+    paint();
+
+    const ro = new ResizeObserver(() => {
+      resize();
+      if (!userMoved) snapFit();
+      else wake();
+    });
+    ro.observe(canvas);
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointermove", onPointerMove);
+    canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
+    canvas.addEventListener("wheel", onWheel, { passive: false });
+    canvas.addEventListener("dblclick", onDbl);
+    window.addEventListener("keydown", onKey);
+    const onFonts = () => {
+      palette = readPalette(canvas.parentElement);
+      wake();
+    };
+    document.fonts?.ready.then(onFonts).catch(() => {});
+
+    return () => {
+      cancelAnimationFrame(raf);
+      running = false;
+      wakeRef.current = () => {};
+      apiRef.current = null;
+      ro.disconnect();
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("dblclick", onDbl);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  function toggleHold(id: string) {
+    const on = apiRef.current?.toggleHold(id);
+    if (on == null) return;
+    setHolds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    wakeRef.current();
+  }
+  toggleHoldRef.current = toggleHold;
+
+  function selectFromSearch(id: string) {
+    setSelectedId(id);
+    apiRef.current?.centerOn(id, false);
+  }
+
+  function selectNeighbor(id: string) {
+    setSelectedId(id);
+    apiRef.current?.centerOn(id, true);
+  }
+
+  function applyGraph(next: GraphData) {
+    setGraph(next);
+    setSelectedId(null);
+    setQuery("");
+    setHolds(new Set());
+    setFrozen(false);
+    apiRef.current?.load(next);
+  }
+
+  function tune(next: Forces) {
+    setForces(next);
+    apiRef.current?.setForces(next);
+  }
+
+  function mapText(text: string, meta?: MapMeta): boolean {
+    // Shodan / Censys / geo-CSV exports carry their own coordinates — use them straight.
+    if (looksLikeExposure(text)) {
+      const ex = parseExposure(text);
+      if (!ex.ok) {
+        setImportNote(ex.error);
+        return false;
+      }
+      setImportNote(`${ex.source} · ${ex.note}`);
+      applyGraph(meta ? { ...ex.graph, ...meta } : ex.graph);
+      setGeo(ex.geo);
+      setGeoSelId(null);
+      setView(ex.geo.length > 0 ? "map" : "graph");
+      return true;
+    }
+    const result = parseScan(text);
+    if (!result.ok) {
+      setImportNote(result.error);
+      return false;
+    }
+    setImportNote(`${result.format === "nmap" ? "nmap XML" : "BBOT events"} · ${result.note}`);
+    const graph = meta ? { ...result.graph, ...meta } : result.graph;
+    applyGraph(graph);
+    // The scan type picks the view: public (out in the world) hosts go on the map,
+    // a private network stays on the graph.
+    void geolocateGraph(graph).then(({ hosts }) => {
+      setGeo(hosts);
+      setGeoSelId(null);
+      setView(hosts.length > 0 ? "map" : "graph");
+    });
+    return true;
+  }
+
+  /** Click a side-bar icon to open its section; click it again to close the panel. */
+  function toggleSection(next: Section) {
+    setSection((cur) => (cur === next ? null : next));
+  }
+
+  const onScanActivity = useCallback((n: number) => setScansRunning(n), []);
+  const empty = graph.nodes.length === 0;
+  // Each panel can grow only until the map would drop below its minimum width.
+  const room = (other: number) =>
+    typeof window === "undefined" ? 9999 : window.innerWidth - 64 - other - MAP_MIN;
+  const panelMax = Math.max(PANEL.min, Math.min(PANEL.max, room(selected ? detailsW : 0)));
+  const detailsMax = Math.max(DETAILS.min, Math.min(DETAILS.max, room(section ? panelW : 0)));
+  const sectionInfo = SECTIONS.find((s) => s.id === section);
+
+  return (
+    <main className="flex h-dvh w-full flex-col overflow-hidden bg-bg text-fg sm:flex-row">
+      <p className="sr-only" aria-live="polite">
+        {selected ? `Selected ${selected.label}, ${selected.role}.` : "No node selected."}
+        {matches ? ` ${matches.length} ${matches.length === 1 ? "match" : "matches"}.` : ""}
+      </p>
+
+      {/* Side bar: one icon per section. Phones get it as a bottom tab bar. */}
+      <nav
+        aria-label="Sections"
+        className="order-last flex shrink-0 items-center justify-around border-t border-line bg-surface px-2 py-1 sm:order-none sm:w-16 sm:flex-col sm:justify-start sm:gap-1 sm:border-t-0 sm:border-r sm:px-0 sm:py-3"
+      >
+        <span
+          className="font-display mb-3 hidden text-xl leading-none text-fg sm:block"
+          aria-hidden
+        >
+          L
+        </span>
+        {SECTIONS.map((s) => {
+          const Icon = s.icon;
+          const on = section === s.id;
+          return (
+            <button
+              key={s.id}
+              type="button"
+              aria-pressed={on}
+              title={s.hint}
+              onClick={() => toggleSection(s.id)}
+              className={
+                "relative flex h-14 w-16 flex-col items-center justify-center gap-1 rounded-xl text-[11px] sm:w-14 " +
+                (on ? "bg-surface-2 text-fg" : "text-muted hover:bg-surface-2 hover:text-fg")
+              }
+            >
+              <span
+                aria-hidden
+                className={
+                  "absolute top-2 left-0 hidden h-10 w-0.5 rounded-full sm:block " +
+                  (on ? "bg-accent" : "bg-transparent")
+                }
+              />
+              <Icon className={"size-5" + (on ? " text-accent" : "")} />
+              {s.label}
+              {s.id === "run" && scansRunning > 0 && (
+                <span
+                  className="absolute top-2 right-3 size-2 animate-pulse rounded-full bg-accent"
+                  aria-label={`${scansRunning} ${scansRunning === 1 ? "scan" : "scans"} running`}
+                />
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 p-2 sm:flex-row sm:gap-0 sm:p-3">
+        {/* Section panel. Always mounted so a running scan keeps going while it's closed. */}
+        <aside
+          aria-label={sectionInfo ? sectionInfo.hint : undefined}
+          style={{ "--w": `${Math.min(panelW, panelMax)}px` } as React.CSSProperties}
+          className={
+            "@container flex max-h-[48dvh] min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface sm:max-h-none sm:w-(--w)" +
+            (section ? "" : " hidden") +
+            // On a phone, let node details take the space instead of stacking three panels.
+            (selected ? " max-sm:hidden" : "")
+          }
+        >
+          <div className="flex h-12 shrink-0 items-center justify-between border-b border-line pr-1 pl-4">
+            <h2 className="font-display text-lg text-fg">{sectionInfo?.hint}</h2>
+            <button
+              type="button"
+              aria-label="Close panel"
+              title="Close panel"
+              onClick={() => setSection(null)}
+              className="grid size-10 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-fg"
+            >
+              <X className="size-4" />
+            </button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+            <RunTab
+              visible={section === "run"}
+              active={section === "run"}
+              onMap={mapText}
+              onActivity={onScanActivity}
+            />
+            {section === "import" && (
+              <ImportSection
+                draft={draft}
+                onDraft={setDraft}
+                note={importNote}
+                onNote={setImportNote}
+                onMap={mapText}
+              />
+            )}
+            {section === "nodes" &&
+              (worldView ? (
+                <GeoNodes
+                  hosts={geo}
+                  query={query}
+                  onQuery={(q) => {
+                    setQuery(q);
+                    setLookupNote(null);
+                  }}
+                  selectedId={geoSelId}
+                  onSelect={focusGeo}
+                  onLookup={lookupHost}
+                  onLocateMe={locateConnection}
+                  lookupBusy={lookupBusy}
+                  note={lookupNote}
+                  inputRef={searchRef}
+                />
+              ) : (
+                <NodesSection
+                  graph={graph}
+                  query={query}
+                  onQuery={setQuery}
+                  matches={matches}
+                  selectedId={selectedId}
+                  onSelect={selectFromSearch}
+                  inputRef={searchRef}
+                />
+              ))}
+            {section === "map" && <MapSection graph={graph} forces={forces} onForces={tune} />}
+          </div>
+        </aside>
+        {section && (
+          <Divider
+            label="Resize the panel"
+            value={Math.min(panelW, panelMax)}
+            min={PANEL.min}
+            max={panelMax}
+            initial={PANEL.initial}
+            direction={1}
+            onChange={setPanelW}
+          />
+        )}
+
+        {/* The map (graph or globe), with its own toolbar above it. */}
+        <section className="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-bg">
+          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line pr-1.5 pl-2">
+            <div
+              className="flex items-center rounded-full border border-line p-0.5"
+              role="radiogroup"
+              aria-label="View"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={view === "graph"}
+                title="Graph view"
+                onClick={() => setView("graph")}
+                className={
+                  "grid size-8 place-items-center rounded-full " +
+                  (view === "graph" ? "bg-accent text-accent-ink" : "text-muted hover:text-fg")
+                }
+              >
+                <Share2 className="size-4" />
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={view === "globe"}
+                title="Globe view"
+                onClick={() => setView("globe")}
+                className={
+                  "grid size-8 place-items-center rounded-full " +
+                  (view === "globe" ? "bg-accent text-accent-ink" : "text-muted hover:text-fg")
+                }
+              >
+                <Globe className="size-4" />
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={view === "map"}
+                title="Map view"
+                onClick={() => setView("map")}
+                className={
+                  "grid size-8 place-items-center rounded-full " +
+                  (view === "map" ? "bg-accent text-accent-ink" : "text-muted hover:text-fg")
+                }
+              >
+                <MapIcon className="size-4" />
+              </button>
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm leading-tight text-fg">
+                {view === "graph" ? graph.title : view === "globe" ? "Globe" : "Map"}
+              </p>
+              <p
+                ref={statusRef}
+                className="truncate text-[11px] leading-tight text-muted tabular-nums"
+              >
+                {view === "graph"
+                  ? `${graph.nodes.length} nodes · ${graph.links.length} links · Settled`
+                  : `${geo.length} located ${geo.length === 1 ? "host" : "hosts"}`}
+              </p>
+            </div>
+            {view === "graph" ? (
+              <>
+                <div
+                  className="hidden h-1 w-16 overflow-hidden rounded-full bg-line md:block"
+                  title="Layout activity"
+                >
+                  <div ref={heatRef} className="h-full w-0 rounded-full bg-accent" />
+                </div>
+                <ToolButton
+                  label="Reheat"
+                  title="Let the layout move again (R)"
+                  onClick={() => apiRef.current?.reheat()}
+                >
+                  <Flame className="size-4" />
+                </ToolButton>
+                <ToolButton
+                  label={frozen ? "Frozen" : "Freeze"}
+                  title="Freeze or resume the layout (F)"
+                  pressed={frozen}
+                  onClick={() => apiRef.current?.toggleFreeze()}
+                >
+                  <Snowflake className="size-4" />
+                </ToolButton>
+                <ToolButton
+                  label="Fit"
+                  title="Fit the whole map (0)"
+                  onClick={() => apiRef.current?.fit()}
+                >
+                  <LocateFixed className="size-4" />
+                </ToolButton>
+                <div className="flex items-center rounded-full border border-line">
+                  <button
+                    type="button"
+                    aria-label="Zoom out"
+                    title="Zoom out"
+                    onClick={() => apiRef.current?.zoomBy(1 / 1.2)}
+                    className="grid size-9 place-items-center rounded-full text-fg hover:bg-surface-2"
+                  >
+                    <Minus className="size-4" />
+                  </button>
+                  <span
+                    ref={zoomRef}
+                    className="w-10 text-center text-[11px] text-muted tabular-nums"
+                  >
+                    100%
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Zoom in"
+                    title="Zoom in"
+                    onClick={() => apiRef.current?.zoomBy(1.2)}
+                    className="grid size-9 place-items-center rounded-full text-fg hover:bg-surface-2"
+                  >
+                    <Plus className="size-4" />
+                  </button>
+                </div>
+              </>
+            ) : view === "globe" ? (
+              <>
+                {geo.length > 0 && (
+                  <ToolButton
+                    label="Fit"
+                    title="Back to the whole globe"
+                    onClick={() => globeRef.current?.focus(20, 0, 2.4)}
+                  >
+                    <LocateFixed className="size-4" />
+                  </ToolButton>
+                )}
+                <ToolButton
+                  label={spin ? "Spinning" : "Spin"}
+                  title="Auto-rotate the globe"
+                  pressed={spin}
+                  onClick={() => setSpin((s) => !s)}
+                >
+                  <RotateCw className="size-4" />
+                </ToolButton>
+              </>
+            ) : (
+              <>
+                {geo.length > 0 && (
+                  <ToolButton
+                    label="Fit"
+                    title="Back to the whole map"
+                    onClick={() => mapViewRef.current?.reset()}
+                  >
+                    <LocateFixed className="size-4" />
+                  </ToolButton>
+                )}
+                <div className="flex items-center rounded-full border border-line">
+                  <button
+                    type="button"
+                    aria-label="Zoom out"
+                    title="Zoom out"
+                    onClick={() => mapViewRef.current?.zoomOut()}
+                    className="grid size-9 place-items-center rounded-full text-fg hover:bg-surface-2"
+                  >
+                    <Minus className="size-4" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Zoom in"
+                    title="Zoom in"
+                    onClick={() => mapViewRef.current?.zoomIn()}
+                    className="grid size-9 place-items-center rounded-full text-fg hover:bg-surface-2"
+                  >
+                    <Plus className="size-4" />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+          <div className="relative min-h-0 flex-1">
+            <canvas
+              ref={canvasRef}
+              className={
+                "absolute inset-0 h-full w-full touch-none select-none" +
+                (view !== "graph" ? " invisible" : "")
+              }
+              role="application"
+              aria-label={`Force-directed graph: ${graph.title}. Drag nodes, scroll or pinch to zoom, and drag empty space to pan.`}
+            />
+            {view === "graph" && empty && (
+              <div className="absolute inset-0 grid place-items-center p-6">
+                <div className="grid max-w-sm justify-items-center gap-3 text-center">
+                  <p className="font-display text-2xl text-fg">Nothing mapped yet</p>
+                  <p className="text-sm text-pretty text-muted">
+                    Import a BBOT <span className="text-fg">output.json</span> or nmap XML file you
+                    already have, or run a scan from this computer, a WSL distro or a VM.
+                  </p>
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSection("import")}
+                      className="inline-flex h-11 items-center gap-2 rounded-full border border-line px-4 text-sm text-fg hover:bg-surface-2"
+                    >
+                      <Upload className="size-4" /> Import a file
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSection("run")}
+                      className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-4 text-sm text-accent-ink"
+                    >
+                      <Radar className="size-4" /> Run a scan
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+            {(view === "globe" || view === "map") &&
+              (geo.length === 0 ? (
+                <div className="absolute inset-0 grid place-items-center p-6">
+                  <div className="grid max-w-sm justify-items-center gap-3 text-center">
+                    <p className="font-display text-2xl text-fg">Nothing to plot yet</p>
+                    <p className="text-sm text-pretty text-muted">
+                      The {view === "map" ? "map" : "globe"} plots hosts that have a location. Import
+                      a Shodan or Censys export, paste an IP in the Nodes panel to look it up, or use
+                      “Locate my connection.”
+                    </p>
+                  </div>
+                </div>
+              ) : view === "globe" ? (
+                <Suspense
+                  fallback={
+                    <div className="absolute inset-0 grid place-items-center text-sm text-muted">
+                      Loading the globe…
+                    </div>
+                  }
+                >
+                  <GlobeView
+                    hosts={shownGeo}
+                    spin={spin}
+                    selectedId={geoSelId}
+                    center={radiusOn ? radiusCenter : null}
+                    onSelect={(h) => setGeoSelId(h ? h.id : null)}
+                    onPick={setCenter}
+                    onView={(lat, lon) => setLookAt({ lat, lon })}
+                    handle={globeRef}
+                  />
+                </Suspense>
+              ) : (
+                <Suspense
+                  fallback={
+                    <div className="absolute inset-0 grid place-items-center text-sm text-muted">
+                      Loading the map…
+                    </div>
+                  }
+                >
+                  <MapView
+                    hosts={shownGeo}
+                    selectedId={geoSelId}
+                    radius={radiusOn && radiusCenter ? { ...radiusCenter, km: radiusKm } : null}
+                    onSelect={(h) => setGeoSelId(h ? h.id : null)}
+                    onPick={setCenter}
+                    handle={mapViewRef}
+                  />
+                </Suspense>
+              ))}
+            {(view === "globe" || view === "map") && geo.length > 0 && (
+              <>
+                {view === "globe" && (
+                  <div className="absolute bottom-3 left-3 z-10">
+                    <Suspense fallback={null}>
+                      <MiniMap
+                        hosts={geo}
+                        lookAt={lookAt}
+                        onPick={(lat, lon) => globeRef.current?.focus(lat, lon, 0.8)}
+                      />
+                    </Suspense>
+                  </div>
+                )}
+                <RadiusControl
+                  on={radiusOn}
+                  km={radiusKm}
+                  hasCenter={radiusCenter != null}
+                  shown={shownGeo.length}
+                  total={geo.length}
+                  where={view === "globe" ? "globe" : "map"}
+                  onToggle={(v) => {
+                    setRadiusOn(v);
+                    if (!v) setRadiusCenter(null);
+                  }}
+                  onKm={setRadiusKm}
+                />
+              </>
+            )}
+          </div>
+        </section>
+
+        {(worldView ? geoSel : selected) && (
+          <>
+            <Divider
+              label="Resize the details"
+              value={Math.min(detailsW, detailsMax)}
+              min={DETAILS.min}
+              max={detailsMax}
+              initial={DETAILS.initial}
+              direction={-1}
+              onChange={setDetailsW}
+            />
+            {worldView && geoSel ? (
+              <GeoInspector
+                host={geoSel}
+                width={Math.min(detailsW, detailsMax)}
+                onClose={() => setGeoSelId(null)}
+                onFocus={() => focusGeo(geoSel)}
+              />
+            ) : (
+              selected && (
+                <Inspector
+                  width={Math.min(detailsW, detailsMax)}
+                  graph={graph}
+                  node={selected}
+                  held={holds.has(selected.id)}
+                  onClose={() => setSelectedId(null)}
+                  onSelect={selectNeighbor}
+                  onHold={() => toggleHold(selected.id)}
+                  onTag={(tag) => {
+                    setQuery(tag);
+                    setSection("nodes");
+                  }}
+                />
+              )
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
+
+/** Floating control to show only hosts within a distance of a point. */
+function RadiusControl({
+  on,
+  km,
+  hasCenter,
+  shown,
+  total,
+  where,
+  onToggle,
+  onKm,
+}: {
+  on: boolean;
+  km: number;
+  hasCenter: boolean;
+  shown: number;
+  total: number;
+  where: "globe" | "map";
+  onToggle: (on: boolean) => void;
+  onKm: (km: number) => void;
+}) {
+  return (
+    <div className="absolute right-3 bottom-3 z-10 w-56 rounded-xl border border-line bg-surface/90 p-3 text-xs backdrop-blur">
+      <label className="flex items-center gap-2 text-fg">
+        <input
+          type="checkbox"
+          checked={on}
+          onChange={(e) => onToggle(e.target.checked)}
+          className="size-4"
+          style={{ accentColor: "var(--color-accent)" }}
+        />
+        Radius filter
+      </label>
+      {on && (
+        <div className="mt-2 grid gap-1.5 text-muted">
+          {!hasCenter ? (
+            <p>Click the {where} to set the centre.</p>
+          ) : (
+            <p className="text-fg tabular-nums">
+              {shown} of {total} hosts within {km.toLocaleString()} km
+            </p>
+          )}
+          <input
+            type="range"
+            min={100}
+            max={8000}
+            step={100}
+            value={km}
+            aria-label="Radius in kilometres"
+            onChange={(e) => onKm(Number(e.target.value))}
+            className="h-8 w-full cursor-pointer"
+            style={{ accentColor: "var(--color-accent)" }}
+          />
+          <button
+            type="button"
+            onClick={() => onToggle(false)}
+            className="h-8 justify-self-start rounded-full border border-line px-3 text-fg hover:bg-surface-2"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A draggable divider between two columns. Drag it, use the arrow keys, or
+ * double-click to go back to the default size.
+ */
+function Divider({
+  label,
+  value,
+  min,
+  max,
+  initial,
+  direction,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  initial: number;
+  /** 1 when the panel is left of the divider, -1 when it is right of it. */
+  direction: 1 | -1;
+  onChange: (width: number) => void;
+}) {
+  const drag = useRef<{ x: number; width: number } | null>(null);
+  const set = (w: number) => onChange(clamp(Math.round(w), min, max));
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={label}
+      aria-valuenow={value}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      tabIndex={0}
+      title={`${label}. Double-click to reset.`}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { x: e.clientX, width: value };
+      }}
+      onPointerMove={(e) => {
+        if (drag.current) set(drag.current.width + direction * (e.clientX - drag.current.x));
+      }}
+      onPointerUp={(e) => {
+        drag.current = null;
+        if (e.currentTarget.hasPointerCapture(e.pointerId))
+          e.currentTarget.releasePointerCapture(e.pointerId);
+      }}
+      onDoubleClick={() => set(initial)}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+          e.preventDefault();
+          const step = e.shiftKey ? 64 : 16;
+          set(value + (e.key === "ArrowRight" ? step : -step) * direction);
+        }
+      }}
+      className="group relative hidden w-3 shrink-0 cursor-col-resize touch-none outline-none sm:block"
+    >
+      <span
+        aria-hidden
+        className="absolute inset-y-8 left-1/2 w-0.5 -translate-x-1/2 rounded-full bg-transparent transition-colors group-hover:bg-accent group-focus-visible:bg-accent group-active:bg-accent"
+      />
+    </div>
+  );
+}
+
+/** Search plus a browsable list of everything on the map, grouped by kind. */
+function NodesSection({
+  graph,
+  query,
+  onQuery,
+  matches,
+  selectedId,
+  onSelect,
+  inputRef,
+}: {
+  graph: GraphData;
+  query: string;
+  onQuery: (q: string) => void;
+  matches: GraphNode[] | null;
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+}) {
+  const list = matches ?? graph.nodes;
+  const groups = KINDS.map((kind) => ({
+    kind,
+    nodes: list.filter((n) => n.kind === kind).sort((a, b) => a.label.localeCompare(b.label)),
+  })).filter((g) => g.nodes.length > 0);
+
+  return (
+    <div className="grid gap-3 text-xs">
+      <div className="relative">
+        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted" />
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && list[0]) {
+              e.preventDefault();
+              onSelect(list[0].id);
+            } else if (e.key === "Escape") {
+              e.stopPropagation();
+              onQuery("");
+            }
+          }}
+          placeholder="Search names, ports, tags, findings"
+          aria-label="Search the map"
+          autoComplete="off"
+          spellCheck={false}
+          className="h-10 w-full rounded-full border border-line bg-bg pr-10 pl-9 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+        />
+        {query && (
+          <button
+            type="button"
+            aria-label="Clear search"
+            onClick={() => onQuery("")}
+            className="absolute top-1/2 right-1 grid size-8 -translate-y-1/2 place-items-center rounded-full text-muted hover:text-fg"
+          >
+            <X className="size-4" />
+          </button>
+        )}
+      </div>
+      <p className="text-muted tabular-nums">
+        {graph.nodes.length === 0
+          ? "Nothing on the map yet."
+          : matches
+            ? `${matches.length} of ${graph.nodes.length} nodes match. Matches are highlighted on the map.`
+            : `${graph.nodes.length} nodes. Click one to open it.`}
+      </p>
+      {groups.map((g) => (
+        <section key={g.kind} className="grid gap-1">
+          <h3 className="flex items-center gap-2 text-[11px] tracking-widest text-muted uppercase">
+            <Swatch kind={g.kind} /> {kindLabel(g.kind)} · {g.nodes.length}
+          </h3>
+          <ul className="grid">
+            {g.nodes.map((n) => (
+              <li key={n.id}>
+                <button
+                  type="button"
+                  onClick={() => onSelect(n.id)}
+                  className={
+                    "flex min-h-9 w-full items-center justify-between gap-3 rounded-lg px-2 py-1.5 text-left hover:bg-surface-2 " +
+                    (n.id === selectedId ? "bg-surface-2 text-fg" : "text-fg")
+                  }
+                >
+                  <span className="min-w-0 truncate text-sm">{n.label}</span>
+                  <span className="shrink-0 truncate text-muted">{n.role}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+/** What the map is showing, how to read it, and the layout forces. */
+function MapSection({
+  graph,
+  forces,
+  onForces,
+}: {
+  graph: GraphData;
+  forces: Forces;
+  onForces: (next: Forces) => void;
+}) {
+  const counts = KINDS.map((kind) => ({
+    kind,
+    n: graph.nodes.filter((x) => x.kind === kind).length,
+  }));
+  return (
+    <div className="grid gap-5 text-xs">
+      <section className="grid gap-1">
+        <p className="font-display text-base text-fg">{graph.title}</p>
+        <p className="text-muted">{graph.kicker}</p>
+        <p className="text-muted tabular-nums">
+          {graph.nodes.length} nodes · {graph.links.length} links
+        </p>
+      </section>
+
+      <section className="grid gap-2">
+        <h3 className="text-[11px] tracking-widest text-muted uppercase">Legend</h3>
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-2">
+          {counts.map(({ kind, n }) => (
+            <li key={kind} className="flex items-center gap-2 text-muted">
+              <Swatch kind={kind} />
+              <span className="text-fg">{kindLabel(kind)}</span>
+              <span className="tabular-nums">{n}</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="grid gap-2">
+        <h3 className="text-[11px] tracking-widest text-muted uppercase">Layout</h3>
+        <ForceSlider
+          label="Repel"
+          hint="Push nodes apart"
+          min={0.2}
+          max={3}
+          value={forces.repel}
+          onChange={(repel) => onForces({ ...forces, repel })}
+        />
+        <ForceSlider
+          label="Links"
+          hint="Pull along a connection"
+          min={0.05}
+          max={1.6}
+          value={forces.link}
+          onChange={(link) => onForces({ ...forces, link })}
+        />
+        <ForceSlider
+          label="Distance"
+          hint="How long a connection wants to be"
+          min={0.7}
+          max={2.6}
+          value={forces.distance}
+          onChange={(distance) => onForces({ ...forces, distance })}
+        />
+        <ForceSlider
+          label="Center"
+          hint="Gather the map toward the middle"
+          min={0}
+          max={1.6}
+          value={forces.center}
+          onChange={(center) => onForces({ ...forces, center })}
+        />
+        <button
+          type="button"
+          onClick={() => onForces(DEFAULT_FORCES)}
+          className="h-9 justify-self-start rounded-full border border-line px-3 text-fg hover:bg-surface-2"
+        >
+          Reset layout
+        </button>
+      </section>
+
+      <section className="grid gap-1 text-pretty text-muted">
+        <h3 className="text-[11px] tracking-widest uppercase">Getting around</h3>
+        <p>Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.</p>
+        <p>Double-click a node to hold it in place. Held nodes stay put when you reheat.</p>
+        <p>Keys: / search, R reheat, F freeze, 0 fit, Esc close details.</p>
+      </section>
+    </div>
+  );
+}
+
+function ForceSlider({
+  label,
+  hint,
+  min,
+  max,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint: string;
+  min: number;
+  max: number;
+  value: number;
+  onChange: (value: number) => void;
+}) {
+  return (
+    <label className="grid grid-cols-[4.5rem_1fr_2rem] items-center gap-2 text-xs text-muted">
+      <span title={hint}>{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={0.05}
+        value={value}
+        aria-label={label}
+        title={hint}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-9 w-full cursor-pointer"
+        style={{ accentColor: "var(--color-accent)" }}
+      />
+      <span className="text-right text-fg tabular-nums">{value.toFixed(1)}</span>
+    </label>
+  );
+}
+
+function ToolButton({
+  label,
+  title,
+  pressed,
+  onClick,
+  children,
+}: {
+  label: string;
+  title: string;
+  pressed?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={label}
+      aria-pressed={pressed}
+      onClick={onClick}
+      className={
+        "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full border text-sm md:w-auto md:px-3.5 " +
+        "transition-[background-color,border-color,color] duration-150 ease-out " +
+        (pressed
+          ? "border-accent bg-accent text-accent-ink"
+          : "border-line bg-surface text-fg hover:bg-surface-2")
+      }
+    >
+      {children}
+      <span className="hidden md:inline">{label}</span>
+    </button>
+  );
+}
+
+function Swatch({ kind }: { kind: Kind }) {
+  if (kind === "finding" || kind === "mail") {
+    return <span className="inline-block size-3 rounded-full bg-accent" aria-hidden />;
+  }
+  if (kind === "port" || kind === "tech") {
+    return <span className="inline-block size-2.5 rotate-45 border border-fg" aria-hidden />;
+  }
+  if (kind === "web" || kind === "net") {
+    return <span className="inline-block h-2.5 w-3.5 rounded-sm bg-fg" aria-hidden />;
+  }
+  return (
+    <span className="inline-block size-3 rounded-full border-2 border-surface bg-fg" aria-hidden />
+  );
+}
+
+function Inspector({
+  width,
+  graph,
+  node,
+  held,
+  onClose,
+  onSelect,
+  onHold,
+  onTag,
+}: {
+  width: number;
+  graph: GraphData;
+  node: GraphNode;
+  held: boolean;
+  onClose: () => void;
+  onSelect: (id: string) => void;
+  onHold: () => void;
+  onTag: (tag: string) => void;
+}) {
+  const neighbors = useMemo(() => {
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const rows: { id: string; label: string; edge: string; kind: Kind }[] = [];
+    for (const l of graph.links) {
+      const otherId = l.source === node.id ? l.target : l.target === node.id ? l.source : null;
+      if (!otherId) continue;
+      const other = byId.get(otherId);
+      if (!other) continue;
+      rows.push({ id: other.id, label: other.label, edge: l.label, kind: other.kind });
+    }
+    rows.sort((a, b) => a.label.localeCompare(b.label));
+    return rows;
+  }, [graph, node.id]);
+
+  return (
+    <aside
+      style={{ "--w": `${width}px` } as React.CSSProperties}
+      className="lattice-rise flex max-h-[45dvh] w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-line bg-surface text-fg sm:max-h-none sm:w-(--w)"
+      aria-label="Node details"
+    >
+      <div className="mx-auto mt-2 h-1 w-10 rounded-full bg-line sm:hidden" aria-hidden />
+      <div className="flex items-start justify-between gap-3 px-4 pt-3 sm:pt-4">
+        <div className="min-w-0">
+          <p className="text-xs tracking-widest text-muted uppercase">{kindLabel(node.kind)}</p>
+          <h2 className="font-display text-2xl leading-tight text-balance text-fg">{node.label}</h2>
+          <p className="mt-1 text-sm text-muted">
+            {node.role} · {node.zone}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close details"
+          className="grid size-11 shrink-0 place-items-center rounded-full border border-line text-fg hover:bg-surface-2"
+        >
+          <X className="size-4" />
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4">
+        <p className="text-sm text-pretty text-fg">{node.summary}</p>
+        <dl className="mt-4">
+          {node.facts.map((f) => (
+            <div
+              key={f.k}
+              className="flex items-baseline justify-between gap-4 border-t border-line py-2 text-sm"
+            >
+              <dt className="text-muted">{f.k}</dt>
+              <dd className="text-right text-fg tabular-nums">{f.v}</dd>
+            </div>
+          ))}
+          <div className="flex items-baseline justify-between gap-4 border-t border-line py-2 text-sm">
+            <dt className="text-muted">Links</dt>
+            <dd className="text-fg tabular-nums">{neighbors.length}</dd>
+          </div>
+        </dl>
+        <ul className="mt-3 flex flex-wrap gap-2">
+          {node.tags.map((tag) => (
+            <li key={tag}>
+              <button
+                type="button"
+                onClick={() => onTag(tag)}
+                className="rounded-full border border-line px-3 py-1.5 text-xs text-muted hover:border-accent hover:text-fg"
+              >
+                {tag}
+              </button>
+            </li>
+          ))}
+        </ul>
+        <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">Connected</h3>
+        <ul className="mt-2">
+          {neighbors.map((n) => (
+            <li key={n.id + n.edge}>
+              <button
+                type="button"
+                onClick={() => onSelect(n.id)}
+                className="flex min-h-11 w-full items-center justify-between gap-3 border-t border-line py-2 text-left hover:text-accent"
+              >
+                <span className="min-w-0">
+                  <span className="block truncate text-sm text-fg">{n.label}</span>
+                  <span className="block text-xs text-muted">{kindLabel(n.kind)}</span>
+                </span>
+                <span className="shrink-0 text-xs text-muted">{n.edge}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          onClick={onHold}
+          aria-pressed={held}
+          className={
+            "mt-4 inline-flex h-11 w-full items-center justify-center gap-2 rounded-full border text-sm " +
+            "transition-[background-color,border-color,color] duration-150 ease-out " +
+            (held
+              ? "border-accent bg-accent text-accent-ink"
+              : "border-line bg-transparent text-fg hover:bg-surface-2")
+          }
+        >
+          <Pin className="size-4" />
+          {held ? "Release node" : "Hold position"}
+        </button>
+        <p className="mt-2 text-xs text-pretty text-muted">
+          Held nodes stay put when you reheat. Everyone else is free to move.
+        </p>
+      </div>
+    </aside>
+  );
+}
+
+function clamp(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}

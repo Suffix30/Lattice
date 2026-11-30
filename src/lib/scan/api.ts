@@ -1,0 +1,83 @@
+import { createServerFn } from "@tanstack/react-start";
+import { z } from "zod";
+import {
+  BBOT_PRESETS,
+  NMAP_PROFILES,
+  type JobView,
+  type LocationDetail,
+  type RunnerInfo,
+  type SshKeyInfo,
+} from "@/lib/scan/types";
+
+// Each handler imports the runner lazily so node:child_process never reaches the browser bundle.
+
+const locationId = z.string().regex(/^(local|wsl:[\w.-]{1,64}|vbox:[0-9a-f-]{36})$/i);
+const sshUser = z
+  .string()
+  .regex(/^[a-z_][a-z0-9_.-]{0,31}$/i)
+  .optional();
+
+export const getRunnerInfo = createServerFn({ method: "POST" })
+  .validator(z.object({ recheck: z.boolean().optional() }))
+  .handler(async ({ data }): Promise<RunnerInfo> => {
+    const { runnerInfo } = await import("@/lib/scan/runner.server");
+    return runnerInfo(Boolean(data.recheck));
+  });
+
+export const getLocationDetail = createServerFn({ method: "POST" })
+  .validator(z.object({ location: locationId, sshUser, recheck: z.boolean().optional() }))
+  .handler(async ({ data }): Promise<LocationDetail> => {
+    const { detailFor } = await import("@/lib/scan/runner.server");
+    return detailFor(data.location, data.sshUser, Boolean(data.recheck));
+  });
+
+export const startLocation = createServerFn({ method: "POST" })
+  .validator(z.object({ location: locationId }))
+  .handler(async ({ data }): Promise<{ ok: true }> => {
+    const { startLocationNow } = await import("@/lib/scan/runner.server");
+    await startLocationNow(data.location);
+    return { ok: true };
+  });
+
+export const getSshKey = createServerFn({ method: "POST" })
+  .validator(z.object({ create: z.boolean().optional() }))
+  .handler(async ({ data }): Promise<SshKeyInfo> => {
+    const { sshKey } = await import("@/lib/scan/runner.server");
+    return sshKey(Boolean(data.create));
+  });
+
+const startSchema = z.object({
+  location: locationId,
+  sshUser,
+  engine: z.enum(["builtin", "nmap", "bbot"]),
+  target: z.string().min(1).max(260),
+  authorized: z.boolean(),
+  nmapProfile: z.enum(Object.keys(NMAP_PROFILES) as [keyof typeof NMAP_PROFILES]).optional(),
+  bbotPreset: z.enum(Object.keys(BBOT_PRESETS) as [keyof typeof BBOT_PRESETS]).optional(),
+});
+
+export const startScan = createServerFn({ method: "POST" })
+  .validator(startSchema)
+  .handler(async ({ data }): Promise<JobView> => {
+    const { startJob } = await import("@/lib/scan/runner.server");
+    return startJob(data);
+  });
+
+const idSchema = z.object({
+  id: z.string().regex(/^scan-[a-z0-9-]+$/),
+  withOutput: z.boolean().optional(),
+});
+
+export const getScan = createServerFn({ method: "POST" })
+  .validator(idSchema)
+  .handler(async ({ data }): Promise<JobView | null> => {
+    const { jobStatus } = await import("@/lib/scan/runner.server");
+    return jobStatus(data.id, Boolean(data.withOutput));
+  });
+
+export const stopScan = createServerFn({ method: "POST" })
+  .validator(idSchema)
+  .handler(async ({ data }): Promise<JobView | null> => {
+    const { stopJob } = await import("@/lib/scan/runner.server");
+    return stopJob(data.id);
+  });

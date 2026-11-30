@@ -1,0 +1,988 @@
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Loader2,
+  Monitor,
+  Play,
+  Power,
+  RefreshCw,
+  Server,
+  Square,
+  SquareTerminal,
+} from "lucide-react";
+import {
+  getLocationDetail,
+  getRunnerInfo,
+  getScan,
+  getSshKey,
+  startLocation,
+  startScan,
+  stopScan,
+} from "@/lib/scan/api";
+import { MIN_PREFIX, parseTarget } from "@/lib/scan/target";
+import {
+  BBOT_PRESETS,
+  NMAP_PROFILES,
+  type BbotPreset,
+  type Engine,
+  type JobView,
+  type LocationDetail,
+  type NmapProfile,
+  type RunnerInfo,
+  type ScanLocation,
+  type SshKeyInfo,
+} from "@/lib/scan/types";
+
+export type MapMeta = { title: string; kicker: string };
+
+const ENGINES: Array<{ id: Engine; label: string; hint: string }> = [
+  {
+    id: "builtin",
+    label: "Built-in",
+    hint: "Pings the range, reads the neighbour (ARP) table, checks 34 common ports, and reads web page titles. Ranges up to /24.",
+  },
+  {
+    id: "nmap",
+    label: "nmap",
+    hint: "Runs nmap and reads its XML. Quick checks the top 100 ports; Services also identifies versions.",
+  },
+  {
+    id: "bbot",
+    label: "BBOT",
+    hint: "Runs BBOT with the preset below. Subdomain presets query public sources and usually take several minutes.",
+  },
+];
+
+type DetailState = { loading: boolean; detail?: LocationDetail; error?: string };
+
+const LS_LOCATION = "lattice.location";
+const LS_USERS = "lattice.sshUsers";
+
+function readStore<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStore(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Private windows can refuse storage; the panel still works without it.
+  }
+}
+
+/** The newest job per location, preferring one that is still running. */
+function latestByLocation(jobs: JobView[]): Record<string, JobView> {
+  const out: Record<string, JobView> = {};
+  for (const job of jobs) {
+    const cur = out[job.location];
+    if (
+      !cur ||
+      (job.state === "running" && cur.state !== "running") ||
+      (cur.state !== "running" && job.startedAt > cur.startedAt)
+    ) {
+      out[job.location] = job;
+    }
+  }
+  return out;
+}
+
+export function RunTab({
+  visible,
+  active,
+  onMap,
+  onActivity,
+}: {
+  visible: boolean;
+  active: boolean;
+  onMap: (text: string, meta?: MapMeta) => boolean;
+  /** Called with the number of scans running anywhere. */
+  onActivity?: (running: number) => void;
+}) {
+  const [info, setInfo] = useState<RunnerInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [locId, setLocId] = useState<string>("local");
+  const [details, setDetails] = useState<Record<string, DetailState>>({});
+  const [users, setUsers] = useState<Record<string, string>>({});
+  const [userDraft, setUserDraft] = useState("");
+  const [jobs, setJobs] = useState<Record<string, JobView>>({});
+  const [unseen, setUnseen] = useState<Record<string, boolean>>({});
+  const [engines, setEngines] = useState<Record<string, Engine>>({});
+  const [targets, setTargets] = useState<Record<string, string>>({});
+  const [authorized, setAuthorized] = useState<Record<string, boolean>>({});
+  const [nmapProfile, setNmapProfile] = useState<NmapProfile>("quick");
+  const [bbotPreset, setBbotPreset] = useState<BbotPreset>("subdomain-enum");
+  const [error, setError] = useState<string | null>(null);
+  const [starting, setStarting] = useState(false);
+  const [booting, setBooting] = useState<string | null>(null);
+  const [key, setKey] = useState<SshKeyInfo | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+  const drawnRef = useRef<Set<string>>(new Set());
+  const logRef = useRef<HTMLPreElement>(null);
+
+  const locations = info?.enabled ? info.locations : [];
+  const loc = locations.find((l) => l.id === locId) ?? locations[0];
+  const detailState = loc ? details[loc.id] : undefined;
+  const detail = detailState?.detail;
+  const job = loc ? jobs[loc.id] : undefined;
+  const running = job?.state === "running";
+  const user = loc ? users[loc.id] : undefined;
+  const engine: Engine = running && job ? job.engine : ((loc && engines[loc.id]) ?? "builtin");
+  const setEngine = (next: Engine) => {
+    if (loc) setEngines((cur) => ({ ...cur, [loc.id]: next }));
+  };
+
+  // Restore the last location and VM login names.
+  useEffect(() => {
+    setLocId(readStore(LS_LOCATION, "local"));
+    setUsers(readStore<Record<string, string>>(LS_USERS, {}));
+  }, []);
+
+  const loadInfo = useCallback((recheck: boolean) => {
+    setChecking(true);
+    getRunnerInfo({ data: { recheck } })
+      .then((next) => {
+        setInfo(next);
+        if (next.enabled)
+          setJobs((cur) => ({ ...latestByLocation(next.jobs), ...pickRunning(cur) }));
+      })
+      .catch((err: unknown) => setInfo({ enabled: false, reason: message(err) }))
+      .finally(() => setChecking(false));
+  }, []);
+
+  const loadDetail = useCallback(
+    (location: ScanLocation, sshUser: string | undefined, recheck: boolean) => {
+      setDetails((cur) => ({
+        ...cur,
+        [location.id]: { ...cur[location.id], loading: true, error: undefined },
+      }));
+      return getLocationDetail({ data: { location: location.id, sshUser, recheck } })
+        .then((detail) => {
+          setDetails((cur) => ({ ...cur, [location.id]: { loading: false, detail } }));
+          if (detail.ok) {
+            setInfo((cur) =>
+              cur?.enabled
+                ? {
+                    ...cur,
+                    locations: cur.locations.map((l) =>
+                      l.id === location.id ? { ...l, state: "running" } : l,
+                    ),
+                  }
+                : cur,
+            );
+            // First visit: fill in that location's own network.
+            const first = detail.networks.find((n) => n.kind === "lan") ?? detail.networks[0];
+            setTargets((cur) =>
+              cur[location.id] || !first ? cur : { ...cur, [location.id]: first.cidr },
+            );
+          }
+          return detail;
+        })
+        .catch((err: unknown) => {
+          setDetails((cur) => ({ ...cur, [location.id]: { loading: false, error: message(err) } }));
+          return null;
+        });
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (visible && active && !info && !checking) loadInfo(false);
+  }, [visible, active, info, checking, loadInfo]);
+
+  // Load what the selected location can do the first time it's picked.
+  useEffect(() => {
+    if (
+      !visible ||
+      !loc ||
+      details[loc.id]?.loading ||
+      details[loc.id]?.detail ||
+      details[loc.id]?.error
+    )
+      return;
+    void loadDetail(loc, users[loc.id] ?? loc.userHint, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, loc?.id]);
+
+  // Step off the default (Built-in) only when it isn't available on this location.
+  // A scanner the person picked themselves is left selected even if it isn't installed,
+  // so they can read how to install it instead of the choice snapping back.
+  useEffect(() => {
+    if (!detail?.ok || running) return;
+    if (engine !== "builtin" || detail.tools.builtin.available) return;
+    const next = ENGINES.find((e) => detail.tools[e.id].available);
+    if (next && loc) setEngines((cur) => ({ ...cur, [loc.id]: next.id }));
+  }, [detail, engine, running, loc]);
+
+  // Poll every running scan, wherever it runs.
+  const runningIds = Object.values(jobs)
+    .filter((j) => j.state === "running")
+    .map((j) => j.id)
+    .join(",");
+  useEffect(() => {
+    onActivity?.(runningIds ? runningIds.split(",").length : 0);
+  }, [runningIds, onActivity]);
+
+  useEffect(() => {
+    if (!runningIds) return;
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      for (const id of runningIds.split(",")) {
+        getScan({ data: { id } })
+          .then(async (next) => {
+            if (!next) return;
+            const final =
+              next.state === "running"
+                ? next
+                : ((await getScan({ data: { id, withOutput: true } })) ?? next);
+            setJobs((cur) => ({ ...cur, [final.location]: final }));
+            if (final.state !== "running") setUnseen((cur) => ({ ...cur, [final.location]: true }));
+          })
+          .catch((err: unknown) => setError(message(err)));
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [runningIds]);
+
+  // Draw a finished scan once, when its location is the one you're looking at.
+  useEffect(() => {
+    if (!job || job.state === "running" || drawnRef.current.has(job.id) || !visible) return;
+    drawnRef.current.add(job.id);
+    setUnseen((cur) => ({ ...cur, [job.location]: false }));
+    if (job.output?.trim()) {
+      const ok = onMap(job.output, metaFor(job));
+      if (!ok && job.state === "done") setError("The scan finished but found nothing to draw.");
+    } else if (job.state === "done") setError("The scan finished but found nothing to draw.");
+  }, [job, onMap, visible]);
+
+  useEffect(() => {
+    const el = logRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [job?.log]);
+
+  function choose(id: string) {
+    setLocId(id);
+    setError(null);
+    writeStore(LS_LOCATION, id);
+    const picked = locations.find((l) => l.id === id);
+    setUserDraft(users[id] ?? picked?.userHint ?? "");
+  }
+
+  function refresh() {
+    setDetails({});
+    loadInfo(true);
+  }
+
+  async function boot() {
+    if (!loc) return;
+    setBooting(loc.id);
+    setError(null);
+    try {
+      await startLocation({ data: { location: loc.id } });
+      const fresh = await getRunnerInfo({ data: { recheck: true } });
+      setInfo(fresh);
+      const started = fresh.enabled ? fresh.locations.find((l) => l.id === loc.id) : undefined;
+      // A VM needs a little while before SSH answers; keep trying for two minutes.
+      for (let i = 0; i < 24 && started; i++) {
+        const d = await loadDetail(started, users[started.id] ?? started.userHint, true);
+        if (!d || d.ok || (d.needs !== "ssh-down" && d.needs !== "start")) break;
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setBooting(null);
+    }
+  }
+
+  function connectAs(name: string) {
+    if (!loc) return;
+    const clean = name.trim();
+    const next = { ...users, [loc.id]: clean };
+    setUsers(next);
+    writeStore(LS_USERS, next);
+    void loadDetail(loc, clean, true);
+  }
+
+  async function prepareKey(create: boolean) {
+    try {
+      setKey(await getSshKey({ data: { create } }));
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
+  async function start() {
+    if (!loc) return;
+    setError(null);
+    setStarting(true);
+    try {
+      const next = await startScan({
+        data: {
+          location: loc.id,
+          sshUser: loc.kind === "vbox" ? (user ?? loc.userHint) : undefined,
+          engine,
+          target: (targets[loc.id] ?? "").trim(),
+          authorized: Boolean(authorized[loc.id]),
+          nmapProfile: engine === "nmap" ? nmapProfile : undefined,
+          bbotPreset: engine === "bbot" ? bbotPreset : undefined,
+        },
+      });
+      setNow(Date.now());
+      setJobs((cur) => ({ ...cur, [next.location]: next }));
+    } catch (err) {
+      setError(message(err));
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function stop() {
+    if (!job) return;
+    try {
+      const next = await stopScan({ data: { id: job.id } });
+      if (next) setJobs((cur) => ({ ...cur, [next.location]: next }));
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
+  async function drawSoFar() {
+    if (!job) return;
+    try {
+      const snap = await getScan({ data: { id: job.id, withOutput: true } });
+      if (snap?.output?.trim()) onMap(snap.output, metaFor(snap));
+      else setError("Nothing to draw yet.");
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
+  if (!visible) return null;
+
+  if (!info) {
+    return (
+      <p className="mt-3 flex items-center gap-2 text-xs text-muted">
+        <Loader2 className="size-3.5 animate-spin" /> Looking for this PC, WSL and VirtualBox…
+      </p>
+    );
+  }
+
+  if (!info.enabled) {
+    return (
+      <div className="mt-2 text-xs text-pretty text-muted">
+        <p className="text-fg">{info.reason}</p>
+        <p className="mt-1">
+          Scans start only from a browser on the computer that is running Lattice, opened at a{" "}
+          <span className="text-fg">localhost</span> address. Import works from anywhere.
+        </p>
+      </div>
+    );
+  }
+
+  const target = loc ? (targets[loc.id] ?? "") : "";
+  const parsed = target.trim() ? parseTarget(target) : null;
+  const tool = detail?.ok ? detail.tools[engine] : undefined;
+  const minPrefix = MIN_PREFIX[engine];
+  const tooWide = parsed?.ok && parsed.target.kind === "cidr" && parsed.target.prefix < minPrefix;
+  const canStart = Boolean(
+    loc &&
+    detail?.ok &&
+    tool?.available &&
+    parsed?.ok &&
+    !tooWide &&
+    authorized[loc.id] &&
+    !running &&
+    !starting,
+  );
+  const elapsed = job ? Math.max(0, Math.round(((job.endedAt ?? now) - job.startedAt) / 1000)) : 0;
+  const shownNetworks = detail?.ok
+    ? detail.networks.some((n) => n.kind !== "virtual")
+      ? detail.networks.filter((n) => n.kind !== "virtual")
+      : detail.networks
+    : [];
+
+  return (
+    <div className="mt-2 grid gap-3 text-xs">
+      {/* Where the scan runs. */}
+      <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Run on">
+        <span className="mr-1 text-muted">Run on</span>
+        {locations.map((l) => {
+          const lj = jobs[l.id];
+          const busy = lj?.state === "running";
+          return (
+            <button
+              key={l.id}
+              type="button"
+              role="radio"
+              aria-checked={loc?.id === l.id}
+              onClick={() => choose(l.id)}
+              title={l.kind === "vbox" && l.ssh ? `SSH via ${l.ssh.host}:${l.ssh.port}` : undefined}
+              className={
+                "flex h-11 items-center gap-2 rounded-xl border px-3 text-left " +
+                (loc?.id === l.id
+                  ? "border-accent text-fg"
+                  : "border-line text-muted hover:text-fg")
+              }
+            >
+              {l.kind === "local" ? (
+                <Monitor className="size-4 shrink-0" />
+              ) : l.kind === "wsl" ? (
+                <SquareTerminal className="size-4 shrink-0" />
+              ) : (
+                <Server className="size-4 shrink-0" />
+              )}
+              <span className="flex flex-col">
+                <span className="text-sm leading-tight">
+                  {l.kind === "local" ? "This PC" : l.name}
+                </span>
+                <span className="text-[10px] leading-tight text-muted">
+                  {l.kind === "local"
+                    ? l.label.replace("This PC · ", "")
+                    : l.kind === "wsl"
+                      ? "WSL"
+                      : "VirtualBox"}
+                  {" · "}
+                  {busy
+                    ? "scanning"
+                    : l.problem
+                      ? "can't start"
+                      : l.state === "running"
+                        ? "on"
+                        : "off"}
+                </span>
+              </span>
+              <span
+                aria-hidden
+                className={
+                  "size-2 shrink-0 rounded-full " +
+                  (busy
+                    ? "animate-pulse bg-accent"
+                    : unseen[l.id]
+                      ? "bg-accent"
+                      : l.state === "running"
+                        ? "bg-fg/60"
+                        : "bg-line")
+                }
+              />
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={refresh}
+          disabled={checking}
+          aria-label="Look for WSL distros and VMs again"
+          title="Look for WSL distros and VMs again"
+          className="grid size-11 place-items-center rounded-full text-muted hover:text-fg disabled:opacity-60"
+        >
+          <RefreshCw className={"size-4" + (checking ? " animate-spin" : "")} />
+        </button>
+      </div>
+
+      {loc && (
+        <div className="grid gap-3 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="grid content-start gap-2">
+            <LocationGate
+              loc={loc}
+              state={detailState}
+              booting={booting === loc.id}
+              userDraft={userDraft}
+              onUserDraft={setUserDraft}
+              onBoot={boot}
+              onConnect={connectAs}
+              onRetry={() => void loadDetail(loc, user ?? loc.userHint, true)}
+              keyInfo={key}
+              onKey={prepareKey}
+              copied={copied}
+              onCopy={(text) => {
+                void navigator.clipboard?.writeText(text).then(() => {
+                  setCopied(true);
+                  window.setTimeout(() => setCopied(false), 1500);
+                });
+              }}
+            />
+
+            {detail?.ok && (
+              <>
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="radiogroup"
+                  aria-label="Scanner"
+                >
+                  {ENGINES.map((e) => {
+                    const status = detail.tools[e.id];
+                    return (
+                      <button
+                        key={e.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={engine === e.id}
+                        disabled={running}
+                        onClick={() => setEngine(e.id)}
+                        className={
+                          "flex h-11 flex-col items-start justify-center rounded-xl border px-3 text-left disabled:opacity-60 " +
+                          (engine === e.id
+                            ? "border-accent text-fg"
+                            : "border-line text-muted hover:text-fg")
+                        }
+                      >
+                        <span className="text-sm leading-tight">{e.label}</span>
+                        <span className="text-[10px] leading-tight text-muted">
+                          {status.available
+                            ? status.via
+                              ? `via ${status.via}`
+                              : (status.version ?? "ready")
+                            : "not installed"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-pretty text-muted">
+                  {ENGINES.find((e) => e.id === engine)?.hint}
+                </p>
+                {tool?.available && tool.via && (
+                  <p className="text-pretty text-fg">
+                    Runs inside {tool.via} (WSL) — it reaches this PC's network over WSL's NAT, so
+                    scan this PC's range as usual.
+                  </p>
+                )}
+                {tool && !tool.available && <p className="text-pretty text-fg">{tool.missing}</p>}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={target}
+                    onChange={(e) => setTargets((cur) => ({ ...cur, [loc.id]: e.target.value }))}
+                    disabled={running}
+                    placeholder="10.10.11.0/24, 192.168.1.5, or example.com"
+                    aria-label="Scan target"
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="h-11 min-w-0 flex-1 rounded-full border border-line bg-bg px-4 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+                  />
+                  {engine === "nmap" && (
+                    <Choice
+                      label="Profile"
+                      value={nmapProfile}
+                      options={NMAP_PROFILES}
+                      onChange={setNmapProfile}
+                      disabled={running}
+                    />
+                  )}
+                  {engine === "bbot" && (
+                    <Choice
+                      label="Preset"
+                      value={bbotPreset}
+                      options={BBOT_PRESETS}
+                      onChange={setBbotPreset}
+                      disabled={running}
+                    />
+                  )}
+                </div>
+                {shownNetworks.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-muted">
+                      Networks on {loc.kind === "local" ? "this PC" : loc.name}
+                    </span>
+                    {shownNetworks.map((n) => (
+                      <button
+                        key={n.name + n.cidr}
+                        type="button"
+                        disabled={running}
+                        onClick={() => setTargets((cur) => ({ ...cur, [loc.id]: n.cidr }))}
+                        title={`${n.name} · ${n.address}`}
+                        className={
+                          "h-8 rounded-full border px-3 disabled:opacity-60 " +
+                          (target === n.cidr
+                            ? "border-accent text-fg"
+                            : "border-line text-muted hover:text-fg")
+                        }
+                      >
+                        {n.kind === "vpn" ? "VPN " : ""}
+                        {n.name} · {n.cidr}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {parsed && !parsed.ok && <p className="text-fg">{parsed.error}</p>}
+                {tooWide && (
+                  <p className="text-fg">
+                    That range is too wide for this scanner. Use /{minPrefix} or smaller.
+                  </p>
+                )}
+                {parsed?.ok && !parsed.target.private && (
+                  <p className="text-pretty text-fg">
+                    This is a public target. Only scan systems you own or are authorized in writing
+                    to test.
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                  <label className="flex min-h-9 items-center gap-2 text-pretty text-muted">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(authorized[loc.id])}
+                      disabled={running}
+                      onChange={(e) =>
+                        setAuthorized((cur) => ({ ...cur, [loc.id]: e.target.checked }))
+                      }
+                      className="size-4 shrink-0"
+                      style={{ accentColor: "var(--color-accent)" }}
+                    />
+                    <span>I own this network or target, or I have permission to scan it.</span>
+                  </label>
+                  {running ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={stop}
+                        className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-4 text-sm text-accent-ink"
+                      >
+                        <Square className="size-3.5" /> Stop
+                      </button>
+                      <button
+                        type="button"
+                        onClick={drawSoFar}
+                        className="h-11 rounded-full border border-line px-4 text-sm text-fg hover:bg-surface-2"
+                      >
+                        Draw so far
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={start}
+                      disabled={!canStart}
+                      className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-4 text-sm text-accent-ink disabled:opacity-50"
+                    >
+                      {starting ? (
+                        <Loader2 className="size-4 animate-spin" />
+                      ) : (
+                        <Play className="size-3.5" />
+                      )}{" "}
+                      Start on {loc.kind === "local" ? "this PC" : loc.name}
+                      {tool?.via ? ` (via ${tool.via})` : ""}
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="flex min-h-0 flex-col gap-2 border-t border-line pt-3 @3xl:max-h-72 @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-3">
+            {job && (
+              <p className="text-muted tabular-nums">
+                {stateLabel(job)} · {job.target} · {elapsed}s
+                {job.events ? ` · ${job.events} ${job.format === "nmap" ? "hosts" : "events"}` : ""}
+              </p>
+            )}
+            {running && (
+              <div className="h-1 w-full overflow-hidden rounded-full bg-line" aria-hidden>
+                <div
+                  className={
+                    "h-full rounded-full bg-accent" +
+                    (job?.progress == null ? " w-1/3 animate-pulse" : "")
+                  }
+                  style={
+                    job?.progress != null
+                      ? { width: `${Math.round(job.progress * 100)}%` }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+            {error && <p className="text-pretty text-fg">{error}</p>}
+            {job?.error && <p className="text-pretty text-fg">{job.error}</p>}
+            {job && job.log.length > 0 ? (
+              <pre
+                ref={logRef}
+                className="max-h-64 min-h-16 flex-1 overflow-x-hidden overflow-y-auto rounded-xl @3xl:max-h-none border border-line bg-bg px-3 py-2 font-sans text-[11px] leading-snug break-all whitespace-pre-wrap text-muted"
+              >
+                {job.log.join("\n")}
+              </pre>
+            ) : (
+              <p className="text-pretty text-muted">
+                {job
+                  ? "Waiting for output…"
+                  : `No scan on ${loc.kind === "local" ? "this PC" : loc.name} yet. Results draw on the map when a scan finishes.`}
+              </p>
+            )}
+            {Object.values(jobs).some((j) => j.state === "running" && j.location !== loc.id) && (
+              <p className="text-muted">
+                Also scanning:{" "}
+                {Object.values(jobs)
+                  .filter((j) => j.state === "running" && j.location !== loc.id)
+                  .map((j) => `${j.locationLabel} (${j.target})`)
+                  .join(", ")}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Everything between picking a location and being able to scan on it. */
+function LocationGate({
+  loc,
+  state,
+  booting,
+  userDraft,
+  onUserDraft,
+  onBoot,
+  onConnect,
+  onRetry,
+  keyInfo,
+  onKey,
+  copied,
+  onCopy,
+}: {
+  loc: ScanLocation;
+  state: DetailState | undefined;
+  booting: boolean;
+  userDraft: string;
+  onUserDraft: (v: string) => void;
+  onBoot: () => void;
+  onConnect: (user: string) => void;
+  onRetry: () => void;
+  keyInfo: SshKeyInfo | null;
+  onKey: (create: boolean) => void;
+  copied: boolean;
+  onCopy: (text: string) => void;
+}) {
+  if (booting) {
+    return (
+      <Note>
+        <Loader2 className="size-3.5 animate-spin" /> Starting {loc.name}
+        {loc.kind === "vbox" ? " and waiting for SSH. This can take a minute." : "…"}
+      </Note>
+    );
+  }
+  if (!state || state.loading) {
+    return (
+      <Note>
+        <Loader2 className="size-3.5 animate-spin" />
+        {loc.kind === "local"
+          ? "Checking this PC…"
+          : loc.kind === "wsl"
+            ? `Connecting to ${loc.name}${loc.state === "stopped" ? " (starting it)" : ""}…`
+            : `Connecting to ${loc.name} over SSH…`}
+      </Note>
+    );
+  }
+  if (state.error) {
+    return (
+      <Card>
+        <p className="text-fg">{state.error}</p>
+        <SmallButton onClick={onRetry}>Try again</SmallButton>
+      </Card>
+    );
+  }
+  const d = state.detail;
+  if (!d || d.ok) return null;
+
+  if (d.needs === "start") {
+    return (
+      <Card>
+        <p className="text-fg">{d.reason}</p>
+        <p className="text-muted">
+          Lattice starts it in the background (no window). Use VirtualBox to see its screen.
+        </p>
+        <SmallButton onClick={onBoot} primary>
+          <Power className="size-3.5" /> Start {loc.name}
+        </SmallButton>
+      </Card>
+    );
+  }
+  if (d.needs === "user") {
+    return (
+      <Card>
+        <p className="text-fg">{d.reason}</p>
+        <form
+          className="flex flex-wrap items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (userDraft.trim()) onConnect(userDraft);
+          }}
+        >
+          <input
+            value={userDraft}
+            onChange={(e) => onUserDraft(e.target.value)}
+            placeholder={loc.userHint ?? "kali"}
+            aria-label={`Login name in ${loc.name}`}
+            autoComplete="username"
+            spellCheck={false}
+            className="h-9 w-40 rounded-full border border-line bg-bg px-3 text-sm text-fg outline-none focus-visible:border-accent"
+          />
+          <SmallButton submit primary>
+            Connect
+          </SmallButton>
+        </form>
+      </Card>
+    );
+  }
+  if (d.needs === "ssh-key") {
+    const command = keyInfo?.publicKey
+      ? `mkdir -p ~/.ssh && echo '${keyInfo.publicKey}' >> ~/.ssh/authorized_keys && chmod 700 ~/.ssh && chmod 600 ~/.ssh/authorized_keys`
+      : "";
+    return (
+      <Card>
+        <p className="text-fg">{d.reason}</p>
+        <p className="text-muted">
+          One-time setup. Lattice logs in with its own key, so it never needs your password. You can
+          remove the key from the VM any time.
+        </p>
+        {!keyInfo ? (
+          <SmallButton onClick={() => onKey(false)}>
+            <KeyRound className="size-3.5" /> Show setup
+          </SmallButton>
+        ) : !keyInfo.exists ? (
+          <SmallButton onClick={() => onKey(true)} primary>
+            <KeyRound className="size-3.5" /> Create Lattice's key
+          </SmallButton>
+        ) : (
+          <>
+            <p className="text-muted">
+              Run this once in a terminal inside {loc.name}, then try again:
+            </p>
+            <pre className="overflow-x-auto rounded-xl border border-line bg-bg px-3 py-2 text-[11px] break-all whitespace-pre-wrap text-fg">
+              {command}
+            </pre>
+            <div className="flex flex-wrap gap-2">
+              <SmallButton onClick={() => onCopy(command)}>
+                {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}{" "}
+                {copied ? "Copied" : "Copy"}
+              </SmallButton>
+              <SmallButton onClick={onRetry} primary>
+                Try again
+              </SmallButton>
+            </div>
+          </>
+        )}
+      </Card>
+    );
+  }
+  if (d.needs === "ssh-down") {
+    return (
+      <Card>
+        <p className="text-fg">{d.reason}</p>
+        <p className="text-muted">
+          If it has finished booting, turn SSH on inside {loc.name} once with:{" "}
+          <span className="text-fg">sudo systemctl enable --now ssh</span>
+        </p>
+        <SmallButton onClick={onRetry} primary>
+          Try again
+        </SmallButton>
+      </Card>
+    );
+  }
+  return (
+    <Card>
+      <p className="text-pretty text-fg">{d.reason}</p>
+      <SmallButton onClick={onRetry}>Try again</SmallButton>
+    </Card>
+  );
+}
+
+function Note({ children }: { children: ReactNode }) {
+  return <p className="flex items-center gap-2 text-muted">{children}</p>;
+}
+
+function Card({ children }: { children: ReactNode }) {
+  return (
+    <div className="grid gap-2 rounded-xl border border-line bg-bg p-3 text-pretty">{children}</div>
+  );
+}
+
+function SmallButton({
+  children,
+  onClick,
+  primary,
+  submit,
+}: {
+  children: ReactNode;
+  onClick?: () => void;
+  primary?: boolean;
+  submit?: boolean;
+}) {
+  return (
+    <button
+      type={submit ? "submit" : "button"}
+      onClick={onClick}
+      className={
+        "inline-flex h-9 items-center gap-2 justify-self-start rounded-full px-3 text-xs " +
+        (primary ? "bg-accent text-accent-ink" : "border border-line text-fg hover:bg-surface-2")
+      }
+    >
+      {children}
+    </button>
+  );
+}
+
+function Choice<K extends string>({
+  label,
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  label: string;
+  value: K;
+  options: Record<K, { label: string }>;
+  onChange: (value: K) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-muted">
+      <span>{label}</span>
+      <select
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value as K)}
+        className="h-9 rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent"
+      >
+        {(Object.keys(options) as K[]).map((k) => (
+          <option key={k} value={k}>
+            {options[k].label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function pickRunning(jobs: Record<string, JobView>): Record<string, JobView> {
+  return Object.fromEntries(Object.entries(jobs).filter(([, j]) => j.state === "running"));
+}
+
+function stateLabel(job: JobView): string {
+  if (job.state === "running")
+    return job.progress != null ? `Running ${Math.round(job.progress * 100)}%` : "Running";
+  if (job.state === "done") return "Finished";
+  if (job.state === "stopped") return "Stopped";
+  return "Failed";
+}
+
+function metaFor(job: JobView): MapMeta {
+  const engine = job.engine === "builtin" ? "Built-in" : job.engine === "nmap" ? "nmap" : "BBOT";
+  const when = new Date(job.startedAt).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return {
+    title: job.target,
+    kicker: `${engine} on ${job.locationLabel} · ${when}${job.state === "running" ? " · in progress" : ""}`,
+  };
+}
+
+function message(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}

@@ -1,0 +1,22 @@
+Lattice: quick start (Windows, Linux or macOS)
+
+Needs Node.js 22 (or 20.19+) from https://nodejs.org or your package manager.
+
+1. Open a terminal in this folder.
+2. Run:
+     npm install
+     npm run dev
+3. Open http://localhost:8080 on this same computer.
+
+For the optimized build:  npm run build  then  npm start
+
+Lattice opens on an empty map. Import reads BBOT output.json or nmap XML
+you already have. Run scan starts a scan from this computer, a WSL distro
+or a VirtualBox VM (pick it under "Run on").
+
+Scanners: Built-in needs nothing extra. nmap and BBOT must be installed
+where the scan runs (see README.md for install commands per OS).
+
+Only scan networks and systems you own or have permission to test.
+On Linux, run Lattice as your normal user, not as root.
+See README.md for everything else.

@@ -1,0 +1,86 @@
+@import "tailwindcss";
+/* Fonts ship with the app, so Lattice makes no third-party requests and works offline. */
+@import "@fontsource-variable/outfit";
+@import "@fontsource-variable/fraunces";
+
+@theme {
+  --color-bg: #05080c;
+  --color-surface: #0c1419;
+  --color-surface-2: #132026;
+  --color-fg: #e7f4f2;
+  --color-muted: #7f9c98;
+  --color-line: #1a3334;
+  --color-accent: #3ce8dc;
+  --color-accent-ink: #03141a;
+  --font-sans: "Outfit Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Fraunces Variable", ui-serif, georgia, serif;
+}
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  html,
+  body {
+    height: 100%;
+    margin: 0;
+    overflow: hidden;
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-fg);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes lattice-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.lattice-rise {
+  animation: lattice-rise 180ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lattice-rise {
+    animation: none;
+  }
+}
+
+/* MapLibre popups and controls, themed to match Lattice. */
+.maplibregl-popup-content {
+  background: var(--color-surface);
+  border: 1px solid var(--color-line);
+  color: var(--color-fg);
+  border-radius: 10px;
+  padding: 8px 10px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.5);
+}
+.maplibregl-popup-tip {
+  border-top-color: var(--color-surface) !important;
+  border-bottom-color: var(--color-surface) !important;
+}
+.maplibregl-ctrl-attrib {
+  background: color-mix(in srgb, var(--color-surface) 80%, transparent);
+  color: var(--color-muted);
+}
+.maplibregl-ctrl-attrib a {
+  color: var(--color-muted);
+}
