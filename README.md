@@ -124,7 +124,8 @@ On the map itself:
 
 - Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.
 - Click a node to open its details in a column on the right. **Name** a host there (for example *Pi5* or *Router*) and the name shows everywhere and sticks across scans. The host a scan ran from is marked **you are here** in gold. Double-click a node to hold it in place; held nodes stay put when you reheat.
-- For a public host, **Check exposure** in its details asks Shodan's free InternetDB (no API key) what it has seen — known CVEs, software and tags — and links each CVE to its NVD page. Hosts with a known CVE get a red dot. It's opt-in: nothing is sent until you click, and only that one IP goes to the service.
+- For a public host, **Check exposure** in its details asks Shodan's free InternetDB (no API key) what it has seen — known CVEs, software and tags — and links each CVE to its NVD page. Hosts with a known CVE show red on the graph, map, globe and list. It's opt-in: nothing is sent until you click, and only that one IP goes to the service.
+- **Report** (top toolbar) opens a self-contained HTML report of everything loaded — hosts, ports, services, findings, and any CVEs you checked — ready to read, print to PDF, or save for a writeup. It's built on your machine from data already loaded; nothing is sent.
 - The toolbar above the map has **Reheat** (`R`), **Freeze** (`F`), **Fit** (`0`) and zoom.
 - Keys: `/` search, `R` reheat, `F` freeze, `0` fit, `Esc` close details.
 
@@ -146,6 +147,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/monitor/` | Scan snapshots and the diff between runs |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
+| `src/lib/report.ts` | Builds the self-contained HTML report |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |

@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   Activity,
+  FileText,
   Flame,
   Globe,
   ListTree,
@@ -71,6 +72,7 @@ import {
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
+import { buildReportHtml } from "@/lib/report";
 import { isPrivate } from "@/lib/scan/target";
 import {
   ForceSim,
@@ -922,6 +924,18 @@ export function LatticeApp() {
     apiRef.current?.setForces(next);
   }
 
+  /** Build a self-contained HTML report of what's loaded and open it in a new tab. */
+  function exportReport() {
+    const title = (
+      diffTarget ||
+      (graph.nodes.length ? graph.title : geo.length ? "Located hosts" : "Lattice report")
+    ).trim();
+    const html = buildReportHtml({ title, graph, geo, enrichment, labels });
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    window.open(url, "_blank", "noopener,noreferrer");
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
   function mapText(text: string, meta?: MapMeta): boolean {
     // Shodan / Censys / geo-CSV exports carry their own coordinates — use them straight.
     if (looksLikeExposure(text)) {
@@ -1222,6 +1236,15 @@ export function LatticeApp() {
                   : `${geo.length} located ${geo.length === 1 ? "host" : "hosts"}`}
               </p>
             </div>
+            {(graph.nodes.length > 0 || geo.length > 0) && (
+              <ToolButton
+                label="Report"
+                title="Open a printable report of the hosts, findings and exposure"
+                onClick={exportReport}
+              >
+                <FileText className="size-4" />
+              </ToolButton>
+            )}
             {view === "graph" ? (
               <>
                 <div
