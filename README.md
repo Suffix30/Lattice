@@ -2,7 +2,7 @@
 
 Lattice turns network scan results into a map you can drag, search and read. It reads **BBOT** and **nmap** output, and it can run scans itself, from your computer, from a WSL distro, or from a VirtualBox VM, while you drive everything from one browser window.
 
-Everything stays on your computer. Lattice listens on `localhost` only, sends nothing to any outside service, and needs no account. Its fonts ship with it, so it works fully offline.
+Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts ship with it. Your scans, imports and host names never leave your machine. Two optional features do reach out: the world map fetches its tiles from OpenFreeMap, and a single-IP lookup or **Locate my connection** sends that one address to a geolocation service for a city-level fix. Everything else — including the bulk geolocation of a scan or an IP list — is offline.
 
 > Only scan networks and systems you own or have written permission to test.
 
@@ -42,6 +42,7 @@ Click **Import**, then paste the file's contents or choose **Open file**. Lattic
 - **BBOT** `output.json`: one JSON event per line, from BBOT's JSON output module. Discovery follows each event's parent. Events more than one hop outside the target are left out so the map stays readable; findings are always kept.
 - **nmap XML** from `nmap -oX file.xml …`: every host that was up, with its open ports, the services and versions nmap identified, web servers (with page titles from `http-title`), and NSE script results. Scripts that report `VULNERABLE` become findings. A run that was cut short still draws the hosts it finished.
 - **Shodan / Censys exports** (JSON), or a generic `ip, latitude, longitude, port` CSV: internet-exposed hosts with their own coordinates, their ports, software and reported CVEs. These open straight on the **world map**, since they come with locations.
+- **A plain list of IP addresses** (one per line, optionally `ip:port` or `ip, port, name`): placed on the world map by the bundled offline database — no API key, nothing sent anywhere. Bring IPs from any source and map them.
 
 The map shows hosts, open ports, one node per website origin (paths on the same site fold together), technologies, mail addresses (BBOT) and findings with the severity, confidence and description the tool recorded.
 
@@ -65,6 +66,8 @@ Installing the scanners:
 | **BBOT** | Inside WSL only: `pipx install bbot` | `pipx install bbot` | `pipx install bbot` |
 
 Lattice finds tools on the PATH, and also in `~/.local/bin` (where pipx installs), `/usr/local/bin`, `/snap/bin` and Homebrew's folders. Click ↻ to look again after installing something.
+
+nmap and BBOT have no native Windows build. If you pick one on **This PC** running Windows and a WSL distro has it, Lattice runs it through that distro (shown as *via Ubuntu*) and the Start button reads **Start on this PC (via Ubuntu)**. WSL reaches your Windows network over its NAT, so you still scan your own range.
 
 #### Run on: where the scan comes from
 
@@ -92,27 +95,35 @@ Lattice keeps VM host keys in its own file, `~/.ssh/lattice_known_hosts`, filed 
 
 A VM whose disk file is missing shows **can't start**, with the missing path. If you moved a VM, add it again in VirtualBox (**Machine → Add**) and point its disk at the new location.
 
+## Monitoring — what changed
+
+Every scan is snapshotted and kept in your browser, keyed by its target. Re-scan the same target and the **Changes** panel shows what's different since last time: hosts that are new or gone, ports that opened or closed, and services that appeared. On the graph, a new host gets a green ring and a changed host an amber ring; click an entry in the panel to jump to it.
+
+Turn on **Monitor** in the Run tab to re-run the current scan automatically, every 5 to 60 minutes, while Lattice is open. When a run turns up something new, a toast pops up and the **Changes** tab is badged, so you notice without watching. History stays on your machine (a capped number of snapshots per target); **Clear history** forgets a target.
+
 ## Safety and privacy
 
 - **Permission:** every scan needs the permission box ticked, and Lattice warns you when a target is public.
 - **Who can start scans:** only a browser on the computer running Lattice, opened at a `localhost` address, from Lattice's own page. Lattice doesn't listen on your network at all, and requests from other websites are refused.
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan entirely and keep only Import.
-- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser remembers only your last location and VM login names. Pages are marked `noindex`.
+- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
+- **Reaching out:** the world map fetches tiles from OpenFreeMap, and a single-IP lookup or **Locate my connection** sends that one address to a geolocation service for a city-level fix. Bulk geolocation — a whole scan's or IP list's hosts — is done offline and stays on your machine. Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
 ## Using the map
 
-The icon bar on the left has four sections. Click one to open its panel; click it again to close it. On a phone the bar sits along the bottom.
+The icon bar on the left has five sections. Click one to open its panel; click it again to close it. On a phone the bar sits along the bottom.
 
 - **Run** / **Import**: get data in (see above). A dot on **Run** pulses while a scan is going.
-- **Nodes**: search, and browse everything on the map grouped by kind. Searching also highlights matches on the map.
-- **Map**: the title and counts, a legend, the **Layout** force sliders (**Repel**, **Links**, **Distance**, **Center**, plus **Reset layout**), and a key-shortcut reminder.
+- **Nodes**: search, and browse everything on the map grouped by kind. Searching also highlights matches on the map. In a world view (globe or map) you can paste a public IP to **look it up** and drop it on the map, or use **Locate my connection** to place your own public exit (your VPN exit, if one is on).
+- **Changes**: what a re-scan of the same target added, dropped or altered (see Monitoring). The tab is badged when there's something new.
+- **Layout**: the title and counts, a legend, the force sliders (**Repel**, **Links**, **Distance**, **Center**, plus **Reset layout**), and a key-shortcut reminder.
 
 On the map itself:
 
 - Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.
-- Click a node to open its details in a column on the right. Double-click to hold it in place; held nodes stay put when you reheat.
+- Click a node to open its details in a column on the right. **Name** a host there (for example *Pi5* or *Router*) and the name shows everywhere and sticks across scans. The host a scan ran from is marked **you are here** in gold. Double-click a node to hold it in place; held nodes stay put when you reheat.
 - The toolbar above the map has **Reheat** (`R`), **Freeze** (`F`), **Fit** (`0`) and zoom.
 - Keys: `/` search, `R` reheat, `F` freeze, `0` fit, `Esc` close details.
 
@@ -130,7 +141,9 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan |
-| `src/lib/graph/` | BBOT and nmap readers, force layout and drawing |
+| `src/lib/graph/` | BBOT and nmap readers, host names, force layout and drawing |
+| `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
+| `src/lib/monitor/` | Scan snapshots and the diff between runs |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
@@ -144,7 +157,7 @@ Lattice chooses the view from the data:
 - A scan of **your own network** (private addresses like `192.168.x`, `10.x`) opens the **graph** — the network and everything on it.
 - A scan or import of **public, internet-facing hosts** opens the **globe / world map**, with each host placed by its approximate location.
 
-Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map.
+Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map. To put hosts on the world map without a scan, import a Shodan/Censys export or a list of IPs, look up a public IP in **Nodes**, or use **Locate my connection**.
 
 ## Credits
 
@@ -156,5 +169,6 @@ Lattice reads and runs these tools but bundles no part of them — install them 
 Data and imagery:
 
 - Map imagery: [OpenFreeMap](https://openfreemap.org) and [OpenMapTiles](https://openmaptiles.org), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. The world map view fetches tiles from OpenFreeMap; the graph and globe are fully offline.
-- IP geolocation by [DB-IP](https://db-ip.com) (IP-to-Country Lite, CC BY 4.0). Country-level and bundled offline.
+- Bulk IP geolocation by [DB-IP](https://db-ip.com) (IP-to-Country Lite, CC BY 4.0) — country-level, bundled and run offline.
+- City-level lookups for a single IP and **Locate my connection** use [ipwho.is](https://ipwho.is), a free service, for that one address.
 - Country outlines from [world-atlas](https://github.com/topojson/world-atlas).
