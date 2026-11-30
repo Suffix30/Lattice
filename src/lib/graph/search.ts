@@ -1,12 +1,18 @@
+import { nameFor, type Labels } from "@/lib/graph/labels";
 import type { GraphNode } from "@/lib/graph/types";
 
 /** Nodes matching every word of the query, or null when the query is empty. */
-export function searchNodes(nodes: GraphNode[], query: string): GraphNode[] | null {
+export function searchNodes(
+  nodes: GraphNode[],
+  query: string,
+  labels?: Labels,
+): GraphNode[] | null {
   const q = query.trim().toLowerCase();
   if (!q) return null;
   const tokens = q.split(/\s+/);
   return nodes.filter((n) => {
     const hay = [
+      nameFor(labels, n.id) ?? "",
       n.label,
       n.kind,
       n.zone,

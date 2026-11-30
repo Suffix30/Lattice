@@ -52,6 +52,13 @@ import { RunTab, type MapMeta } from "@/components/lattice/RunTab";
 import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
 import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
 import {
+  addressFromId,
+  loadLabels,
+  nameFor,
+  saveLabels,
+  type Labels,
+} from "@/lib/graph/labels";
+import {
   ForceSim,
   hitTest,
   type Camera,
@@ -124,9 +131,22 @@ export function LatticeApp() {
     importOpen: false,
     layoutOpen: false,
     dockOpen: true,
+    labels: {} as Labels,
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
+  const [labels, setLabels] = useState<Labels>({});
+  /** Give a host a name (or clear it with an empty string), stored in the browser. */
+  const setLabel = (address: string, name: string) => {
+    setLabels((cur) => {
+      const next = { ...cur };
+      const trimmed = name.trim();
+      if (trimmed) next[address] = trimmed;
+      else delete next[address];
+      saveLabels(next);
+      return next;
+    });
+  };
   const [section, setSection] = useState<Section | null>(null);
   const [panelW, setPanelW] = useState(PANEL.initial);
   const [detailsW, setDetailsW] = useState(DETAILS.initial);
@@ -142,20 +162,25 @@ export function LatticeApp() {
   const [radiusKm, setRadiusKm] = useState(1500);
   const [lookAt, setLookAt] = useState<{ lat: number; lon: number } | null>(null);
   const shownGeo = useMemo(
-    () =>
-      radiusOn && radiusCenter
-        ? geo.filter(
-            (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
-          )
-        : geo,
-    [geo, radiusOn, radiusCenter, radiusKm],
+    () => {
+      const base =
+        radiusOn && radiusCenter
+          ? geo.filter(
+              (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
+            )
+          : geo;
+      return base.map((h) => (labels[h.ip] ? { ...h, label: labels[h.ip] } : h));
+    },
+    [geo, labels, radiusOn, radiusCenter, radiusKm],
   );
   const setCenter = (lat: number, lon: number) => {
     setRadiusCenter({ lat, lon });
     setRadiusOn(true);
   };
   const worldView = view === "globe" || view === "map";
-  const geoSel = geo.find((h) => h.id === geoSelId) ?? null;
+  const geoSelRaw = geo.find((h) => h.id === geoSelId) ?? null;
+  const geoSel =
+    geoSelRaw && labels[geoSelRaw.ip] ? { ...geoSelRaw, label: labels[geoSelRaw.ip] } : geoSelRaw;
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupNote, setLookupNote] = useState<string | null>(null);
   const focusGeo = (host: GeoHost) => {
@@ -255,18 +280,24 @@ export function LatticeApp() {
   const [frozen, setFrozen] = useState(false);
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
-  const matches = useMemo(() => searchNodes(graph.nodes, query), [graph, query]);
+  const matches = useMemo(() => searchNodes(graph.nodes, query, labels), [graph, query, labels]);
   const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
 
   stateRef.current.selectedId = selectedId;
   stateRef.current.matchIds = matches ? new Set(matches.map((m) => m.id)) : null;
   stateRef.current.importOpen = section !== null;
+  stateRef.current.labels = labels;
+  // Repaint the canvas when a name changes, even if the layout has settled.
+  useEffect(() => {
+    wakeRef.current?.();
+  }, [labels]);
 
   // Remember the open section and panel sizes between visits.
   useEffect(() => {
     setSection(readPref<Section | null>("lattice.section", null));
     setPanelW(readPref("lattice.panelWidth", PANEL.initial));
     setDetailsW(readPref("lattice.detailsWidth", DETAILS.initial));
+    setLabels(loadLabels());
   }, []);
   useEffect(() => writePref("lattice.section", section), [section]);
   useEffect(() => writePref("lattice.panelWidth", panelW), [panelW]);
@@ -385,6 +416,7 @@ export function LatticeApp() {
         selectedId: stateRef.current.selectedId,
         hoverId: stateRef.current.hoverId,
         matchIds: stateRef.current.matchIds,
+        labels: stateRef.current.labels,
       });
     };
 
@@ -948,6 +980,7 @@ export function LatticeApp() {
                   onQuery={setQuery}
                   matches={matches}
                   selectedId={selectedId}
+                  labels={labels}
                   onSelect={selectFromSearch}
                   inputRef={searchRef}
                 />
@@ -1271,6 +1304,8 @@ export function LatticeApp() {
               <GeoInspector
                 host={geoSel}
                 width={Math.min(detailsW, detailsMax)}
+                name={labels[geoSel.ip] ?? ""}
+                onRename={setLabel}
                 onClose={() => setGeoSelId(null)}
                 onFocus={() => focusGeo(geoSel)}
               />
@@ -1281,6 +1316,8 @@ export function LatticeApp() {
                   graph={graph}
                   node={selected}
                   held={holds.has(selected.id)}
+                  labels={labels}
+                  onRename={setLabel}
                   onClose={() => setSelectedId(null)}
                   onSelect={selectNeighbor}
                   onHold={() => toggleHold(selected.id)}
@@ -1434,6 +1471,7 @@ function NodesSection({
   onQuery,
   matches,
   selectedId,
+  labels,
   onSelect,
   inputRef,
 }: {
@@ -1442,13 +1480,17 @@ function NodesSection({
   onQuery: (q: string) => void;
   matches: GraphNode[] | null;
   selectedId: string | null;
+  labels: Labels;
   onSelect: (id: string) => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
   const list = matches ?? graph.nodes;
+  const display = (n: GraphNode) => nameFor(labels, n.id) ?? n.label;
   const groups = KINDS.map((kind) => ({
     kind,
-    nodes: list.filter((n) => n.kind === kind).sort((a, b) => a.label.localeCompare(b.label)),
+    nodes: list
+      .filter((n) => n.kind === kind)
+      .sort((a, b) => display(a).localeCompare(display(b))),
   })).filter((g) => g.nodes.length > 0);
 
   return (
@@ -1508,8 +1550,10 @@ function NodesSection({
                     (n.id === selectedId ? "bg-surface-2 text-fg" : "text-fg")
                   }
                 >
-                  <span className="min-w-0 truncate text-sm">{n.label}</span>
-                  <span className="shrink-0 truncate text-muted">{n.role}</span>
+                  <span className="min-w-0 truncate text-sm">{display(n)}</span>
+                  <span className="shrink-0 truncate text-muted">
+                    {nameFor(labels, n.id) ? n.label : n.role}
+                  </span>
                 </button>
               </li>
             ))}
@@ -1699,6 +1743,8 @@ function Inspector({
   graph,
   node,
   held,
+  labels,
+  onRename,
   onClose,
   onSelect,
   onHold,
@@ -1708,11 +1754,15 @@ function Inspector({
   graph: GraphData;
   node: GraphNode;
   held: boolean;
+  labels: Labels;
+  onRename: (address: string, name: string) => void;
   onClose: () => void;
   onSelect: (id: string) => void;
   onHold: () => void;
   onTag: (tag: string) => void;
 }) {
+  const address = addressFromId(node.id);
+  const name = nameFor(labels, node.id);
   const neighbors = useMemo(() => {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
     const rows: { id: string; label: string; edge: string; kind: Kind }[] = [];
@@ -1721,11 +1771,16 @@ function Inspector({
       if (!otherId) continue;
       const other = byId.get(otherId);
       if (!other) continue;
-      rows.push({ id: other.id, label: other.label, edge: l.label, kind: other.kind });
+      rows.push({
+        id: other.id,
+        label: nameFor(labels, other.id) ?? other.label,
+        edge: l.label,
+        kind: other.kind,
+      });
     }
     rows.sort((a, b) => a.label.localeCompare(b.label));
     return rows;
-  }, [graph, node.id]);
+  }, [graph, node.id, labels]);
 
   return (
     <aside
@@ -1737,8 +1792,11 @@ function Inspector({
       <div className="flex items-start justify-between gap-3 px-4 pt-3 sm:pt-4">
         <div className="min-w-0">
           <p className="text-xs tracking-widest text-muted uppercase">{kindLabel(node.kind)}</p>
-          <h2 className="font-display text-2xl leading-tight text-balance text-fg">{node.label}</h2>
+          <h2 className="font-display text-2xl leading-tight text-balance text-fg">
+            {name ?? node.label}
+          </h2>
           <p className="mt-1 text-sm text-muted">
+            {name ? `${node.label} · ` : ""}
             {node.role} · {node.zone}
           </p>
         </div>
@@ -1753,6 +1811,21 @@ function Inspector({
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4">
         <p className="text-sm text-pretty text-fg">{node.summary}</p>
+        {address && (
+          <label className="mt-4 grid gap-1.5">
+            <span className="text-xs tracking-widest text-muted uppercase">Name</span>
+            <input
+              key={node.id}
+              defaultValue={name ?? ""}
+              onChange={(e) => onRename(address, e.target.value)}
+              placeholder={`Name this host (e.g. Pi5) — ${node.label}`}
+              aria-label={`Name for ${node.label}`}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+            />
+          </label>
+        )}
         <dl className="mt-4">
           {node.facts.map((f) => (
             <div

@@ -1,4 +1,5 @@
 import type { Kind } from "@/lib/graph/types";
+import { nameFor, type Labels } from "@/lib/graph/labels";
 import type { Camera, ForceSim, SimLink, SimNode } from "@/lib/graph/simulation";
 
 export type Palette = {
@@ -34,6 +35,8 @@ export type DrawInput = {
   selectedId: string | null;
   hoverId: string | null;
   matchIds: Set<string> | null;
+  /** Names the person gave to hosts, shown in place of the address. */
+  labels?: Labels;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -56,7 +59,7 @@ export function readPalette(root?: Element | null): Palette {
 }
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
-  const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds } = input;
+  const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -106,7 +109,8 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
     const screen = 12;
     const font = `600 ${screen / cam.k}px "Outfit Variable", sans-serif`;
     ctx.font = font;
-    const widthPx = ctx.measureText(n.label).width;
+    const text = nameFor(labels, n.id) ?? n.label;
+    const widthPx = ctx.measureText(text).width;
     const x = n.x - widthPx / 2;
     const y = n.y + n.r + 16 / cam.k;
     const rect = screenRect(x, y - 12 / cam.k, widthPx, 16 / cam.k, cam);
@@ -116,7 +120,7 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       draw: () => {
         if (overlaps(rect, placed) && n.id !== selectedId && n.id !== hoverId) return;
         placed.push(rect);
-        paintText(ctx, n.label, n.x, y, font, "center", palette.fg, palette.bg, e);
+        paintText(ctx, text, n.x, y, font, "center", palette.fg, palette.bg, e);
       },
     });
   }

@@ -155,11 +155,16 @@ export function GeoNodes({
 export function GeoInspector({
   host,
   width,
+  name,
+  onRename,
   onClose,
   onFocus,
 }: {
   host: GeoHost;
   width: number;
+  /** The custom name set for this host, or "" if none. */
+  name: string;
+  onRename: (address: string, name: string) => void;
   onClose: () => void;
   onFocus: () => void;
 }) {
@@ -197,6 +202,19 @@ export function GeoInspector({
         </button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-4">
+        <label className="mb-3 grid gap-1.5">
+          <span className="text-xs tracking-widest text-muted uppercase">Name</span>
+          <input
+            key={host.id}
+            defaultValue={name}
+            onChange={(e) => onRename(host.ip, e.target.value)}
+            placeholder={`Name this host (e.g. Pi5) — ${host.ip}`}
+            aria-label={`Name for ${host.ip}`}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+          />
+        </label>
         <dl>
           {rows.map(([k, v]) => (
             <div
