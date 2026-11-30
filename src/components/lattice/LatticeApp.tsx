@@ -34,7 +34,8 @@ import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
 import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist";
 import { haversineKm } from "@/lib/geo/distance";
 import { GeoInspector, GeoNodes } from "@/components/lattice/GeoPanels";
-import { geolocate, jitter } from "@/lib/geo/geoip";
+import { ExposurePanel } from "@/components/lattice/ExposurePanel";
+import { geolocate, isIp, jitter } from "@/lib/geo/geoip";
 import { geolocateOnline } from "@/lib/geo/online";
 import type { GeoHost } from "@/lib/geo/types";
 import { ImportSection } from "@/components/lattice/ImportSection";
@@ -69,6 +70,8 @@ import {
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
+import { enrichIp, type Enrichment } from "@/lib/enrich";
+import { isPrivate } from "@/lib/scan/target";
 import {
   ForceSim,
   hitTest,
@@ -146,6 +149,7 @@ export function LatticeApp() {
     labels: {} as Labels,
     newIds: new Set<string>(),
     changedIds: new Set<string>(),
+    vulnIds: new Set<string>(),
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
@@ -153,6 +157,19 @@ export function LatticeApp() {
   const [diffTarget, setDiffTarget] = useState<string | null>(null);
   const [unseenChanges, setUnseenChanges] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>({});
+  const [enrichBusy, setEnrichBusy] = useState<string | null>(null);
+  /** Opt-in: ask Shodan's free InternetDB what it knows about one public IP. */
+  async function enrichHost(ip: string) {
+    if (enrichment[ip] || enrichBusy) return;
+    setEnrichBusy(ip);
+    try {
+      const e = await enrichIp(ip);
+      if (e) setEnrichment((cur) => ({ ...cur, [ip]: e }));
+    } finally {
+      setEnrichBusy(null);
+    }
+  }
   const [labels, setLabels] = useState<Labels>({});
   /** Give a host a name (or clear it with an empty string), stored in the browser. */
   const setLabel = (address: string, name: string) => {
@@ -317,6 +334,21 @@ export function LatticeApp() {
     }
     return { isNew, changed };
   }, [diff, graph]);
+  // Host nodes whose IP has a known CVE (from an opt-in exposure check), for the red badge.
+  const vulnIds = useMemo(() => {
+    const ids = new Set<string>();
+    const vulnIps = new Set(
+      Object.values(enrichment)
+        .filter((e) => e.vulns.length > 0)
+        .map((e) => e.ip),
+    );
+    if (!vulnIps.size) return ids;
+    for (const n of graph.nodes) {
+      const addr = addressFromId(n.id);
+      if (addr && vulnIps.has(addr)) ids.add(n.id);
+    }
+    return ids;
+  }, [enrichment, graph]);
   const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
 
   stateRef.current.selectedId = selectedId;
@@ -325,10 +357,11 @@ export function LatticeApp() {
   stateRef.current.labels = labels;
   stateRef.current.newIds = changeIds.isNew;
   stateRef.current.changedIds = changeIds.changed;
-  // Repaint the canvas when a name or the change set shifts, even if the layout has settled.
+  stateRef.current.vulnIds = vulnIds;
+  // Repaint the canvas when a name or the change/vuln sets shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds]);
+  }, [labels, changeIds, vulnIds]);
   // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
   useEffect(() => {
     if (section === "changes") setUnseenChanges(false);
@@ -466,6 +499,7 @@ export function LatticeApp() {
         labels: stateRef.current.labels,
         newIds: stateRef.current.newIds,
         changedIds: stateRef.current.changedIds,
+        vulnIds: stateRef.current.vulnIds,
       });
     };
 
@@ -1421,6 +1455,9 @@ export function LatticeApp() {
                 width={Math.min(detailsW, detailsMax)}
                 name={labels[geoSel.ip] ?? ""}
                 onRename={setLabel}
+                enrichment={enrichment[geoSel.ip] ?? null}
+                onEnrich={() => enrichHost(geoSel.ip)}
+                enrichBusy={enrichBusy === geoSel.ip}
                 onClose={() => setGeoSelId(null)}
                 onFocus={() => focusGeo(geoSel)}
               />
@@ -1433,6 +1470,9 @@ export function LatticeApp() {
                   held={holds.has(selected.id)}
                   labels={labels}
                   onRename={setLabel}
+                  enrichment={enrichment}
+                  onEnrich={enrichHost}
+                  enrichBusy={enrichBusy}
                   onClose={() => setSelectedId(null)}
                   onSelect={selectNeighbor}
                   onHold={() => toggleHold(selected.id)}
@@ -2003,6 +2043,9 @@ function Inspector({
   held,
   labels,
   onRename,
+  enrichment,
+  onEnrich,
+  enrichBusy,
   onClose,
   onSelect,
   onHold,
@@ -2014,6 +2057,9 @@ function Inspector({
   held: boolean;
   labels: Labels;
   onRename: (address: string, name: string) => void;
+  enrichment: Record<string, Enrichment>;
+  onEnrich: (ip: string) => void;
+  enrichBusy: string | null;
   onClose: () => void;
   onSelect: (id: string) => void;
   onHold: () => void;
@@ -2021,6 +2067,7 @@ function Inspector({
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
+  const enrichIpAddr = address && isIp(address) && !isPrivate(address) ? address : null;
   const neighbors = useMemo(() => {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
     const rows: { id: string; label: string; edge: string; kind: Kind }[] = [];
@@ -2112,6 +2159,12 @@ function Inspector({
             </li>
           ))}
         </ul>
+        <ExposurePanel
+          ip={enrichIpAddr}
+          enrichment={enrichIpAddr ? (enrichment[enrichIpAddr] ?? null) : null}
+          busy={enrichBusy === enrichIpAddr}
+          onEnrich={() => enrichIpAddr && onEnrich(enrichIpAddr)}
+        />
         <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">Connected</h3>
         <ul className="mt-2">
           {neighbors.map((n) => (

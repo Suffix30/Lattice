@@ -108,7 +108,7 @@ Turn on **Monitor** in the Run tab to re-run the current scan automatically, eve
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan entirely and keep only Import.
 - **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
-- **Reaching out:** the world map fetches tiles from OpenFreeMap, and a single-IP lookup or **Locate my connection** sends that one address to a geolocation service for a city-level fix. Bulk geolocation — a whole scan's or IP list's hosts — is done offline and stays on your machine. Nothing else is sent anywhere.
+- **Reaching out:** three optional, opt-in features make an outbound request, one IP at a time. The world map fetches tiles from OpenFreeMap. A single-IP lookup or **Locate my connection** sends that address to a geolocation service for a city-level fix. **Check exposure** sends a host's IP to Shodan's free InternetDB for its known CVEs. Bulk geolocation — a whole scan's or IP list's hosts — is done offline and stays on your machine. Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
 ## Using the map
@@ -124,6 +124,7 @@ On the map itself:
 
 - Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.
 - Click a node to open its details in a column on the right. **Name** a host there (for example *Pi5* or *Router*) and the name shows everywhere and sticks across scans. The host a scan ran from is marked **you are here** in gold. Double-click a node to hold it in place; held nodes stay put when you reheat.
+- For a public host, **Check exposure** in its details asks Shodan's free InternetDB (no API key) what it has seen — known CVEs, software and tags — and links each CVE to its NVD page. Hosts with a known CVE get a red dot. It's opt-in: nothing is sent until you click, and only that one IP goes to the service.
 - The toolbar above the map has **Reheat** (`R`), **Freeze** (`F`), **Fit** (`0`) and zoom.
 - Keys: `/` search, `R` reheat, `F` freeze, `0` fit, `Esc` close details.
 
@@ -144,6 +145,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `src/lib/graph/` | BBOT and nmap readers, host names, force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/monitor/` | Scan snapshots and the diff between runs |
+| `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
@@ -171,4 +173,5 @@ Data and imagery:
 - Map imagery: [OpenFreeMap](https://openfreemap.org) and [OpenMapTiles](https://openmaptiles.org), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. The world map view fetches tiles from OpenFreeMap; the graph and globe are fully offline.
 - Bulk IP geolocation by [DB-IP](https://db-ip.com) (IP-to-Country Lite, CC BY 4.0) — country-level, bundled and run offline.
 - City-level lookups for a single IP and **Locate my connection** use [ipwho.is](https://ipwho.is), a free service, for that one address.
+- **Check exposure** uses [Shodan InternetDB](https://internetdb.shodan.io), a free, keyless service, for a host's known ports, software and CVEs. CVE links go to the [NVD](https://nvd.nist.gov).
 - Country outlines from [world-atlas](https://github.com/topojson/world-atlas).

@@ -17,6 +17,8 @@ const SELF_COLOR = "#ffce54";
 /** Monitoring badges: a host that's new since the last scan, and one that changed. */
 const NEW_COLOR = "#5ee6a0";
 const CHANGED_COLOR = "#ffb703";
+/** A host with a known CVE from an exposure check. */
+const VULN_COLOR = "#ff5a6a";
 
 export const FALLBACK_PALETTE: Palette = {
   bg: "#05080c",
@@ -43,6 +45,8 @@ export type DrawInput = {
   /** Hosts new since the last scan (green badge) and ones that changed (amber badge). */
   newIds?: Set<string>;
   changedIds?: Set<string>;
+  /** Hosts with a known CVE from an exposure check (red badge). */
+  vulnIds?: Set<string>;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -66,7 +70,7 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
-  const { newIds, changedIds } = input;
+  const { newIds, changedIds, vulnIds } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -116,6 +120,12 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       ctx.beginPath();
       ctx.arc(n.x - n.r * 0.72, n.y - n.r * 0.72, Math.max(2.6, 3.4 / cam.k), 0, Math.PI * 2);
       ctx.fillStyle = color;
+      ctx.fill();
+    }
+    if (vulnIds?.has(n.id)) {
+      ctx.beginPath();
+      ctx.arc(n.x + n.r * 0.72, n.y + n.r * 0.72, Math.max(2.8, 3.6 / cam.k), 0, Math.PI * 2);
+      ctx.fillStyle = VULN_COLOR;
       ctx.fill();
     }
   }
