@@ -204,9 +204,21 @@ export function LatticeApp() {
               (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
             )
           : geo;
-      return base.map((h) => (labels[h.ip] ? { ...h, label: labels[h.ip] } : h));
+      const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
+      const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
+      return base.map((h) => {
+        const flag: GeoHost["flag"] = enrichment[h.ip]?.vulns.length
+          ? "vuln"
+          : newIps.has(h.ip)
+            ? "new"
+            : changedIps.has(h.ip)
+              ? "changed"
+              : undefined;
+        const label = labels[h.ip] ?? h.label;
+        return flag || label !== h.label ? { ...h, label, flag } : h;
+      });
     },
-    [geo, labels, radiusOn, radiusCenter, radiusKm],
+    [geo, labels, enrichment, diff, radiusOn, radiusCenter, radiusKm],
   );
   const setCenter = (lat: number, lon: number) => {
     setRadiusCenter({ lat, lon });

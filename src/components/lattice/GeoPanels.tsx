@@ -3,7 +3,7 @@ import { Crosshair, MapPin, Search, X } from "lucide-react";
 import { ExposurePanel } from "@/components/lattice/ExposurePanel";
 import type { Enrichment } from "@/lib/enrich";
 import { isIp } from "@/lib/geo/geoip";
-import { exposureColor, exposureOf, type Exposure, type GeoHost } from "@/lib/geo/types";
+import { exposureOf, hostColor, type Exposure, type GeoHost } from "@/lib/geo/types";
 
 const LABEL: Record<Exposure, string> = { risky: "Risky", notable: "Notable", info: "Open" };
 
@@ -12,7 +12,7 @@ function Dot({ host }: { host: GeoHost }) {
     <span
       aria-hidden
       className="inline-block size-2.5 shrink-0 rounded-full"
-      style={{ background: exposureColor(exposureOf(host.ports)) }}
+      style={{ background: hostColor(host) }}
     />
   );
 }

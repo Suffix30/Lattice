@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import * as THREE from "three";
 import type { GlobeInstance } from "globe.gl";
-import { exposureColor, exposureOf, type GeoHost } from "@/lib/geo/types";
+import { hostColor, type GeoHost } from "@/lib/geo/types";
 
 export type GlobeHandle = {
   /** Fly the camera to face a point and zoom in. Used by the corner mini-map. */
@@ -81,7 +81,7 @@ export function GlobeView({
           .atmosphereAltitude(0.22)
           .pointLat((d) => (d as GeoHost).lat)
           .pointLng((d) => (d as GeoHost).lon)
-          .pointColor((d) => exposureColor(exposureOf((d as GeoHost).ports)))
+          .pointColor((d) => hostColor(d as GeoHost))
           .pointAltitude(0.012)
           .pointRadius(0.26)
           .pointsMerge(false)

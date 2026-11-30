@@ -4,7 +4,7 @@ import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { getCountriesGeo } from "@/lib/geo/countries";
 import { circlePolygon } from "@/lib/geo/distance";
-import { exposureColor, exposureOf, type GeoHost } from "@/lib/geo/types";
+import { hostColor, type GeoHost } from "@/lib/geo/types";
 
 function emptyFc(): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features: [] };
@@ -51,7 +51,7 @@ function toFeatures(hosts: GeoHost[]) {
     properties: {
       hostId: h.id,
       label: h.label,
-      color: exposureColor(exposureOf(h.ports)),
+      color: hostColor(h),
       where: [h.city, h.country].filter(Boolean).join(", "),
       org: h.org ?? "",
       ports: h.ports.join(", "),

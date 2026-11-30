@@ -12,6 +12,8 @@ export type GeoHost = {
   ports: number[];
   /** Short notes shown in the tooltip, e.g. "Open RTSP camera". */
   notes?: string[];
+  /** An at-a-glance status that overrides the port colour: a known CVE, or a scan delta. */
+  flag?: "vuln" | "new" | "changed";
 };
 
 /** How exposed a host looks, from its open ports. Drives the dot colour on the globe. */
@@ -28,4 +30,12 @@ export function exposureOf(ports: number[]): Exposure {
 
 export function exposureColor(e: Exposure): string {
   return e === "risky" ? "#ff5a6a" : e === "notable" ? "#ffb703" : "#35d0c4";
+}
+
+/** A map/globe point's colour: a known CVE (red), new (green) or changed (amber) win over ports. */
+export function hostColor(host: GeoHost): string {
+  if (host.flag === "vuln") return "#ff5a6a";
+  if (host.flag === "new") return "#5ee6a0";
+  if (host.flag === "changed") return "#ffb703";
+  return exposureColor(exposureOf(host.ports));
 }
