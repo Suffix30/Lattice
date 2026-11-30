@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import type { GeoJSONSource, Map as MlMap, Marker, StyleSpecification } from "maplibre-gl";
+import type { GeoJSONSource, Map as MlMap, Marker } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { getCountriesGeo } from "@/lib/geo/countries";
@@ -17,15 +17,32 @@ export type MapHandle = {
   flyTo: (lat: number, lon: number) => void;
 };
 
-// The flat map is drawn from the same offline country outlines as the globe — no tiles,
-// nothing fetched. Dark-teal land, glowing cyan borders, over a near-black ocean.
-const BASE_STYLE = {
-  version: 8 as const,
-  sources: {},
-  layers: [
-    { id: "bg", type: "background" as const, paint: { "background-color": "#05080c" } },
-  ],
-};
+// OpenFreeMap dark tiles bring roads and buildings when you zoom in. At world zoom the
+// offline country outlines below cover them, so the flat map matches the globe. Tiles load
+// lazily — the detail only arrives once you zoom in. Scan data never goes there.
+const STYLE = "https://tiles.openfreemap.org/styles/dark";
+
+/** Recolour the basemap roads and buildings into Lattice's teal-cyan. */
+function tintBasemap(map: MlMap) {
+  for (const layer of map.getStyle()?.layers ?? []) {
+    if (layer.id === "building" && layer.type === "fill") {
+      map.setPaintProperty(layer.id, "fill-color", "#0c1c1b");
+      continue;
+    }
+    if (layer.type !== "line") continue;
+    const id = layer.id;
+    if (id.startsWith("highway_motorway_inner")) map.setPaintProperty(id, "line-color", "#b8fff6");
+    else if (id.startsWith("highway_motorway_casing") || id.startsWith("highway_motorway_subtle"))
+      map.setPaintProperty(id, "line-color", "#146860");
+    else if (id.startsWith("highway_major_inner") || id.startsWith("highway_major_subtle"))
+      map.setPaintProperty(id, "line-color", "#3ce8dc");
+    else if (id.startsWith("highway_major_casing"))
+      map.setPaintProperty(id, "line-color", "#0e3a38");
+    else if (id.startsWith("highway_minor") || id.startsWith("highway_path"))
+      map.setPaintProperty(id, "line-color", "#1f7a74");
+    else if (id === "waterway") map.setPaintProperty(id, "line-color", "#1a4a4e");
+  }
+}
 
 function toFeatures(hosts: GeoHost[]) {
   return hosts.map((h) => ({
@@ -99,26 +116,32 @@ export function MapView({
       maplibregl.setWorkerUrl(maplibreWorkerUrl);
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: BASE_STYLE as StyleSpecification,
+        style: STYLE,
         center: [8, 18],
         zoom: 1.35,
         minZoom: 0.8,
         maxZoom: 19,
         attributionControl: false,
       });
+      map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
       map.scrollZoom.setWheelZoomRate(1 / 90);
       mapRef.current = map;
 
       map.on("load", () => {
         if (disposed || !map) return;
+        tintBasemap(map);
 
-        // Offline atlas basemap: dark-teal land with glowing cyan borders, matching the globe.
+        // Offline country outlines: dark-teal land with cyan borders that cover the tiles at
+        // world zoom (so the map matches the globe) and fade as you zoom in, revealing streets.
         map.addSource("countries", { type: "geojson", data: getCountriesGeo().collection });
         map.addLayer({
           id: "country-fill",
           type: "fill",
           source: "countries",
-          paint: { "fill-color": "#0e2e2c", "fill-opacity": 0.92 },
+          paint: {
+            "fill-color": "#0e2e2c",
+            "fill-opacity": ["interpolate", ["linear"], ["zoom"], 4, 1, 6, 0],
+          },
         });
         map.addLayer({
           id: "country-line",
@@ -126,8 +149,8 @@ export function MapView({
           source: "countries",
           paint: {
             "line-color": "#3ce8dc",
-            "line-opacity": 0.5,
-            "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.6, 6, 1.1],
+            "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.5, 6, 0.15, 10, 0],
+            "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.6, 6, 1],
           },
         });
 
