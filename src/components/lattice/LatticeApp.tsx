@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import {
+  Activity,
   Flame,
   Globe,
   ListTree,
@@ -23,6 +24,7 @@ import {
   Share2,
   SlidersHorizontal,
   Snowflake,
+  Trash2,
   Upload,
   X,
 } from "lucide-react";
@@ -60,6 +62,14 @@ import {
   type Labels,
 } from "@/lib/graph/labels";
 import {
+  diffSnapshots,
+  diffSummary,
+  snapshotFromGraph,
+  type HostChange,
+  type SnapshotDiff,
+} from "@/lib/monitor/snapshot";
+import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
+import {
   ForceSim,
   hitTest,
   type Camera,
@@ -85,12 +95,13 @@ type Api = {
 const KINDS: Kind[] = ["host", "port", "web", "tech", "finding", "mail", "net"];
 
 /** The four things you can do, one per icon in the side bar. */
-type Section = "run" | "import" | "nodes" | "map";
+type Section = "run" | "import" | "nodes" | "changes" | "map";
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string; icon: typeof Radar }> = [
   { id: "run", label: "Run", hint: "Run a scan", icon: Radar },
   { id: "import", label: "Import", hint: "Import a scan file", icon: Upload },
   { id: "nodes", label: "Nodes", hint: "Search and browse what's on the map", icon: ListTree },
+  { id: "changes", label: "Changes", hint: "What changed since the last scan", icon: Activity },
   { id: "map", label: "Layout", hint: "Legend and layout controls", icon: SlidersHorizontal },
 ];
 
@@ -133,9 +144,13 @@ export function LatticeApp() {
     layoutOpen: false,
     dockOpen: true,
     labels: {} as Labels,
+    newIds: new Set<string>(),
+    changedIds: new Set<string>(),
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
+  const [diff, setDiff] = useState<SnapshotDiff | null>(null);
+  const [diffTarget, setDiffTarget] = useState<string | null>(null);
   const [labels, setLabels] = useState<Labels>({});
   /** Give a host a name (or clear it with an empty string), stored in the browser. */
   const setLabel = (address: string, name: string) => {
@@ -282,16 +297,36 @@ export function LatticeApp() {
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
   const matches = useMemo(() => searchNodes(graph.nodes, query, labels), [graph, query, labels]);
+  // Which drawn host nodes are new / changed since the last scan, for the graph badges.
+  const changeIds = useMemo(() => {
+    const isNew = new Set<string>();
+    const changed = new Set<string>();
+    if (!diff?.hasPrev) return { isNew, changed };
+    const ids = new Set(graph.nodes.map((n) => n.id));
+    const pick = (addr: string) =>
+      [`ip:${addr.toLowerCase()}`, `dns:${addr.toLowerCase()}`].find((id) => ids.has(id));
+    for (const h of diff.newHosts) {
+      const id = pick(h.address);
+      if (id) isNew.add(id);
+    }
+    for (const h of diff.changedHosts) {
+      const id = pick(h.address);
+      if (id) changed.add(id);
+    }
+    return { isNew, changed };
+  }, [diff, graph]);
   const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
 
   stateRef.current.selectedId = selectedId;
   stateRef.current.matchIds = matches ? new Set(matches.map((m) => m.id)) : null;
   stateRef.current.importOpen = section !== null;
   stateRef.current.labels = labels;
-  // Repaint the canvas when a name changes, even if the layout has settled.
+  stateRef.current.newIds = changeIds.isNew;
+  stateRef.current.changedIds = changeIds.changed;
+  // Repaint the canvas when a name or the change set shifts, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels]);
+  }, [labels, changeIds]);
 
   // Remember the open section and panel sizes between visits.
   useEffect(() => {
@@ -418,6 +453,8 @@ export function LatticeApp() {
         hoverId: stateRef.current.hoverId,
         matchIds: stateRef.current.matchIds,
         labels: stateRef.current.labels,
+        newIds: stateRef.current.newIds,
+        changedIds: stateRef.current.changedIds,
       });
     };
 
@@ -798,6 +835,17 @@ export function LatticeApp() {
     apiRef.current?.centerOn(id, false);
   }
 
+  /** Jump to a host by its address (from the Changes panel), showing it on the graph. */
+  function selectByAddress(addr: string) {
+    const id = [`ip:${addr.toLowerCase()}`, `dns:${addr.toLowerCase()}`].find((i) =>
+      graph.nodes.some((n) => n.id === i),
+    );
+    if (!id) return;
+    setView("graph");
+    setSelectedId(id);
+    apiRef.current?.centerOn(id, false);
+  }
+
   function selectNeighbor(id: string) {
     setSelectedId(id);
     apiRef.current?.centerOn(id, true);
@@ -860,6 +908,15 @@ export function LatticeApp() {
     setImportNote(`${result.format === "nmap" ? "nmap XML" : "BBOT events"} · ${result.note}`);
     const graph = meta ? { ...result.graph, ...meta } : result.graph;
     applyGraph(graph);
+    // Monitoring: snapshot this scan and diff it against the last run of the same target.
+    const scanTarget = meta?.title ?? graph.title;
+    if (scanTarget && graph.nodes.length) {
+      const snap = snapshotFromGraph(graph, scanTarget, meta?.kicker ?? graph.kicker);
+      const prev = loadSnapshots(scanTarget).at(-1) ?? null;
+      setDiff(diffSnapshots(prev, snap));
+      setDiffTarget(scanTarget);
+      addSnapshot(snap);
+    }
     // The scan type picks the view: public (out in the world) hosts go on the map,
     // a private network stays on the graph.
     void geolocateGraph(graph).then(({ hosts }) => {
@@ -1006,6 +1063,19 @@ export function LatticeApp() {
                   inputRef={searchRef}
                 />
               ))}
+            {section === "changes" && (
+              <ChangesSection
+                diff={diff}
+                target={diffTarget}
+                labels={labels}
+                onSelect={selectByAddress}
+                onClear={() => {
+                  if (diffTarget) clearSnapshots(diffTarget);
+                  setDiff(null);
+                  setDiffTarget(null);
+                }}
+              />
+            )}
             {section === "map" && <MapSection graph={graph} forces={forces} onForces={tune} />}
           </div>
         </aside>
@@ -1756,6 +1826,135 @@ function Swatch({ kind }: { kind: Kind }) {
   }
   return (
     <span className="inline-block size-3 rounded-full border-2 border-surface bg-fg" aria-hidden />
+  );
+}
+
+/** A list of host changes of one kind (new / changed / gone), with a coloured dot. */
+function ChangeGroup({
+  title,
+  color,
+  items,
+  kind,
+  display,
+  onSelect,
+}: {
+  title: string;
+  color: string;
+  items: HostChange[];
+  kind: "new" | "changed" | "gone";
+  display: (h: HostChange) => string;
+  onSelect: (addr: string) => void;
+}) {
+  if (!items.length) return null;
+  const detail = (h: HostChange) => {
+    if (kind === "gone") return h.closedPorts.length ? `had ${h.closedPorts.join(", ")}` : h.address;
+    const bits = [
+      h.newPorts.length ? `+${h.newPorts.join(", ")}` : "",
+      h.closedPorts.length ? `−${h.closedPorts.join(", ")}` : "",
+      h.newServices.map((s) => `${s.port} ${s.service}`).join(", "),
+    ].filter(Boolean);
+    return bits.join(" · ") || h.address;
+  };
+  return (
+    <section className="grid gap-1">
+      <h3 className="flex items-center gap-2 text-[11px] tracking-widest text-muted uppercase">
+        <span aria-hidden className="size-2 rounded-full" style={{ background: color }} /> {title} ·{" "}
+        {items.length}
+      </h3>
+      <ul className="grid">
+        {items.map((h) => (
+          <li key={h.address}>
+            <button
+              type="button"
+              onClick={() => onSelect(h.address)}
+              className="flex min-h-9 w-full flex-col justify-center rounded-lg px-2 py-1.5 text-left hover:bg-surface-2"
+            >
+              <span className="truncate text-sm text-fg">{display(h)}</span>
+              <span className="truncate text-muted">{detail(h)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+/** The Changes panel: what a re-scan of the same target added, dropped, or altered. */
+function ChangesSection({
+  diff,
+  target,
+  labels,
+  onSelect,
+  onClear,
+}: {
+  diff: SnapshotDiff | null;
+  target: string | null;
+  labels: Labels;
+  onSelect: (addr: string) => void;
+  onClear: () => void;
+}) {
+  const display = (h: HostChange) => labels[h.address] ?? h.label;
+  if (!diff || !target) {
+    return (
+      <p className="text-pretty text-xs text-muted">
+        Run a scan, then scan the same target again — Lattice remembers each run and shows what
+        changed: new hosts, new or closed ports, and services that appeared. History stays on your
+        machine.
+      </p>
+    );
+  }
+  const summary = diffSummary(diff);
+  const nothing =
+    diff.hasPrev && !diff.newHosts.length && !diff.goneHosts.length && !diff.changedHosts.length;
+  return (
+    <div className="grid gap-3 text-xs">
+      <div>
+        <p className="font-display text-sm break-all text-fg">{target}</p>
+        <p className="text-pretty text-muted">
+          {diff.hasPrev
+            ? summary
+              ? `Since the last scan · ${summary}`
+              : "No changes since the last scan."
+            : `Baseline recorded · ${diff.newHosts.length} host${diff.newHosts.length === 1 ? "" : "s"}. Scan this target again to see changes.`}
+        </p>
+      </div>
+      {nothing && <p className="text-muted">Everything matches the previous scan.</p>}
+      {diff.hasPrev && (
+        <>
+          <ChangeGroup
+            title="New"
+            color="#5ee6a0"
+            items={diff.newHosts}
+            kind="new"
+            display={display}
+            onSelect={onSelect}
+          />
+          <ChangeGroup
+            title="Changed"
+            color="#ffb703"
+            items={diff.changedHosts}
+            kind="changed"
+            display={display}
+            onSelect={onSelect}
+          />
+          <ChangeGroup
+            title="Gone"
+            color="#7f9c98"
+            items={diff.goneHosts}
+            kind="gone"
+            display={display}
+            onSelect={onSelect}
+          />
+        </>
+      )}
+      <button
+        type="button"
+        onClick={onClear}
+        className="mt-1 inline-flex h-9 items-center gap-2 justify-self-start rounded-full border border-line px-3 text-muted hover:border-accent hover:text-fg"
+      >
+        <Trash2 className="size-3.5" /> Clear history for this target
+      </button>
+    </div>
   );
 }
 

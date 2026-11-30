@@ -14,6 +14,9 @@ export type Palette = {
 
 /** "You are here": the host the scan ran from. A warm gold that stands clear of the cyan accent. */
 const SELF_COLOR = "#ffce54";
+/** Monitoring badges: a host that's new since the last scan, and one that changed. */
+const NEW_COLOR = "#5ee6a0";
+const CHANGED_COLOR = "#ffb703";
 
 export const FALLBACK_PALETTE: Palette = {
   bg: "#05080c",
@@ -37,6 +40,9 @@ export type DrawInput = {
   matchIds: Set<string> | null;
   /** Names the person gave to hosts, shown in place of the address. */
   labels?: Labels;
+  /** Hosts new since the last scan (green badge) and ones that changed (amber badge). */
+  newIds?: Set<string>;
+  changedIds?: Set<string>;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -60,6 +66,7 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
+  const { newIds, changedIds } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -98,6 +105,19 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       n.id === hoverId,
       matchIds?.has(n.id) ?? false,
     );
+    const isNew = newIds?.has(n.id);
+    if (isNew || changedIds?.has(n.id)) {
+      const color = isNew ? NEW_COLOR : CHANGED_COLOR;
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + 4 / cam.k, 0, Math.PI * 2);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5 / cam.k;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(n.x - n.r * 0.72, n.y - n.r * 0.72, Math.max(2.6, 3.4 / cam.k), 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
   }
 
   const placed: Rect[] = [];
