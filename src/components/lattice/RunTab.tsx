@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
+  Activity,
   Check,
   Copy,
   KeyRound,
@@ -124,7 +125,12 @@ export function RunTab({
   const [key, setKey] = useState<SshKeyInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
+  const [monitorOn, setMonitorOn] = useState(false);
+  const [monitorEvery, setMonitorEvery] = useState(15); // minutes
   const drawnRef = useRef<Set<string>>(new Set());
+  const monitorRef = useRef(false);
+  monitorRef.current = monitorOn;
+  const tickRef = useRef<() => void>(() => {});
   const logRef = useRef<HTMLPreElement>(null);
 
   const locations = info?.enabled ? info.locations : [];
@@ -251,9 +257,10 @@ export function RunTab({
     return () => window.clearInterval(timer);
   }, [runningIds]);
 
-  // Draw a finished scan once, when its location is the one you're looking at.
+  // Draw a finished scan once — when you're on the Run tab, or always while monitoring.
   useEffect(() => {
-    if (!job || job.state === "running" || drawnRef.current.has(job.id) || !visible) return;
+    if (!job || job.state === "running" || drawnRef.current.has(job.id)) return;
+    if (!visible && !monitorRef.current) return;
     drawnRef.current.add(job.id);
     setUnseen((cur) => ({ ...cur, [job.location]: false }));
     if (job.output?.trim()) {
@@ -266,6 +273,14 @@ export function RunTab({
     const el = logRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [job?.log]);
+
+  // Monitoring timer: fire the current tick action on the chosen interval, while open.
+  useEffect(() => {
+    if (!monitorOn) return;
+    const ms = Math.max(1, monitorEvery) * 60_000;
+    const timer = window.setInterval(() => tickRef.current(), ms);
+    return () => window.clearInterval(timer);
+  }, [monitorOn, monitorEvery]);
 
   function choose(id: string) {
     setLocId(id);
@@ -402,6 +417,10 @@ export function RunTab({
     !running &&
     !starting,
   );
+  // Monitoring: re-run this scan on a timer while Lattice is open. Each run draws and diffs.
+  tickRef.current = () => {
+    if (monitorOn && canStart) void start();
+  };
   const elapsed = job ? Math.max(0, Math.round(((job.endedAt ?? now) - job.startedAt) / 1000)) : 0;
   const shownNetworks = detail?.ok
     ? detail.networks.some((n) => n.kind !== "virtual")
@@ -670,6 +689,40 @@ export function RunTab({
                       Start on {loc.kind === "local" ? "this PC" : loc.name}
                       {tool?.via ? ` (via ${tool.via})` : ""}
                     </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setMonitorOn((v) => !v)}
+                    disabled={!monitorOn && !canStart}
+                    aria-pressed={monitorOn}
+                    title="Re-run this scan on a timer and flag what changed"
+                    className={
+                      "inline-flex h-9 items-center gap-2 rounded-full border px-3 text-xs disabled:opacity-50 " +
+                      (monitorOn ? "border-accent text-fg" : "border-line text-muted hover:text-fg")
+                    }
+                  >
+                    <Activity className={"size-3.5" + (monitorOn ? " animate-pulse text-accent" : "")} />
+                    {monitorOn ? "Monitoring" : "Monitor"}
+                  </button>
+                  <label className="flex items-center gap-1.5 text-xs text-muted">
+                    every
+                    <select
+                      value={monitorEvery}
+                      onChange={(e) => setMonitorEvery(Number(e.target.value))}
+                      className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+                    >
+                      <option value={5}>5 min</option>
+                      <option value={15}>15 min</option>
+                      <option value={30}>30 min</option>
+                      <option value={60}>60 min</option>
+                    </select>
+                  </label>
+                  {monitorOn && (
+                    <span className="text-xs text-muted">
+                      re-runs while Lattice is open · changes flag in the Changes panel
+                    </span>
                   )}
                 </div>
               </>

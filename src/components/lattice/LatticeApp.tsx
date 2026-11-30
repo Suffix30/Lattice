@@ -151,6 +151,8 @@ export function LatticeApp() {
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
   const [diff, setDiff] = useState<SnapshotDiff | null>(null);
   const [diffTarget, setDiffTarget] = useState<string | null>(null);
+  const [unseenChanges, setUnseenChanges] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
   const [labels, setLabels] = useState<Labels>({});
   /** Give a host a name (or clear it with an empty string), stored in the browser. */
   const setLabel = (address: string, name: string) => {
@@ -327,6 +329,15 @@ export function LatticeApp() {
   useEffect(() => {
     wakeRef.current?.();
   }, [labels, changeIds]);
+  // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
+  useEffect(() => {
+    if (section === "changes") setUnseenChanges(false);
+  }, [section]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 7000);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   // Remember the open section and panel sizes between visits.
   useEffect(() => {
@@ -913,9 +924,15 @@ export function LatticeApp() {
     if (scanTarget && graph.nodes.length) {
       const snap = snapshotFromGraph(graph, scanTarget, meta?.kicker ?? graph.kicker);
       const prev = loadSnapshots(scanTarget).at(-1) ?? null;
-      setDiff(diffSnapshots(prev, snap));
+      const d = diffSnapshots(prev, snap);
+      setDiff(d);
       setDiffTarget(scanTarget);
       addSnapshot(snap);
+      const summary = diffSummary(d);
+      if (summary) {
+        setUnseenChanges(true);
+        setToast(`${scanTarget} · ${summary}`);
+      }
     }
     // The scan type picks the view: public (out in the world) hosts go on the map,
     // a private network stays on the graph.
@@ -987,6 +1004,13 @@ export function LatticeApp() {
                 <span
                   className="absolute top-2 right-3 size-2 animate-pulse rounded-full bg-accent"
                   aria-label={`${scansRunning} ${scansRunning === 1 ? "scan" : "scans"} running`}
+                />
+              )}
+              {s.id === "changes" && unseenChanges && (
+                <span
+                  className="absolute top-2 right-3 size-2 animate-pulse rounded-full"
+                  style={{ background: "#5ee6a0" }}
+                  aria-label="Changes detected since the last scan"
                 />
               )}
             </button>
@@ -1422,6 +1446,20 @@ export function LatticeApp() {
           </>
         )}
       </div>
+      {toast && (
+        <button
+          type="button"
+          onClick={() => {
+            setSection("changes");
+            setToast(null);
+          }}
+          className="lattice-rise fixed bottom-4 left-1/2 z-50 inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-xs text-fg shadow-[0_8px_24px_rgb(0_0_0/0.5)] hover:border-accent"
+        >
+          <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: "#5ee6a0" }} />
+          <span className="font-medium">Changes detected</span>
+          <span className="truncate text-muted">{toast}</span>
+        </button>
+      )}
     </main>
   );
 }
