@@ -1,6 +1,7 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import * as THREE from "three";
 import type { GlobeInstance } from "globe.gl";
+import { getCountriesGeo } from "@/lib/geo/countries";
 import { hostColor, type GeoHost } from "@/lib/geo/types";
 
 export type GlobeHandle = {
@@ -100,6 +101,14 @@ export function GlobeView({
           .hexBinMerge(true)
           .hexAltitude((d) => Math.min(0.5, (d as { points: unknown[] }).points.length * 0.03))
           .hexLabel((d) => `${(d as { points: unknown[] }).points.length} hosts`);
+
+        // Landmasses: dark-teal countries with glowing cyan borders, so it reads as Earth.
+        world
+          .polygonsData(getCountriesGeo().collection.features as object[])
+          .polygonCapColor(() => "#0e2e2c")
+          .polygonSideColor(() => "rgba(0,0,0,0)")
+          .polygonStrokeColor(() => "#3ce8dc")
+          .polygonAltitude(() => 0.007);
 
         // Cyberpunk globe surface: near-black with a faint neon glow, no texture (offline).
         const mat = world.globeMaterial() as THREE.MeshPhongMaterial;
