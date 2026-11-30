@@ -1,5 +1,5 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import type { GeoJSONSource, Map as MlMap } from "maplibre-gl";
+import type { GeoJSONSource, Map as MlMap, Marker, StyleSpecification } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { getCountriesGeo } from "@/lib/geo/countries";
@@ -17,31 +17,15 @@ export type MapHandle = {
   flyTo: (lat: number, lon: number) => void;
 };
 
-// Free, no-key dark basemap. This is the one view that fetches map imagery from a public
-// tile server; scan data never goes there.
-const STYLE = "https://tiles.openfreemap.org/styles/dark";
-
-/** Recolour the basemap roads and buildings into Lattice's teal-cyan. */
-function tintBasemap(map: MlMap) {
-  for (const layer of map.getStyle()?.layers ?? []) {
-    if (layer.id === "building" && layer.type === "fill") {
-      map.setPaintProperty(layer.id, "fill-color", "#0c1c1b");
-      continue;
-    }
-    if (layer.type !== "line") continue;
-    const id = layer.id;
-    if (id.startsWith("highway_motorway_inner")) map.setPaintProperty(id, "line-color", "#b8fff6");
-    else if (id.startsWith("highway_motorway_casing") || id.startsWith("highway_motorway_subtle"))
-      map.setPaintProperty(id, "line-color", "#146860");
-    else if (id.startsWith("highway_major_inner") || id.startsWith("highway_major_subtle"))
-      map.setPaintProperty(id, "line-color", "#3ce8dc");
-    else if (id.startsWith("highway_major_casing"))
-      map.setPaintProperty(id, "line-color", "#0e3a38");
-    else if (id.startsWith("highway_minor") || id.startsWith("highway_path"))
-      map.setPaintProperty(id, "line-color", "#1f7a74");
-    else if (id === "waterway") map.setPaintProperty(id, "line-color", "#1a4a4e");
-  }
-}
+// The flat map is drawn from the same offline country outlines as the globe — no tiles,
+// nothing fetched. Dark-teal land, glowing cyan borders, over a near-black ocean.
+const BASE_STYLE = {
+  version: 8 as const,
+  sources: {},
+  layers: [
+    { id: "bg", type: "background" as const, paint: { "background-color": "#05080c" } },
+  ],
+};
 
 function toFeatures(hosts: GeoHost[]) {
   return hosts.map((h) => ({
@@ -106,6 +90,7 @@ export function MapView({
     if (!el) return;
     let disposed = false;
     let map: MlMap | null = null;
+    const clusterMarkers = new Map<number, Marker>();
     const ro = new ResizeObserver(() => map?.resize());
     ro.observe(el);
 
@@ -114,31 +99,35 @@ export function MapView({
       maplibregl.setWorkerUrl(maplibreWorkerUrl);
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: STYLE,
+        style: BASE_STYLE as StyleSpecification,
         center: [8, 18],
         zoom: 1.35,
         minZoom: 0.8,
         maxZoom: 19,
         attributionControl: false,
       });
-      map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
       map.scrollZoom.setWheelZoomRate(1 / 90);
       mapRef.current = map;
 
       map.on("load", () => {
         if (disposed || !map) return;
-        tintBasemap(map);
 
-        // Faint country shapes, for the atlas look.
+        // Offline atlas basemap: dark-teal land with glowing cyan borders, matching the globe.
         map.addSource("countries", { type: "geojson", data: getCountriesGeo().collection });
+        map.addLayer({
+          id: "country-fill",
+          type: "fill",
+          source: "countries",
+          paint: { "fill-color": "#0e2e2c", "fill-opacity": 0.92 },
+        });
         map.addLayer({
           id: "country-line",
           type: "line",
           source: "countries",
           paint: {
             "line-color": "#3ce8dc",
-            "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.35, 8, 0.12, 12, 0],
-            "line-width": 0.6,
+            "line-opacity": 0.5,
+            "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.6, 6, 1.1],
           },
         });
 
@@ -172,18 +161,6 @@ export function MapView({
               34,
             ],
           },
-        });
-        map.addLayer({
-          id: "cluster-count",
-          type: "symbol",
-          source: "hosts",
-          filter: ["has", "point_count"],
-          layout: {
-            "text-field": ["get", "point_count_abbreviated"],
-            "text-font": ["Noto Sans Regular"],
-            "text-size": 12,
-          },
-          paint: { "text-color": "#b8fff6" },
         });
         map.addLayer({
           id: "host-glow",
@@ -230,6 +207,40 @@ export function MapView({
             "circle-stroke-width": 1,
           },
         });
+
+        // Cluster counts as HTML markers (offline — a blank style has no text glyphs).
+        const syncClusters = () => {
+          if (!map) return;
+          const feats = map.querySourceFeatures("hosts", { filter: ["has", "point_count"] });
+          const seen = new Set<number>();
+          for (const f of feats) {
+            const id = f.properties?.cluster_id as number | undefined;
+            if (id == null || seen.has(id)) continue;
+            seen.add(id);
+            const [lon, lat] = (f.geometry as GeoJSON.Point).coordinates as [number, number];
+            let marker = clusterMarkers.get(id);
+            if (!marker) {
+              const el = document.createElement("div");
+              el.style.cssText =
+                "color:#b8fff6;font:600 12px 'Outfit Variable',system-ui,sans-serif;pointer-events:none;text-shadow:0 1px 2px #05080c";
+              marker = new maplibregl.Marker({ element: el }).setLngLat([lon, lat]).addTo(map);
+              clusterMarkers.set(id, marker);
+            }
+            marker.setLngLat([lon, lat]);
+            marker.getElement().textContent = String(f.properties?.point_count_abbreviated ?? "");
+          }
+          for (const [id, marker] of clusterMarkers) {
+            if (!seen.has(id)) {
+              marker.remove();
+              clusterMarkers.delete(id);
+            }
+          }
+        };
+        map.on("moveend", syncClusters);
+        map.on("sourcedata", (e) => {
+          if (e.sourceId === "hosts" && e.isSourceLoaded) syncClusters();
+        });
+        syncClusters();
 
         // A click on the map background (not a host or cluster) sets the radius centre.
         map.on("click", (e) => {
@@ -295,6 +306,8 @@ export function MapView({
     return () => {
       disposed = true;
       ro.disconnect();
+      for (const marker of clusterMarkers.values()) marker.remove();
+      clusterMarkers.clear();
       map?.remove();
       mapRef.current = null;
       readyRef.current = false;

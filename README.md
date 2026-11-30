@@ -2,7 +2,7 @@
 
 Lattice turns network scan results into a map you can drag, search and read. It reads **BBOT** and **nmap** output, and it can run scans itself, from your computer, from a WSL distro, or from a VirtualBox VM, while you drive everything from one browser window.
 
-Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts ship with it. Your scans, imports and host names never leave your machine. Two optional features do reach out: the world map fetches its tiles from OpenFreeMap, and a single-IP lookup or **Locate my connection** sends that one address to a geolocation service for a city-level fix. Everything else — including the bulk geolocation of a scan or an IP list — is offline.
+Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts, the graph, the map and the globe all ship with it — no tiles, no map servers. Your scans, imports and host names never leave your machine. The only things that reach out are opt-in: a single-IP lookup or **Locate my connection** sends that one address to a geolocation service for a city-level fix, and **Check exposure** sends a host's IP to Shodan's free InternetDB. Everything else, including bulk geolocation of a scan or an IP list, is offline.
 
 > Only scan networks and systems you own or have written permission to test.
 
@@ -108,7 +108,7 @@ Turn on **Monitor** in the Run tab to re-run the current scan automatically, eve
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan entirely and keep only Import.
 - **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
-- **Reaching out:** three optional, opt-in features make an outbound request, one IP at a time. The world map fetches tiles from OpenFreeMap. A single-IP lookup or **Locate my connection** sends that address to a geolocation service for a city-level fix. **Check exposure** sends a host's IP to Shodan's free InternetDB for its known CVEs. Bulk geolocation — a whole scan's or IP list's hosts — is done offline and stays on your machine. Nothing else is sent anywhere.
+- **Reaching out:** two optional, opt-in features make an outbound request, one IP at a time. A single-IP lookup or **Locate my connection** sends that address to a geolocation service for a city-level fix. **Check exposure** sends a host's IP to Shodan's free InternetDB for its known CVEs. The map, globe and bulk geolocation are all offline — no tiles are fetched. Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
 ## Using the map
@@ -173,8 +173,7 @@ Lattice reads and runs these tools but bundles no part of them — install them 
 
 Data and imagery:
 
-- Map imagery: [OpenFreeMap](https://openfreemap.org) and [OpenMapTiles](https://openmaptiles.org), data © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors. The world map view fetches tiles from OpenFreeMap; the graph and globe are fully offline.
+- The map and globe are drawn from [world-atlas](https://github.com/topojson/world-atlas) country outlines (derived from Natural Earth, public domain), bundled and rendered offline — no map tiles are fetched.
 - Bulk IP geolocation by [DB-IP](https://db-ip.com) (IP-to-Country Lite, CC BY 4.0) — country-level, bundled and run offline.
 - City-level lookups for a single IP and **Locate my connection** use [ipwho.is](https://ipwho.is), a free service, for that one address.
 - **Check exposure** uses [Shodan InternetDB](https://internetdb.shodan.io), a free, keyless service, for a host's known ports, software and CVEs. CVE links go to the [NVD](https://nvd.nist.gov).
-- Country outlines from [world-atlas](https://github.com/topojson/world-atlas).
