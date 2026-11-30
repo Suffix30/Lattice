@@ -29,6 +29,7 @@ import {
 import { parseScan } from "@/lib/graph/import";
 import { geolocateGraph } from "@/lib/geo/from-graph";
 import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
+import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist";
 import { haversineKm } from "@/lib/geo/distance";
 import { GeoInspector, GeoNodes } from "@/components/lattice/GeoPanels";
 import { geolocate, jitter } from "@/lib/geo/geoip";
@@ -831,6 +832,26 @@ export function LatticeApp() {
       setView(ex.geo.length > 0 ? "map" : "graph");
       return true;
     }
+    // A plain list of IP addresses: geolocate it offline and drop it on the map.
+    if (looksLikeIpList(text)) {
+      const entries = parseIpList(text);
+      if (!entries.length) {
+        setImportNote("No IP addresses found in that list.");
+        return false;
+      }
+      applyGraph(EMPTY_GRAPH);
+      setImportNote(`IP list · placing ${entries.length} addresses…`);
+      void geolocateIpList(entries).then(({ hosts, unplaceable, total }) => {
+        setGeo(hosts);
+        setGeoSelId(null);
+        setView(hosts.length > 0 ? "map" : "graph");
+        setImportNote(
+          `IP list · ${hosts.length} of ${total} placed` +
+            (unplaceable ? ` · ${unplaceable} with no known location` : ""),
+        );
+      });
+      return true;
+    }
     const result = parseScan(text);
     if (!result.ok) {
       setImportNote(result.error);
@@ -1215,9 +1236,9 @@ export function LatticeApp() {
                   <div className="grid max-w-sm justify-items-center gap-3 text-center">
                     <p className="font-display text-2xl text-fg">Nothing to plot yet</p>
                     <p className="text-sm text-pretty text-muted">
-                      The {view === "map" ? "map" : "globe"} plots hosts that have a location. Import
-                      a Shodan or Censys export, paste an IP in the Nodes panel to look it up, or use
-                      “Locate my connection.”
+                      The {view === "map" ? "map" : "globe"} plots hosts that have a location. Paste
+                      a list of IPs or a Shodan/Censys export in Import, look up an IP in the Nodes
+                      panel, or use “Locate my connection.” An IP list is placed offline, no API key.
                     </p>
                   </div>
                 </div>
