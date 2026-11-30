@@ -1,7 +1,9 @@
 import { Crosshair, MapPin, Search, X } from "lucide-react";
 // Crosshair is shared by the "Locate my connection" button and the inspector's "Fly to it".
 import { ExposurePanel } from "@/components/lattice/ExposurePanel";
+import { ScopeControl } from "@/components/lattice/ScopeControl";
 import type { Enrichment } from "@/lib/enrich";
+import type { ScopeState } from "@/lib/graph/scope";
 import { isIp } from "@/lib/geo/geoip";
 import { exposureOf, hostColor, type Exposure, type GeoHost } from "@/lib/geo/types";
 
@@ -159,6 +161,8 @@ export function GeoInspector({
   width,
   name,
   onRename,
+  scopeState,
+  onScope,
   enrichment,
   onEnrich,
   enrichBusy,
@@ -170,6 +174,8 @@ export function GeoInspector({
   /** The custom name set for this host, or "" if none. */
   name: string;
   onRename: (address: string, name: string) => void;
+  scopeState: ScopeState | null;
+  onScope: (state: ScopeState | null) => void;
   enrichment: Enrichment | null;
   onEnrich: () => void;
   enrichBusy: boolean;
@@ -246,6 +252,7 @@ export function GeoInspector({
             </ul>
           </>
         )}
+        <ScopeControl state={scopeState} onSet={onScope} />
         <ExposurePanel
           ip={host.ip}
           enrichment={enrichment}

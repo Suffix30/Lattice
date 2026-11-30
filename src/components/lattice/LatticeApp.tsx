@@ -10,7 +10,9 @@ import {
 } from "react";
 import {
   Activity,
+  Bookmark,
   FileText,
+  Filter,
   Flame,
   Globe,
   ListTree,
@@ -36,6 +38,7 @@ import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist"
 import { haversineKm } from "@/lib/geo/distance";
 import { GeoInspector, GeoNodes } from "@/components/lattice/GeoPanels";
 import { ExposurePanel } from "@/components/lattice/ExposurePanel";
+import { ScopeControl } from "@/components/lattice/ScopeControl";
 import { geolocate, isIp, jitter } from "@/lib/geo/geoip";
 import { geolocateOnline } from "@/lib/geo/online";
 import type { GeoHost } from "@/lib/geo/types";
@@ -63,6 +66,13 @@ import {
   saveLabels,
   type Labels,
 } from "@/lib/graph/labels";
+import {
+  loadScope,
+  saveScope,
+  scopeFor,
+  type ScopeMap,
+  type ScopeState,
+} from "@/lib/graph/scope";
 import {
   diffSnapshots,
   diffSummary,
@@ -152,6 +162,8 @@ export function LatticeApp() {
     newIds: new Set<string>(),
     changedIds: new Set<string>(),
     vulnIds: new Set<string>(),
+    outIds: new Set<string>(),
+    hideOut: false,
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
@@ -172,6 +184,35 @@ export function LatticeApp() {
       setEnrichBusy(null);
     }
   }
+  const [scope, setScopeMap] = useState<ScopeMap>({});
+  const [hideOut, setHideOut] = useState(false);
+  const [savedQueries, setSavedQueries] = useState<string[]>([]);
+  const saveQuery = (q: string) => {
+    const t = q.trim();
+    if (!t) return;
+    setSavedQueries((cur) => {
+      const next = cur.includes(t) ? cur : [...cur, t].slice(-12);
+      writePref("lattice.queries", next);
+      return next;
+    });
+  };
+  const removeQuery = (q: string) => {
+    setSavedQueries((cur) => {
+      const next = cur.filter((x) => x !== q);
+      writePref("lattice.queries", next);
+      return next;
+    });
+  };
+  /** Mark a host in or out of scope (or clear it with null), stored in the browser. */
+  const setScope = (address: string, state: ScopeState | null) => {
+    setScopeMap((cur) => {
+      const next = { ...cur };
+      if (state) next[address] = state;
+      else delete next[address];
+      saveScope(next);
+      return next;
+    });
+  };
   const [labels, setLabels] = useState<Labels>({});
   /** Give a host a name (or clear it with an empty string), stored in the browser. */
   const setLabel = (address: string, name: string) => {
@@ -200,15 +241,17 @@ export function LatticeApp() {
   const [lookAt, setLookAt] = useState<{ lat: number; lon: number } | null>(null);
   const shownGeo = useMemo(
     () => {
-      const base =
+      const inRadius =
         radiusOn && radiusCenter
           ? geo.filter(
               (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
             )
           : geo;
+      const base = hideOut ? inRadius.filter((h) => scope[h.ip] !== "out") : inRadius;
       const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
       const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
       return base.map((h) => {
+        const dim = scope[h.ip] === "out";
         const flag: GeoHost["flag"] = enrichment[h.ip]?.vulns.length
           ? "vuln"
           : newIps.has(h.ip)
@@ -217,10 +260,10 @@ export function LatticeApp() {
               ? "changed"
               : undefined;
         const label = labels[h.ip] ?? h.label;
-        return flag || label !== h.label ? { ...h, label, flag } : h;
+        return flag || dim || label !== h.label ? { ...h, label, flag, dim } : h;
       });
     },
-    [geo, labels, enrichment, diff, radiusOn, radiusCenter, radiusKm],
+    [geo, labels, scope, hideOut, enrichment, diff, radiusOn, radiusCenter, radiusKm],
   );
   const setCenter = (lat: number, lon: number) => {
     setRadiusCenter({ lat, lon });
@@ -348,6 +391,13 @@ export function LatticeApp() {
     }
     return { isNew, changed };
   }, [diff, graph]);
+  // Out-of-scope host node ids, for dimming (or hiding) on the graph.
+  const outIds = useMemo(() => {
+    const ids = new Set<string>();
+    if (!Object.keys(scope).length) return ids;
+    for (const n of graph.nodes) if (scopeFor(scope, n.id) === "out") ids.add(n.id);
+    return ids;
+  }, [scope, graph]);
   // Host nodes whose IP has a known CVE (from an opt-in exposure check), for the red badge.
   const vulnIds = useMemo(() => {
     const ids = new Set<string>();
@@ -372,10 +422,12 @@ export function LatticeApp() {
   stateRef.current.newIds = changeIds.isNew;
   stateRef.current.changedIds = changeIds.changed;
   stateRef.current.vulnIds = vulnIds;
-  // Repaint the canvas when a name or the change/vuln sets shift, even if the layout has settled.
+  stateRef.current.outIds = outIds;
+  stateRef.current.hideOut = hideOut;
+  // Repaint the canvas when names, change/vuln sets, or scope shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds, vulnIds]);
+  }, [labels, changeIds, vulnIds, outIds, hideOut]);
   // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
   useEffect(() => {
     if (section === "changes") setUnseenChanges(false);
@@ -392,6 +444,8 @@ export function LatticeApp() {
     setPanelW(readPref("lattice.panelWidth", PANEL.initial));
     setDetailsW(readPref("lattice.detailsWidth", DETAILS.initial));
     setLabels(loadLabels());
+    setScopeMap(loadScope());
+    setSavedQueries(readPref<string[]>("lattice.queries", []));
   }, []);
   useEffect(() => writePref("lattice.section", section), [section]);
   useEffect(() => writePref("lattice.panelWidth", panelW), [panelW]);
@@ -514,6 +568,8 @@ export function LatticeApp() {
         newIds: stateRef.current.newIds,
         changedIds: stateRef.current.changedIds,
         vulnIds: stateRef.current.vulnIds,
+        outIds: stateRef.current.outIds,
+        hideOut: stateRef.current.hideOut,
       });
     };
 
@@ -1143,6 +1199,9 @@ export function LatticeApp() {
                   matches={matches}
                   selectedId={selectedId}
                   labels={labels}
+                  savedQueries={savedQueries}
+                  onSaveQuery={() => saveQuery(query)}
+                  onRemoveQuery={removeQuery}
                   onSelect={selectFromSearch}
                   inputRef={searchRef}
                 />
@@ -1236,6 +1295,16 @@ export function LatticeApp() {
                   : `${geo.length} located ${geo.length === 1 ? "host" : "hosts"}`}
               </p>
             </div>
+            {Object.keys(scope).length > 0 && (
+              <ToolButton
+                label={hideOut ? "In scope" : "Scope"}
+                title="Hide hosts marked out of scope"
+                pressed={hideOut}
+                onClick={() => setHideOut((v) => !v)}
+              >
+                <Filter className="size-4" />
+              </ToolButton>
+            )}
             {(graph.nodes.length > 0 || geo.length > 0) && (
               <ToolButton
                 label="Report"
@@ -1490,6 +1559,8 @@ export function LatticeApp() {
                 width={Math.min(detailsW, detailsMax)}
                 name={labels[geoSel.ip] ?? ""}
                 onRename={setLabel}
+                scopeState={scope[geoSel.ip] ?? null}
+                onScope={(s) => setScope(geoSel.ip, s)}
                 enrichment={enrichment[geoSel.ip] ?? null}
                 onEnrich={() => enrichHost(geoSel.ip)}
                 enrichBusy={enrichBusy === geoSel.ip}
@@ -1505,6 +1576,8 @@ export function LatticeApp() {
                   held={holds.has(selected.id)}
                   labels={labels}
                   onRename={setLabel}
+                  scope={scope}
+                  onScope={setScope}
                   enrichment={enrichment}
                   onEnrich={enrichHost}
                   enrichBusy={enrichBusy}
@@ -1676,6 +1749,9 @@ function NodesSection({
   matches,
   selectedId,
   labels,
+  savedQueries,
+  onSaveQuery,
+  onRemoveQuery,
   onSelect,
   inputRef,
 }: {
@@ -1685,6 +1761,9 @@ function NodesSection({
   matches: GraphNode[] | null;
   selectedId: string | null;
   labels: Labels;
+  savedQueries: string[];
+  onSaveQuery: () => void;
+  onRemoveQuery: (q: string) => void;
   onSelect: (id: string) => void;
   inputRef: React.RefObject<HTMLInputElement | null>;
 }) {
@@ -1731,6 +1810,37 @@ function NodesSection({
           </button>
         )}
       </div>
+      {(query.trim() || savedQueries.length > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {query.trim() && !savedQueries.includes(query.trim()) && (
+            <button
+              type="button"
+              onClick={onSaveQuery}
+              className="inline-flex h-7 items-center gap-1 rounded-full border border-line px-2.5 text-[11px] text-muted hover:border-accent hover:text-fg"
+            >
+              <Bookmark className="size-3" /> Save search
+            </button>
+          )}
+          {savedQueries.map((q) => (
+            <span
+              key={q}
+              className="inline-flex h-7 items-center rounded-full border border-line pl-2.5 text-[11px] text-fg"
+            >
+              <button type="button" onClick={() => onQuery(q)} className="hover:text-accent">
+                {q}
+              </button>
+              <button
+                type="button"
+                aria-label={`Remove saved search ${q}`}
+                onClick={() => onRemoveQuery(q)}
+                className="grid size-5 place-items-center text-muted hover:text-fg"
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       <p className="text-muted tabular-nums">
         {graph.nodes.length === 0
           ? "Nothing on the map yet."
@@ -2078,6 +2188,8 @@ function Inspector({
   held,
   labels,
   onRename,
+  scope,
+  onScope,
   enrichment,
   onEnrich,
   enrichBusy,
@@ -2092,6 +2204,8 @@ function Inspector({
   held: boolean;
   labels: Labels;
   onRename: (address: string, name: string) => void;
+  scope: ScopeMap;
+  onScope: (address: string, state: ScopeState | null) => void;
   enrichment: Record<string, Enrichment>;
   onEnrich: (ip: string) => void;
   enrichBusy: string | null;
@@ -2165,6 +2279,9 @@ function Inspector({
               className="h-10 w-full rounded-lg border border-line bg-bg px-3 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
             />
           </label>
+        )}
+        {address && (
+          <ScopeControl state={scope[address] ?? null} onSet={(s) => onScope(address, s)} />
         )}
         <dl className="mt-4">
           {node.facts.map((f) => (

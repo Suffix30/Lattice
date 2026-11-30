@@ -116,7 +116,7 @@ Turn on **Monitor** in the Run tab to re-run the current scan automatically, eve
 The icon bar on the left has five sections. Click one to open its panel; click it again to close it. On a phone the bar sits along the bottom.
 
 - **Run** / **Import**: get data in (see above). A dot on **Run** pulses while a scan is going.
-- **Nodes**: search, and browse everything on the map grouped by kind. Searching also highlights matches on the map. In a world view (globe or map) you can paste a public IP to **look it up** and drop it on the map, or use **Locate my connection** to place your own public exit (your VPN exit, if one is on).
+- **Nodes**: search, and browse everything on the map grouped by kind. Searching also highlights matches on the map, and you can **save a search** as a chip to re-apply later. In a world view (globe or map) you can paste a public IP to **look it up** and drop it on the map, or use **Locate my connection** to place your own public exit (your VPN exit, if one is on).
 - **Changes**: what a re-scan of the same target added, dropped or altered (see Monitoring). The tab is badged when there's something new.
 - **Layout**: the title and counts, a legend, the force sliders (**Repel**, **Links**, **Distance**, **Center**, plus **Reset layout**), and a key-shortcut reminder.
 
@@ -125,6 +125,7 @@ On the map itself:
 - Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.
 - Click a node to open its details in a column on the right. **Name** a host there (for example *Pi5* or *Router*) and the name shows everywhere and sticks across scans. The host a scan ran from is marked **you are here** in gold. Double-click a node to hold it in place; held nodes stay put when you reheat.
 - For a public host, **Check exposure** in its details asks Shodan's free InternetDB (no API key) what it has seen — known CVEs, software and tags — and links each CVE to its NVD page. Hosts with a known CVE show red on the graph, map, globe and list. It's opt-in: nothing is sent until you click, and only that one IP goes to the service.
+- Mark a host **in** or **out of scope** in its details. Out-of-scope hosts dim on the graph, map and globe, and the **Scope** toggle in the toolbar hides them — handy for staying inside a bug-bounty program. Scope is kept in your browser.
 - **Report** (top toolbar) opens a self-contained HTML report of everything loaded — hosts, ports, services, findings, and any CVEs you checked — ready to read, print to PDF, or save for a writeup. It's built on your machine from data already loaded; nothing is sent.
 - The toolbar above the map has **Reheat** (`R`), **Freeze** (`F`), **Fit** (`0`) and zoom.
 - Keys: `/` search, `R` reheat, `F` freeze, `0` fit, `Esc` close details.
@@ -143,7 +144,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan |
-| `src/lib/graph/` | BBOT and nmap readers, host names, force layout and drawing |
+| `src/lib/graph/` | BBOT and nmap readers, host names, scope, force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/monitor/` | Scan snapshots and the diff between runs |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |

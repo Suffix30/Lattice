@@ -47,6 +47,9 @@ export type DrawInput = {
   changedIds?: Set<string>;
   /** Hosts with a known CVE from an exposure check (red badge). */
   vulnIds?: Set<string>;
+  /** Out-of-scope host nodes: dimmed, or hidden when hideOut is set. */
+  outIds?: Set<string>;
+  hideOut?: boolean;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -70,7 +73,7 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
-  const { newIds, changedIds, vulnIds } = input;
+  const { newIds, changedIds, vulnIds, outIds, hideOut } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -82,7 +85,11 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
-  const emphasis = (id: string) => nodeEmphasis(id, selectedId, hoverId, matchIds, neighborhood);
+  const emphasis = (id: string) => {
+    const base = nodeEmphasis(id, selectedId, hoverId, matchIds, neighborhood);
+    if (outIds?.has(id)) return hideOut ? 0 : base * 0.22;
+    return base;
+  };
 
   for (const link of sim.links) {
     const e = Math.min(emphasis(link.source.id), emphasis(link.target.id));
@@ -99,16 +106,19 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
     return scoreNode(a.id, selectedId, hoverId) - scoreNode(b.id, selectedId, hoverId);
   });
   for (const n of drawOrder) {
+    const e = emphasis(n.id);
+    if (e <= 0) continue;
     drawNode(
       ctx,
       n,
       cam.k,
       palette,
-      emphasis(n.id),
+      e,
       n.id === selectedId,
       n.id === hoverId,
       matchIds?.has(n.id) ?? false,
     );
+    if (e < 0.08) continue;
     const isNew = newIds?.has(n.id);
     if (isNew || changedIds?.has(n.id)) {
       const color = isNew ? NEW_COLOR : CHANGED_COLOR;
