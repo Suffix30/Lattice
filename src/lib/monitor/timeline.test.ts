@@ -259,9 +259,9 @@ describe("what is drawn", () => {
         eventsForRecords(inv, (r) => r.misses > 0),
     );
     const namesOf = namesByAddress(graph);
-    const hosts = [
+    const hosts: Array<{ ip: string; ports: number[]; flag?: string; dim?: boolean }> = [
       { ip: "192.0.2.1", ports: [80, 8443] },
-      { ip: "192.0.2.2", ports: [] as number[] },
+      { ip: "192.0.2.2", ports: [] },
     ];
     const at = (i: number) => timeGeo(hosts, records, stateAt(records, times, i), namesOf);
     expect(at(0).map((h) => h.ip)).toEqual(["192.0.2.1"]);

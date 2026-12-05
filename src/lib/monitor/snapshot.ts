@@ -117,7 +117,9 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot): SnapshotDi
         status: "new",
         newPorts: h.ports,
         closedPorts: [],
-        newServices: h.ports.filter((p) => h.services[p]).map((p) => ({ port: p, service: h.services[p] })),
+        newServices: h.ports
+          .filter((p) => h.services[p])
+          .map((p) => ({ port: p, service: h.services[p] })),
       });
       counts.newHosts += 1;
       counts.newPorts += h.ports.length;
@@ -164,9 +166,13 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot): SnapshotDi
 export function diffSummary(diff: SnapshotDiff): string | null {
   if (!diff.hasPrev) return null;
   const bits: string[] = [];
-  if (diff.counts.newHosts) bits.push(`+${diff.counts.newHosts} host${diff.counts.newHosts > 1 ? "s" : ""}`);
-  if (diff.counts.goneHosts) bits.push(`−${diff.counts.goneHosts} host${diff.counts.goneHosts > 1 ? "s" : ""}`);
-  if (diff.counts.newPorts) bits.push(`+${diff.counts.newPorts} port${diff.counts.newPorts > 1 ? "s" : ""}`);
-  if (diff.counts.closedPorts) bits.push(`−${diff.counts.closedPorts} port${diff.counts.closedPorts > 1 ? "s" : ""}`);
+  if (diff.counts.newHosts)
+    bits.push(`+${diff.counts.newHosts} host${diff.counts.newHosts > 1 ? "s" : ""}`);
+  if (diff.counts.goneHosts)
+    bits.push(`−${diff.counts.goneHosts} host${diff.counts.goneHosts > 1 ? "s" : ""}`);
+  if (diff.counts.newPorts)
+    bits.push(`+${diff.counts.newPorts} port${diff.counts.newPorts > 1 ? "s" : ""}`);
+  if (diff.counts.closedPorts)
+    bits.push(`−${diff.counts.closedPorts} port${diff.counts.closedPorts > 1 ? "s" : ""}`);
   return bits.length ? bits.join(" · ") : null;
 }

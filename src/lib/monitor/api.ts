@@ -1,6 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import type { MonitorView, RunRecord, RunText } from "@/lib/monitor/watches.server";
+import type { MonitorView, RunRecord, RunText, WatchTimeline } from "@/lib/monitor/watches.server";
 
 // These only read what the monitor has kept, or start a watch's history from a file. No
 // function here can add or change a watch or the webhook address: those come from the
@@ -40,6 +40,14 @@ export const getRunText = createServerFn({ method: "POST" })
     await guard();
     const { runText } = await import("@/lib/monitor/watches.server");
     return runText(data.watch, data.key);
+  });
+
+export const getWatchTimeline = createServerFn({ method: "POST" })
+  .validator(watchSchema)
+  .handler(async ({ data }): Promise<WatchTimeline | null> => {
+    await guard();
+    const { watchTimeline } = await import("@/lib/monitor/watches.server");
+    return watchTimeline(data.watch);
   });
 
 export const seedWatchFrom = createServerFn({ method: "POST" })

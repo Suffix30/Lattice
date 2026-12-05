@@ -23,6 +23,7 @@ import { listRunFiles, probeRun, readWhole, type RunFile } from "@/lib/monitor/f
 import {
   applyRun,
   emptyInventory,
+  isDomainWatch,
   isFinished,
   RunReader,
   tally,
@@ -40,6 +41,7 @@ import {
   type WebhookConfig,
 } from "@/lib/monitor/webhook";
 import { bbotLineDrawn } from "@/lib/graph/bbot";
+import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 
 // ---------------------------------------------------------------- configuration
 
@@ -696,4 +698,63 @@ export async function seedWatch(
     await appendLine(pathFor("runs", id), record);
     return { hosts: record.hosts, ports: record.ports };
   });
+}
+
+// ---------------------------------------------------------------- the time slider
+
+/** The slider shows at most this many of a watch's latest runs. */
+const MAX_TIMELINE_RUNS = 366;
+
+export type WatchTimeline = {
+  /** The shown runs, oldest first: their keys and times. */
+  runKeys: string[];
+  runs: number[];
+  records: Record<string, TimeRecord>;
+  /** The latest run's events plus those of hosts it no longer has: the full set, to lay out once. */
+  text: string;
+  truncated: boolean;
+  /** The watch is on domains, so addresses are not counted or ringed. */
+  namesOnly: boolean;
+};
+
+/**
+ * What the time slider needs for a watch: when each run happened, when each host and port
+ * was first seen and when it was gone, and the events to draw the whole history at once.
+ * Null when the watch has fewer than two runs.
+ */
+export async function watchTimeline(id: string): Promise<WatchTimeline | null> {
+  await ensureConfig();
+  known(id);
+  const file = await loadFile(id);
+  const log = (await readLines<RunRecord>(pathFor("runs", id)))
+    .filter((r) => r && typeof r.key === "string" && Number.isFinite(r.at))
+    .sort((a, b) => a.at - b.at)
+    .slice(-MAX_TIMELINE_RUNS);
+  if (log.length < 2) return null;
+  const latest = log[log.length - 1];
+
+  // The latest run is drawn as it is, with its web servers and findings; hosts it no longer
+  // has are added from the inventory so they can be ghosted. If the run's folder has gone,
+  // everything comes from the inventory.
+  let text = "";
+  let truncated = false;
+  let absent = (r: { misses: number }) => r.misses > 0;
+  try {
+    const res = await runText(id, latest.key);
+    text = res.text;
+    truncated = res.truncated;
+  } catch {
+    absent = () => true;
+  }
+  text += eventsForRecords(file.inv, absent);
+
+  const runs = log.map((r) => r.at);
+  return {
+    runKeys: log.map((r) => r.key),
+    runs,
+    records: modelFrom(file.inv, runs),
+    text,
+    truncated,
+    namesOnly: isDomainWatch(latest.subject.split(", ").filter(Boolean)),
+  };
 }
