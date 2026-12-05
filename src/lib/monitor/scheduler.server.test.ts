@@ -21,6 +21,7 @@ let clock: number;
 let calls: { input: LaunchInput; opts: LaunchOpts; id: string }[];
 let busy: Map<string, string>;
 let settled: { complete: boolean; empty?: boolean };
+let released: string[];
 
 function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
   const out = parseWatches([
@@ -50,6 +51,7 @@ function deps(over: Partial<Deps> = {}): Deps {
     },
     runningAt: (location) =>
       busy.has(location) ? ({ id: busy.get(location) } as JobView) : undefined,
+    release: (id) => released.push(id),
     now: () => clock,
     random: () => 0,
     settle: async () => settled,
@@ -86,6 +88,7 @@ beforeEach(async () => {
   calls = [];
   busy = new Map();
   settled = { complete: true };
+  released = [];
 });
 
 afterEach(async () => {
@@ -204,5 +207,36 @@ describe("scan watch scheduler", () => {
     const state = await loadState(w.id);
     expect(calls).toHaveLength(1);
     expect(state.running?.runId).toBeTruthy();
+  });
+
+  it("keeps a watch run's output on disk and lets the runner forget it", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    end(0, { output: "<nmaprun></nmaprun>\n" });
+    await flush();
+    const state = await loadState(w.id);
+    expect(released).toEqual(["scan-0"]);
+    expect(state.last?.output).toMatch(/^[a-f0-9]{16}\.xml$/);
+    const { readFile } = await import("node:fs/promises");
+    const text = await readFile(join(home, "output", w.id, state.last!.output!), "utf8");
+    expect(text).toBe("<nmaprun></nmaprun>\n");
+  });
+
+  it("re-queues a run stopped for a scan by hand, without counting it as a failure", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    end(0, { state: "stopped", reason: "preempted", exitCode: null });
+    await flush();
+    const state = await loadState(w.id);
+    expect(state.last?.outcome).toBe("preempted");
+    expect(state.failStreak).toBe(0);
+    expect(state.nextDue).toBe(clock);
+    busy.set("local", "scan-by-hand");
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+    expect((await scanStatus(w)).state).toBe("queued");
+    busy.clear();
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(2);
   });
 });

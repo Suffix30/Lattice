@@ -67,7 +67,11 @@ export type RunnerInfo =
       locations: ScanLocation[];
       /** Scans still running or recently finished, so a reloaded page can pick them back up. */
       jobs: JobView[];
+      /** Watch runs going now: shown as one line, never drawn or saved by the page. */
+      watchRuns: WatchRunView[];
     };
+
+export type WatchRunView = { location: string; watch: string; startedAt: number };
 
 export type SshKeyInfo = { exists: boolean; publicKey?: string; path: string };
 
@@ -128,8 +132,9 @@ export type JobView = {
   format: "bbot" | "nmap";
   /** Started from the Run panel, or by a watch on its own. */
   origin?: "hand" | "watch";
-  /** The watch that started it. */
+  /** The watch that started it, and its name. */
   watchId?: string;
+  watchName?: string;
 };
 
 /** A piece of a file another program is still writing, read from a byte offset. */

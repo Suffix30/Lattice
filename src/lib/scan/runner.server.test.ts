@@ -6,6 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 
 /** Every command the runner would have started. */
 const launched: { cmd: string; args: string[]; child: EventEmitter }[] = [];
+/** While on, fake scans run until stopped. */
+const hold = vi.hoisted(() => ({ on: false }));
 
 vi.mock("@/lib/scan/locations.server", () => {
   const loc = { id: "local", kind: "local", name: "pc", label: "This PC", state: "running" };
@@ -32,14 +34,16 @@ vi.mock("@/lib/scan/locations.server", () => {
         stderr: new EventEmitter(),
       });
       // Each fake scan ends as soon as the test has looked at it.
-      setTimeout(() => child.emit("close", 0), 0);
+      if (!hold.on) setTimeout(() => child.emit("close", 0), 0);
       launched.push({ cmd, args, child });
-      return { child, pidFirst: false, setPid: () => undefined, kill: () => undefined };
+      const kill = () => setTimeout(() => child.emit("close", null), 0);
+      return { child, pidFirst: false, setPid: () => undefined, kill };
     },
   };
 });
 
-const { launch, startJob } = await import("@/lib/scan/runner.server");
+const { launch, runnerInfo, jobStatus, stopJob, startJob } =
+  await import("@/lib/scan/runner.server");
 
 let dir: string;
 const WATCH = "0123456789abcdef";
@@ -162,5 +166,47 @@ describe("launch re-checks everything a request would", () => {
     await expect(
       startJob({ location: "local", engine: "nmap", target: "127.0.0.1", authorized: false }),
     ).rejects.toThrow(/permission/);
+  });
+});
+
+describe("watch runs and scans by hand", () => {
+  it("keeps watch runs out of the page's jobs, and a scan by hand makes them give way", async () => {
+    hold.on = true;
+    try {
+      const ends: string[] = [];
+      const watchJob = await launch(base, {
+        origin: "watch",
+        watchId: WATCH,
+        watchName: "Lab",
+        onEnd: (e) => ends.push(e.reason),
+      });
+      let info = await runnerInfo();
+      expect(info.enabled && info.jobs.map((j) => j.id)).not.toContain(watchJob.id);
+      expect(info.enabled && info.watchRuns).toEqual([
+        expect.objectContaining({ location: "local", watch: "Lab" }),
+      ]);
+      expect(jobStatus(watchJob.id, true)).toBeNull();
+      expect(stopJob(watchJob.id)).toBeNull();
+
+      // Another watch may not take the location; a scan by hand may.
+      await expect(launch(base, { origin: "watch", watchId: WATCH })).rejects.toThrow(
+        /already running/,
+      );
+      const mine = await launch(base, { origin: "hand" });
+      await new Promise((r) => setTimeout(r, 10));
+      expect(ends).toEqual(["preempted"]);
+      info = await runnerInfo();
+      expect(info.enabled && info.jobs.map((j) => j.id)).toContain(mine.id);
+      expect(info.enabled && info.watchRuns).toEqual([]);
+
+      // And a scan by hand is never pushed aside by a watch.
+      await expect(launch(base, { origin: "watch", watchId: WATCH })).rejects.toThrow(
+        /already running/,
+      );
+      stopJob(mine.id);
+      await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      hold.on = false;
+    }
   });
 });

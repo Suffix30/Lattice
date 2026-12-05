@@ -82,11 +82,20 @@ const store: Store = ((globalThis as { __latticeScan?: Store }).__latticeScan ??
 
 export async function runnerInfo(force = false): Promise<RunnerInfo> {
   prune();
+  const all = [...store.jobs.values()];
   return {
     enabled: true,
     os: HOST_OS,
     locations: await listLocations(force),
-    jobs: [...store.jobs.values()].map((j) => view(j, false)),
+    // Watch runs are the monitor's, not the page's: the page never draws, restores or saves them.
+    jobs: all.filter((j) => j.origin !== "watch").map((j) => view(j, false)),
+    watchRuns: all
+      .filter((j) => j.origin === "watch" && j.state === "running")
+      .map((j) => ({
+        location: j.location,
+        watch: j.watchName ?? "A watch",
+        startedAt: j.startedAt,
+      })),
   };
 }
 
@@ -176,6 +185,12 @@ function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) 
   const onEnd = job.onEnd;
   job.onEnd = undefined;
   if (onEnd) {
+    const output = outputSince(job, 0);
+    // A watch run's output goes to disk from here; the job keeps none of it.
+    if (job.origin === "watch") {
+      job.chunks = [];
+      job.size = 0;
+    }
     try {
       onEnd({
         id: job.id,
@@ -187,7 +202,7 @@ function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) 
         startedAt: job.startedAt,
         endedAt: job.endedAt,
         events: job.events,
-        output: outputSince(job, 0),
+        output,
       });
     } catch (e) {
       console.error("[lattice] a scan's end could not be recorded:", e);
@@ -226,6 +241,8 @@ export type LaunchOpts = {
   /** A scan someone started from the Run panel, or one a watch started on its own. */
   origin: "hand" | "watch";
   watchId?: string;
+  /** The watch's name, for the Run panel's "watch running here" line. */
+  watchName?: string;
   /** Called once, when the scan has ended for whatever reason. */
   onEnd?: (end: JobEnd) => void;
 };
@@ -299,7 +316,13 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   }
 
   const loc = await findLocation(input.location);
-  if ([...store.jobs.values()].some((j) => j.state === "running" && j.location === loc.id)) {
+  // A watch run gives way to a scan started by hand; anything else holds the location.
+  const holder = () =>
+    [...store.jobs.values()].find(
+      (j) => j.state === "running" && j.location === loc.id && j.endReason !== "preempted",
+    );
+  const busy = holder();
+  if (busy && !(opts.origin === "hand" && busy.origin === "watch")) {
     throw new Error(
       `A scan is already running on ${loc.label}. Stop it, or pick another location.`,
     );
@@ -352,6 +375,19 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   }
   const timeLimit = input.timeLimitMs ?? TIMEOUT[input.engine];
 
+  // Everything checked: now a watch run on this location makes way, to be run again later.
+  const watchRun = holder();
+  if (watchRun) {
+    if (opts.origin !== "hand" || watchRun.origin !== "watch")
+      throw new Error(`A scan is already running on ${loc.label}.`);
+    watchRun.endReason = "preempted";
+    logLine(
+      watchRun,
+      "A scan was started by hand here; this watch run stops and goes again later.",
+    );
+    watchRun.stop?.();
+  }
+
   const id = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const job: Job = {
     id,
@@ -372,6 +408,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     format: input.engine === "nmap" ? "nmap" : "bbot",
     origin: opts.origin,
     watchId: opts.watchId,
+    watchName: opts.watchName,
     chunks: [],
     size: 0,
     onEnd: opts.onEnd,
@@ -465,8 +502,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     if (stopping) {
       job.endReason ??= "stopped";
       finish(job, "stopped");
-    }
-    else if (code === 0) finish(job, "done");
+    } else if (code === 0) finish(job, "done");
     else if (job.size) {
       // Something came back, but not a clean run: draw it, and don't treat it as complete.
       job.partial = true;
@@ -485,13 +521,25 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   return view(job, false);
 }
 
-export function jobStatus(id: string, withOutput: boolean, since?: number): JobView | null {
+/** A scan the page started. Watch runs are not the page's to read or stop. */
+function pageJob(id: string): Job | undefined {
   const job = store.jobs.get(id);
+  return job && job.origin !== "watch" ? job : undefined;
+}
+
+export function jobStatus(id: string, withOutput: boolean, since?: number): JobView | null {
+  const job = pageJob(id);
   return job ? view(job, withOutput, since) : null;
 }
 
-export function stopJob(id: string): JobView | null {
+/** Drop a watch run's job once its output is safely on disk. */
+export function releaseJob(id: string): void {
   const job = store.jobs.get(id);
+  if (job && job.origin === "watch" && job.state !== "running") store.jobs.delete(id);
+}
+
+export function stopJob(id: string): JobView | null {
+  const job = pageJob(id);
   if (!job) return null;
   if (job.state === "running") {
     logLine(job, "Stopping…");

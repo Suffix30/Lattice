@@ -16,6 +16,9 @@ import {
   readJson,
   writeJson,
   logEvent,
+  outputPath,
+  pruneOutputs,
+  writeText,
 } from "@/lib/monitor/disk.server";
 import type { ScanWatch } from "@/lib/monitor/config";
 import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
@@ -33,6 +36,8 @@ export type LastRun = {
   reason?: string;
   hosts?: number;
   ports?: number;
+  /** The run's output file in the data folder, if it had output. */
+  output?: string;
 };
 
 /** A run that has started and not yet been recorded as ended. Written before the launch. */
@@ -58,6 +63,8 @@ export type ScanState = {
 export type Deps = {
   launch: (input: LaunchInput, opts: LaunchOpts) => Promise<JobView>;
   runningAt: (location: string) => JobView | undefined;
+  /** Drop a finished watch job from the runner's memory. */
+  release: (jobId: string) => void;
   now: () => number;
   random: () => number;
   /** Decide whether an ended run is complete, and keep what it found. */
@@ -96,6 +103,8 @@ const live = (): Live =>
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 const JITTER_MAX = 10 * 60_000;
+/** Run outputs kept per watch, newest first; older ones are deleted. */
+const KEEP_OUTPUTS = 30;
 
 export async function loadState(id: string): Promise<ScanState> {
   const l = live();
@@ -178,6 +187,19 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
   const l = live();
   l.active.delete(w.id);
   const state = await loadState(w.id);
+  // The output goes to disk first; then the runner lets go of it.
+  let output: string | undefined;
+  if (end.output) {
+    const file = outputPath(w.id, runId, w.engine === "nmap" ? "xml" : "ndjson");
+    try {
+      await writeText(file, end.output);
+      output = `${runId}.${w.engine === "nmap" ? "xml" : "ndjson"}`;
+      await pruneOutputs(w.id, KEEP_OUTPUTS);
+    } catch (e) {
+      await logEvent({ watch: w.name, event: "output-failed", message: message(e) });
+    }
+  }
+  deps.release(end.id);
   let outcome = outcomeOf(end);
   let found: Awaited<ReturnType<Deps["settle"]>> = { complete: false };
   if (!outcome) {
@@ -206,6 +228,7 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
             : undefined),
       hosts: found.hosts,
       ports: found.ports,
+      output,
     },
     deps,
   );
@@ -222,6 +245,7 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
     const job = await deps.launch(inputFor(w), {
       origin: "watch",
       watchId: w.id,
+      watchName: w.name,
       onEnd: (end) => void ended(w, runId, end, deps),
     });
     if (state.running?.runId === runId) {
@@ -315,6 +339,7 @@ async function realDeps(): Promise<Deps> {
   return {
     launch: runner.launch,
     runningAt: runner.runningAt,
+    release: runner.releaseJob,
     now: Date.now,
     random: Math.random,
     settle: async () => ({ complete: true }),

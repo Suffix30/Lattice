@@ -6,7 +6,7 @@
  * anything read out of a scan or typed into the page.
  */
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { appendFile, mkdir, open, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -129,6 +129,26 @@ export function writeJson(path: string, value: unknown): Promise<void> {
 /** Write a text file whole (a watch run's output), the same safe way as JSON. */
 export function writeText(path: string, text: string): Promise<void> {
   return enqueue(() => writeAtomic(path, text));
+}
+
+/** Keep only the newest `keep` run outputs of a watch. */
+export async function pruneOutputs(watch: string, keep: number): Promise<void> {
+  const dir = join(dataDir(), "output", safeId(watch));
+  let names: string[];
+  try {
+    names = await readdir(dir);
+  } catch {
+    return;
+  }
+  const files = await Promise.all(
+    names
+      .filter((n) => /^[a-f0-9]{16}\.(ndjson|xml)$/.test(n))
+      .map(async (n) => ({ n, t: (await stat(join(dir, n)).catch(() => null))?.mtimeMs ?? 0 })),
+  );
+  files.sort((a, b) => b.t - a.t);
+  for (const f of files.slice(keep)) {
+    await enqueue(() => rm(join(dir, f.n), { force: true }));
+  }
 }
 
 /** Keep `path.bak` equal to `path`, once `path` is known to be good. */

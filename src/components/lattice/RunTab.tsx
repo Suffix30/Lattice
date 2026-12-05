@@ -639,6 +639,12 @@ export function RunTab({
           <RefreshCw className={"size-4" + (checking ? " animate-spin" : "")} />
         </button>
       </div>
+      {loc && info.watchRuns?.some((w) => w.location === loc.id) && (
+        <p className="text-pretty text-muted" role="status">
+          {info.watchRuns.find((w) => w.location === loc.id)?.watch} is scanning here for its
+          watch. Starting a scan here stops it; it runs again afterwards.
+        </p>
+      )}
 
       {loc && (
         <div className="grid gap-3 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
