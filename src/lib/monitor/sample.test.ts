@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseScan } from "@/lib/graph/import";
-import { sampleRuns } from "@/lib/monitor/sample";
+import { sampleRuns, sampleTimeline } from "@/lib/monitor/sample";
+import { stateAt } from "@/lib/monitor/timeline";
 import { diffSnapshots, snapshotFromGraph } from "@/lib/monitor/snapshot";
 
 function snap(text: string) {
@@ -13,8 +14,8 @@ function snap(text: string) {
 describe("sample history", () => {
   const [one, two, three] = sampleRuns().map(snap);
 
-  it("has three finished runs of one made-up target", () => {
-    expect(sampleRuns()).toHaveLength(3);
+  it("has five finished runs of one made-up target", () => {
+    expect(sampleRuns()).toHaveLength(5);
     const ips =
       sampleRuns()
         .join("")
@@ -35,5 +36,42 @@ describe("sample history", () => {
     expect(d.newHosts.map((h) => h.address)).toContain("jenkins.northwind.example");
     expect(d.goneHosts.map((h) => h.address)).toContain("ftp.northwind.example");
     expect(d.changedHosts.some((h) => h.closedPorts.includes(8080))).toBe(true);
+  });
+});
+
+describe("sample timeline", () => {
+  const now = Date.UTC(2026, 11, 5, 12);
+  const sample = sampleTimeline(now);
+  const at = (i: number, key: string) => stateAt(sample.records, sample.runs, i).states.get(key);
+
+  it("has a run a week, the last one now", () => {
+    expect(sample.runs).toHaveLength(5);
+    expect(sample.runs.at(-1)).toBe(now);
+    expect(sample.runs[1] - sample.runs[0]).toBe(7 * 86_400_000);
+  });
+
+  it("brings hosts in, rings them, and ghosts the FTP host once it is declared gone", () => {
+    const staging = "dns:staging.northwind.example";
+    expect([0, 1, 2].map((i) => at(i, staging))).toEqual([undefined, "new", "seen"]);
+    const ftp = "dns:ftp.northwind.example";
+    expect([0, 1, 2, 3, 4].map((i) => at(i, ftp))).toEqual([
+      "seen",
+      "seen",
+      "seen",
+      "ghost",
+      "ghost",
+    ]);
+    expect(at(4, "dns:grafana.northwind.example")).toBe("new");
+  });
+
+  it("keeps the gone host in the text, so it can be laid out once", () => {
+    expect(sample.text).toContain("ftp.northwind.example");
+  });
+
+  it("places every address on the globe, with documentation addresses only", () => {
+    expect(sample.geo.length).toBe(8);
+    expect(
+      sample.geo.every((h) => h.ip.startsWith("192.0.2.") || h.ip.startsWith("198.51.100.")),
+    ).toBe(true);
   });
 });

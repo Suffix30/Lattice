@@ -1,8 +1,11 @@
 /**
- * A made-up target with three runs, so a first-time visitor can see changes and rings in
- * seconds, without a scanner. Every name ends in .example and every address is from the
- * ranges reserved for documentation.
+ * A made-up target with five weekly runs, so a first-time visitor can see changes, rings
+ * and the time slider in seconds, without a scanner. Every name ends in .example and every
+ * address is from the ranges reserved for documentation.
  */
+import type { GeoHost } from "@/lib/geo/types";
+import { applyRun, emptyInventory, readRun } from "@/lib/monitor/inventory";
+import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 
 type Host = { name: string; ip: string; ports: number[] };
 
@@ -29,6 +32,18 @@ const RUN_3: Host[] = [
     h.name.startsWith("staging.") ? { ...h, ports: [443] } : h,
   ),
   { name: "jenkins.northwind.example", ip: "192.0.2.41", ports: [8080] },
+];
+
+// Run 4: the mail host opens submission. The FTP host is still missing, which makes two
+// runs without it: it is declared gone.
+const RUN_4: Host[] = RUN_3.map((h) =>
+  h.name.startsWith("mail.") ? { ...h, ports: [25, 587, 993] } : h,
+);
+
+// Run 5: a monitoring host appears and the API closes its second port.
+const RUN_5: Host[] = [
+  ...RUN_4.map((h) => (h.name.startsWith("api.") ? { ...h, ports: [443] } : h)),
+  { name: "grafana.northwind.example", ip: "192.0.2.42", ports: [3000] },
 ];
 
 function scanEvent(id: string, status: string) {
@@ -91,9 +106,79 @@ function runText(n: number, hosts: Host[]): string {
   return events.map((e) => JSON.stringify(e)).join("\n") + "\n";
 }
 
-/** The three runs, oldest first, as BBOT output.json text. */
+const RUNS: Host[][] = [RUN_1, RUN_2, RUN_3, RUN_4, RUN_5];
+
+/** The five runs, oldest first, as BBOT output.json text. */
 export function sampleRuns(): string[] {
-  return [runText(1, RUN_1), runText(2, RUN_2), runText(3, RUN_3)];
+  return RUNS.map((hosts, i) => runText(i + 1, hosts));
+}
+
+const WEEK = 7 * 86_400_000;
+
+/** When the sample's runs happened: one a week, the last one now. */
+export const sampleTimes = (now: number): number[] =>
+  RUNS.map((_, i) => now - (RUNS.length - 1 - i) * WEEK);
+
+// Made-up places for the made-up addresses, so the globe has something to show. Nothing
+// here says where an address really is.
+const SPOTS: Record<string, [number, number, string, string]> = {
+  "192.0.2.10": [50.11, 8.68, "Frankfurt", "DE"],
+  "192.0.2.11": [52.37, 4.9, "Amsterdam", "NL"],
+  "192.0.2.20": [53.35, -6.26, "Dublin", "IE"],
+  "192.0.2.30": [51.51, -0.13, "London", "GB"],
+  "198.51.100.7": [1.35, 103.82, "Singapore", "SG"],
+  "192.0.2.40": [48.86, 2.35, "Paris", "FR"],
+  "192.0.2.41": [59.33, 18.07, "Stockholm", "SE"],
+  "192.0.2.42": [40.42, -3.7, "Madrid", "ES"],
+};
+
+export type SampleTimeline = {
+  /** Run times, oldest first. */
+  runs: number[];
+  records: Record<string, TimeRecord>;
+  /** The latest run's events plus those of the hosts it no longer has: the full set. */
+  text: string;
+  /** Where the sample's addresses sit on the globe (invented). */
+  geo: GeoHost[];
+};
+
+/** The sample's history as the slider needs it, built by the same rules a real watch uses. */
+export function sampleTimeline(now: number): SampleTimeline {
+  const runs = sampleTimes(now);
+  const texts = sampleRuns();
+  const inv = emptyInventory();
+  texts.forEach((t, i) => applyRun(inv, readRun(t), { at: runs[i], quiet: true }));
+
+  const byIp = new Map<string, { name: string; ports: Set<number> }>();
+  for (const hosts of RUNS) {
+    for (const h of hosts) {
+      const cur = byIp.get(h.ip) ?? { name: h.name, ports: new Set<number>() };
+      for (const p of h.ports) cur.ports.add(p);
+      byIp.set(h.ip, cur);
+    }
+  }
+  const geo: GeoHost[] = [];
+  for (const [address, { name, ports }] of byIp) {
+    const spot = SPOTS[address];
+    if (!spot) continue;
+    geo.push({
+      id: `geo:${address}`,
+      ip: address,
+      lat: spot[0],
+      lon: spot[1],
+      label: name,
+      city: spot[2],
+      country: spot[3],
+      ports: [...ports].sort((a, b) => a - b),
+      notes: ["A made-up place for a made-up address."],
+    });
+  }
+  return {
+    runs,
+    records: modelFrom(inv, runs),
+    text: texts[texts.length - 1] + eventsForRecords(inv, (r) => r.misses > 0),
+    geo,
+  };
 }
 
 export const SAMPLE_TARGET = TARGET;
