@@ -48,7 +48,26 @@ const SKIP = new Set([
   "GEOLOCATION",
 ]);
 
-export type ParseOk = { ok: true; graph: GraphData; note: string };
+/** What a scan file says about the run it came from, to tell targets and runs apart. */
+export type ScanInfo = {
+  /** What was scanned, short enough to show: BBOT's seeds, or nmap's command line. */
+  subject: string;
+  /** This run's own id, so the same run read twice counts once. */
+  run?: string;
+  /** True only when the file says the scan ran to the end. */
+  finished?: boolean;
+  /** How it was scanned (BBOT's preset, nmap's options), to keep different kinds of run apart. */
+  profile?: string;
+};
+
+export type ParseOk = {
+  ok: true;
+  graph: GraphData;
+  note: string;
+  scan?: ScanInfo;
+  /** Some hosts did not fit on the map, so this is not the whole picture of the run. */
+  cut?: boolean;
+};
 export type ParseResult = ParseOk | { ok: false; error: string };
 
 export function parseBbot(raw: string): ParseResult {
@@ -91,6 +110,8 @@ export class BbotFeed {
   private distant = 0;
   /** A last line still being written: kept until its newline arrives. */
   private partial = "";
+  /** From the scan's own SCAN events: what it scanned and whether it has finished. */
+  private scan: ScanInfo | undefined;
 
   /** Add newline-delimited JSON. Returns how many drawable events it held. */
   push(text: string): number {
@@ -108,6 +129,14 @@ export class BbotFeed {
       const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
       if (lead && SKIP.has(lead)) {
         this.events += 1;
+        if (lead === "SCAN") {
+          try {
+            const value = JSON.parse(line) as unknown;
+            if (isEvent(value)) this.noteScan(normalize(value));
+          } catch {
+            /* not a readable SCAN event */
+          }
+        }
         continue;
       }
       try {
@@ -124,6 +153,7 @@ export class BbotFeed {
     this.events += 1;
     const event = normalize(raw);
     const type = String(event.type ?? "").toUpperCase();
+    if (type === "SCAN") this.noteScan(event);
     if (!type || SKIP.has(type)) return;
     const distance = typeof event.scope_distance === "number" ? event.scope_distance : 0;
     if (type !== "FINDING" && distance > 1) {
@@ -150,8 +180,56 @@ export class BbotFeed {
         error: "Those events have nothing to draw. Hosts, ports, and findings are kept.",
       };
     }
-    return draw(this.rows, this.events, this.distant);
+    const drawn = draw(this.rows, this.events, this.distant);
+    return this.scan ? { ...drawn, scan: this.scan } : drawn;
   }
+
+  /** BBOT writes a SCAN event when a scan starts and another, with its status, at the end. */
+  private noteScan(event: BbotEvent): void {
+    const data = objectData(event);
+    if (!data) return;
+    const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    const list = (v: unknown) => (Array.isArray(v) ? v.map(text).filter(Boolean) : []);
+    const target =
+      data.target && typeof data.target === "object" && !Array.isArray(data.target)
+        ? (data.target as Record<string, unknown>)
+        : {};
+    const seeds = list(target.seeds).length ? list(target.seeds) : list(target.target);
+    const subject = scanSubject(seeds) || text(data.name) || this.scan?.subject;
+    if (!subject) return;
+    // The first SCAN event says RUNNING (or nothing); only the closing one says FINISHED.
+    const status = text(data.status).toUpperCase();
+    const preset =
+      data.preset && typeof data.preset === "object" && !Array.isArray(data.preset)
+        ? (data.preset as Record<string, unknown>)
+        : null;
+    const profile = preset
+      ? ["flags", "require_flags", "exclude_flags", "modules", "exclude_modules"]
+          .map((k) => `${k}=${list(preset[k]).sort().join(",")}`)
+          .join(";")
+      : undefined;
+    this.scan = {
+      subject,
+      run: text(data.id) || event.id || this.scan?.run,
+      finished: status === "FINISHED" || (!status && this.scan?.finished === true),
+      profile: profile ?? this.scan?.profile,
+    };
+  }
+}
+
+/** A scan's targets as one short line; a long list is cut and told apart by a short hash. */
+function scanSubject(seeds: string[]): string {
+  const all = [...new Set(seeds.map((s) => s.toLowerCase()))].sort();
+  if (all.length <= 3) return all.join(", ");
+  let hash = 2166136261;
+  for (const ch of all.join(" ")) hash = Math.imul(hash ^ ch.codePointAt(0)!, 16777619) >>> 0;
+  const tag = hash.toString(16).padStart(8, "0").slice(0, 6);
+  return `${all.slice(0, 2).join(", ")} +${all.length - 2} more (${tag})`;
+}
+
+/** A real port number: a whole number from 1 to 65535. */
+export function isPortNumber(value: number): boolean {
+  return Number.isInteger(value) && value > 0 && value < 65536;
 }
 
 function isPortType(type: string | undefined): boolean {
@@ -204,7 +282,7 @@ function draw(rows: Parsed[], events: number, distant: number): ParseOk {
 
   // Too many to draw one by one (a port scan over whole address ranges): show each open
   // port on its host instead of as a node of its own.
-  const portsByHost = new Map<string, string[]>();
+  const portsByHost = new Map<string, Array<{ port: number; label: string }>>();
   const portAlias = new Map<string, string>();
   const keyCount = new Set(parsed.map((row) => row.key)).size;
   let folded = 0;
@@ -220,24 +298,32 @@ function draw(rows: Parsed[], events: number, distant: number): ParseOk {
         seenPorts.add(row.key);
         folded += 1;
         const proto = row.event.type === "OPEN_UDP_PORT" ? "udp" : "tcp";
+        const port = Number(row.event.port ?? portFrom(row.text));
         const list = portsByHost.get(hostKey) ?? [];
-        list.push(`${row.event.port ?? portFrom(row.text)}/${proto}`);
+        list.push({ port, label: `${row.event.port ?? portFrom(row.text)}/${proto}` });
         portsByHost.set(hostKey, list);
       }
       return false;
     });
   }
 
-  const rank = new Map<string, number>();
+  // Rank each key by its best event type, then by where it first appears in the file.
+  const rank = new Map<string, { tier: number; first: number }>();
   parsed.forEach((row, i) => {
-    const score = priority(row.event.type ?? "") * 100000 - i;
+    const tier = priority(row.event.type ?? "");
     const prev = rank.get(row.key);
-    if (prev == null || score > prev) rank.set(row.key, score);
+    if (!prev) rank.set(row.key, { tier, first: i });
+    else if (tier > prev.tier) prev.tier = tier;
   });
 
-  const unique = [...rank.entries()].sort((a, b) => b[1] - a[1]);
+  const unique = [...rank.entries()].sort(
+    (a, b) => b[1].tier - a[1].tier || a[1].first - b[1].first,
+  );
   const keptKeys = new Set(unique.slice(0, MAX_NODES).map(([key]) => key));
   const truncated = unique.length - keptKeys.size;
+  // A host left off the map takes its ports with it, so the run can't be compared whole.
+  const hostTier = priority("IP_ADDRESS");
+  const cut = unique.slice(MAX_NODES).some(([, r]) => r.tier >= hostTier);
 
   const nodes = new Map<string, GraphNode>();
   const alias = new Map<string, string>();
@@ -264,9 +350,11 @@ function draw(rows: Parsed[], events: number, distant: number): ParseOk {
   for (const [hostKey, ports] of portsByHost) {
     const node = nodes.get(hostKey);
     if (!node) continue;
-    const sorted = [...ports].sort((a, b) => parseInt(a) - parseInt(b));
+    const sorted = ports.map((p) => p.label).sort((a, b) => parseInt(a) - parseInt(b));
     const shown = sorted.length > 40 ? `${sorted.slice(0, 40).join(", ")} …` : sorted.join(", ");
     node.facts.push({ k: "Open ports", v: shown });
+    // The full list, as numbers, for Changes, the report and the world map.
+    node.ports = [...new Set(ports.map((p) => p.port).filter(isPortNumber))].sort((a, b) => a - b);
     node.role = `${node.role} · ${ports.length} open ${ports.length === 1 ? "port" : "ports"}`;
   }
 
@@ -340,6 +428,7 @@ function draw(rows: Parsed[], events: number, distant: number): ParseOk {
 
   return {
     ok: true,
+    cut,
     note: noteParts.join(" · "),
     graph: {
       title: "Scan map",

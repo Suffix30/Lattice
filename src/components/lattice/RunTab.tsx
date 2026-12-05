@@ -38,8 +38,21 @@ import {
 import type { LiveOpts, LiveResult } from "@/components/lattice/useFollow";
 
 export type MapMeta = { title: string; kicker: string };
-/** `feed`: the live source this text finishes, so the map updates in place instead. */
-export type MapOpts = { feed?: string };
+export type MapOpts = {
+  /** The live source this text finishes, so the map updates in place instead. */
+  feed?: string;
+  /**
+   * A complete run, to save for Changes: `key` names the history it is compared within
+   * (same target, scanner, profile and place), `run` is this run's own id.
+   */
+  history?: { key: string; run: string };
+  /** Why a run is not saved for Changes, to say so there (stopped early, still running). */
+  partial?: string;
+  /** A scan that had finished before this page opened: draw it only onto an empty map. */
+  restore?: boolean;
+  /** Save the run for Changes without drawing it (a finished scan at another location). */
+  saveOnly?: boolean;
+};
 
 const ENGINES: Array<{ id: Engine; label: string; hint: string }> = [
   {
@@ -134,6 +147,11 @@ export function RunTab({
   const [monitorOn, setMonitorOn] = useState(false);
   const [monitorEvery, setMonitorEvery] = useState(15); // minutes
   const drawnRef = useRef<Set<string>>(new Set());
+  // Scans this page has seen, and those that had already finished when it first saw them
+  // (a reload, or another tab's scan). The latter never replace a map you have loaded.
+  const seenRef = useRef(new Set<string>());
+  const staleRef = useRef(new Set<string>());
+  const savedRef = useRef(new Set<string>());
   // Live drawing of running BBOT-format scans: how much output each has handed over, which
   // are on the map now, which the map turned away, and which Monitor started (those draw
   // once at the end, as before).
@@ -175,8 +193,14 @@ export function RunTab({
     getRunnerInfo({ data: { recheck } })
       .then((next) => {
         setInfo(next);
-        if (next.enabled)
+        if (next.enabled) {
+          for (const j of next.jobs) {
+            if (seenRef.current.has(j.id)) continue;
+            seenRef.current.add(j.id);
+            if (j.state !== "running") staleRef.current.add(j.id);
+          }
           setJobs((cur) => ({ ...latestByLocation(next.jobs), ...pickRunning(cur) }));
+        }
       })
       .catch((err: unknown) => setInfo({ enabled: false, reason: message(err) }))
       .finally(() => setChecking(false));
@@ -306,14 +330,27 @@ export function RunTab({
     for (const j of Object.values(jobs)) {
       if (j.state === "running" || drawnRef.current.has(j.id)) continue;
       const wasLive = liveOnRef.current.has(j.id);
-      if (!wasLive && (j.id !== job?.id || (!visible && !monitorRef.current))) continue;
+      if (!wasLive && j.id !== job?.id) {
+        // A scan at another location that had finished before this page opened: it is not
+        // drawn until you pick that location, but its run is saved now, while it is kept.
+        if (visible && staleRef.current.has(j.id) && !savedRef.current.has(j.id)) {
+          savedRef.current.add(j.id);
+          if (j.output?.trim()) onMap(j.output, metaFor(j), { saveOnly: true, ...historyFor(j) });
+        }
+        continue;
+      }
+      if (!wasLive && !visible && !monitorRef.current) continue;
       drawnRef.current.add(j.id);
       liveOnRef.current.delete(j.id);
       offsetsRef.current.delete(j.id);
       setUnseen((cur) => ({ ...cur, [j.location]: false }));
       if (wasLive || j.output?.trim()) {
         // A live scan's events are already in its feed, so there's no text to send.
-        const ok = onMap(j.output ?? "", metaFor(j), { feed: j.id });
+        const ok = onMap(j.output ?? "", metaFor(j), {
+          feed: j.id,
+          restore: staleRef.current.has(j.id),
+          ...historyFor(j),
+        });
         if (!ok && j.state === "done") setError("The scan finished but found nothing to draw.");
       } else if (j.state === "done") setError("The scan finished but found nothing to draw.");
     }
@@ -402,6 +439,7 @@ export function RunTab({
         },
       });
       setNow(Date.now());
+      seenRef.current.add(next.id);
       if (auto) autoRef.current.add(next.id);
       // You started it, so it takes the map as soon as its first results arrive.
       else takeOverRef.current.add(next.id);
@@ -434,12 +472,57 @@ export function RunTab({
     }
     try {
       const snap = await getScan({ data: { id: job.id, withOutput: true } });
-      if (snap?.output?.trim()) onMap(snap.output, metaFor(snap));
+      if (snap?.output?.trim()) onMap(snap.output, metaFor(snap), historyFor(snap));
       else setError("Nothing to draw yet.");
     } catch (err) {
       setError(message(err));
     }
   }
+
+  /** Put a finished scan's result on the map again (or for the first time after a reload). */
+  async function drawResult() {
+    if (!job || job.state === "running") return;
+    setError(null);
+    try {
+      // A scan that was drawn live never had its whole output sent here; ask for it now.
+      const full = job.output?.trim()
+        ? job
+        : await getScan({ data: { id: job.id, withOutput: true } });
+      if (!full) {
+        setError("That scan's result is no longer kept. Run it again.");
+        return;
+      }
+      drawnRef.current.add(full.id);
+      setUnseen((cur) => ({ ...cur, [full.location]: false }));
+      if (!full.output?.trim() || !onMap(full.output, metaFor(full), historyFor(full))) {
+        setError("That scan has nothing to draw.");
+      }
+    } catch (err) {
+      setError(message(err));
+    }
+  }
+
+  // Worked out on every render, shown or not: Monitor's timer reads it while the panel is
+  // closed, and must see whether a run is still going.
+  const target = loc ? (targets[loc.id] ?? "") : "";
+  const parsed = target.trim() ? parseTarget(target) : null;
+  const tool = detail?.ok ? detail.tools[engine] : undefined;
+  const minPrefix = MIN_PREFIX[engine];
+  const tooWide = parsed?.ok && parsed.target.kind === "cidr" && parsed.target.prefix < minPrefix;
+  const canStart = Boolean(
+    loc &&
+    detail?.ok &&
+    tool?.available &&
+    parsed?.ok &&
+    !tooWide &&
+    authorized[loc.id] &&
+    !running &&
+    !starting,
+  );
+  // Monitoring: re-run this scan on a timer while Lattice is open. Each run draws and diffs.
+  tickRef.current = () => {
+    if (monitorOn && canStart) void start(true);
+  };
 
   if (!visible) return null;
 
@@ -463,25 +546,6 @@ export function RunTab({
     );
   }
 
-  const target = loc ? (targets[loc.id] ?? "") : "";
-  const parsed = target.trim() ? parseTarget(target) : null;
-  const tool = detail?.ok ? detail.tools[engine] : undefined;
-  const minPrefix = MIN_PREFIX[engine];
-  const tooWide = parsed?.ok && parsed.target.kind === "cidr" && parsed.target.prefix < minPrefix;
-  const canStart = Boolean(
-    loc &&
-    detail?.ok &&
-    tool?.available &&
-    parsed?.ok &&
-    !tooWide &&
-    authorized[loc.id] &&
-    !running &&
-    !starting,
-  );
-  // Monitoring: re-run this scan on a timer while Lattice is open. Each run draws and diffs.
-  tickRef.current = () => {
-    if (monitorOn && canStart) void start(true);
-  };
   const elapsed = job ? Math.max(0, Math.round(((job.endedAt ?? now) - job.startedAt) / 1000)) : 0;
   const shownNetworks = detail?.ok
     ? detail.networks.some((n) => n.kind !== "virtual")
@@ -797,6 +861,15 @@ export function RunTab({
                 {job.events ? ` · ${job.events} ${job.format === "nmap" ? "hosts" : "events"}` : ""}
               </p>
             )}
+            {job && !running && job.events > 0 && (
+              <button
+                type="button"
+                onClick={() => void drawResult()}
+                className="h-8 justify-self-start self-start rounded-full border border-line px-3 text-muted hover:border-accent hover:text-fg"
+              >
+                Show this scan on the map
+              </button>
+            )}
             {running && (
               <div className="h-1 w-full overflow-hidden rounded-full bg-line" aria-hidden>
                 <div
@@ -1088,6 +1161,24 @@ function stateLabel(job: JobView): string {
 function liveLabel(job: JobView): string {
   const engine = job.engine === "builtin" ? "Built-in" : "BBOT";
   return `${engine} scan of ${job.target} · live`;
+}
+
+/**
+ * How a job's result counts for Changes. Only a scan that ran to the end is saved and
+ * compared; one that was stopped, timed out, failed or is still going is drawn but not
+ * recorded, since the hosts it never reached would look like hosts that went away.
+ */
+function historyFor(job: JobView): Pick<MapOpts, "history" | "partial"> {
+  if (job.state === "running") return { partial: "This scan is still running" };
+  if (job.state === "stopped") return { partial: "This scan was stopped before it finished" };
+  if (job.state === "failed") return { partial: "This scan failed before it finished" };
+  if (job.partial) return { partial: "This scan ended early or its output was cut short" };
+  return {
+    history: {
+      key: ["scan", job.engine, job.profile ?? "", job.location, job.target].join("|"),
+      run: job.id,
+    },
+  };
 }
 
 function metaFor(job: JobView): MapMeta {

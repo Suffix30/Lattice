@@ -40,11 +40,23 @@ export function publicHosts(graph: GraphData): HostLite[] {
   }
   const portOf = (label: string) => {
     const m = label.match(/^(\d{1,5})\//);
-    return m ? Number(m[1]) : null;
+    const p = m ? Number(m[1]) : 0;
+    return p > 0 && p < 65536 ? p : null;
   };
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
 
+  // A big scan lists open ports on the host node instead of drawing each one. An address
+  // has its own, plus those listed on the names that resolve to it.
+  const namesOf = new Map<string, string[]>();
+  for (const l of graph.links) {
+    if (l.label === "resolves")
+      (namesOf.get(l.target) ?? namesOf.set(l.target, []).get(l.target)!).push(l.source);
+  }
+
   for (const [anchorId, host] of anchors) {
+    for (const id of [anchorId, ...(namesOf.get(anchorId) ?? [])]) {
+      for (const p of byId.get(id)?.ports ?? []) host.ports.add(p);
+    }
     const seen = new Set([anchorId]);
     const queue = [anchorId];
     while (queue.length) {
@@ -53,8 +65,10 @@ export function publicHosts(graph: GraphData): HostLite[] {
         if (seen.has(next)) continue;
         // Don't wander into another host's territory.
         if (next !== anchorId && nodeIp.has(next) && nodeIp.get(next) !== host.ip) continue;
-        seen.add(next);
         const node = byId.get(next);
+        // Software is shared by every port running it, on any host: don't walk through it.
+        if (node?.kind === "tech") continue;
+        seen.add(next);
         if (node?.kind === "port") {
           const p = portOf(node.label);
           if (p) host.ports.add(p);

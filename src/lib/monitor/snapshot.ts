@@ -14,15 +14,19 @@ export type HostState = {
 };
 
 export type Snapshot = {
+  /** The history this run belongs to: what was scanned, with what, and from where. */
   target: string;
   at: number;
   kicker?: string;
+  /** The run this came from (a scan job, or a file's own scan id), so one run is kept once. */
+  run?: string;
   hosts: Record<string, HostState>;
 };
 
 function portOf(label: string): number | null {
   const m = label.match(/^(\d{1,5})\//);
-  return m ? Number(m[1]) : null;
+  const p = m ? Number(m[1]) : 0;
+  return p > 0 && p < 65536 ? p : null;
 }
 
 /** Hosts → ports → services, walked out from each host node in a scan's graph. */
@@ -40,8 +44,9 @@ export function snapshotFromGraph(graph: GraphData, target: string, kicker?: str
     if (n.kind !== "host") continue;
     const addr = addressFromId(n.id);
     if (!addr) continue;
-    const ports = new Set<number>();
-    const services: Record<number, string> = {};
+    // Ports a big scan lists on the host itself instead of drawing as nodes.
+    const ports = new Set<number>(n.ports ?? []);
+    const services: Record<number, string> = { ...n.services };
     const seen = new Set([n.id]);
     const queue = [n.id];
     while (queue.length) {
@@ -52,11 +57,18 @@ export function snapshotFromGraph(graph: GraphData, target: string, kicker?: str
         if (!node) continue;
         // Stay in this host's territory — don't cross into another host.
         if (node.kind === "host" && next !== n.id) continue;
+        // Software is shared: one node for every port running it, on any host. Walking
+        // through it would hand this host the ports of others.
+        if (node.kind === "tech") continue;
+        // A web page can be shared too (two addresses, one name): a port reached through
+        // one belongs to this host only if its id says so.
+        if (node.kind === "port" && id !== n.id && !next.startsWith(`port:${addr}:`)) continue;
         seen.add(next);
         if (node.kind === "port") {
           const p = portOf(node.label);
           if (p) {
             ports.add(p);
+            if (node.services?.[p]) services[p] = node.services[p];
             for (const t of adj.get(next) ?? []) {
               const tech = byId.get(t);
               if (tech?.kind === "tech") services[p] = tech.label;

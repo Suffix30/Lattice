@@ -31,8 +31,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { parseScan } from "@/lib/graph/import";
-import { BbotFeed } from "@/lib/graph/bbot";
+import { parseScan, type ScanFormat } from "@/lib/graph/import";
+import { BbotFeed, type ParseOk } from "@/lib/graph/bbot";
 import { geolocateGraph } from "@/lib/geo/from-graph";
 import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
 import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist";
@@ -177,6 +177,11 @@ export function LatticeApp() {
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
   const [diff, setDiff] = useState<SnapshotDiff | null>(null);
   const [diffTarget, setDiffTarget] = useState<string | null>(null);
+  /** The history the shown diff belongs to, when the earlier run it is compared with was. */
+  const [diffKey, setDiffKey] = useState<string | null>(null);
+  const [diffSince, setDiffSince] = useState<number | null>(null);
+  /** Why the map on screen has no comparison, when that needs saying. */
+  const [changesNote, setChangesNote] = useState<string | null>(null);
   const [unseenChanges, setUnseenChanges] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>({});
@@ -1006,7 +1011,7 @@ export function LatticeApp() {
   // Every live source keeps its own feed of events. One at a time is drawn; loading any
   // other map stops drawing it, and it doesn't take the map back by itself.
   const feedsRef = useRef(new Map<string, BbotFeed>());
-  const liveRef = useRef<{ id: string; drawn: boolean } | null>(null);
+  const liveRef = useRef<{ id: string; drawn: boolean; pending: boolean } | null>(null);
   const ignoredRef = useRef(new Set<string>());
   const geoSeqRef = useRef(0);
 
@@ -1021,6 +1026,16 @@ export function LatticeApp() {
         setView(hosts.length > 0 ? "map" : "graph");
       }
     });
+  }
+
+  /** The map on screen is not a saved run: drop the comparison that belonged to the last one. */
+  function clearChanges(note?: string) {
+    setDiff(null);
+    setDiffTarget(null);
+    setDiffKey(null);
+    setDiffSince(null);
+    setChangesNote(note ?? null);
+    setUnseenChanges(false);
   }
 
   /** Another map is being loaded: stop every live source from drawing over it. */
@@ -1049,13 +1064,15 @@ export function LatticeApp() {
       feedsRef.current.set(id, feed);
     }
     const added = text ? feed.push(text) : 0;
-    if (!liveRef.current) liveRef.current = { id, drawn: false };
+    if (!liveRef.current) liveRef.current = { id, drawn: false, pending: false };
     const live = liveRef.current;
     if (live.id !== id) return "waiting";
     if (opts.reset) live.drawn = false;
+    if (added) live.pending = true;
     // Still catching up on a backlog: gather it all, then draw it in one go.
-    if (opts.hold || (live.drawn && !added && !opts.takeOver)) return "live";
+    if (opts.hold || (live.drawn && !live.pending && !opts.takeOver)) return "live";
 
+    live.pending = false;
     const result = feed.build();
     if (!result.ok) {
       if (!live.drawn) setImportNote(`${opts.label} · waiting for something to draw…`);
@@ -1064,7 +1081,10 @@ export function LatticeApp() {
     const next = opts.meta ? { ...result.graph, ...opts.meta } : result.graph;
     setImportNote(`${opts.label} · ${result.note}`);
     if (live.drawn) mergeGraph(next);
-    else applyGraph(next);
+    else {
+      applyGraph(next);
+      clearChanges();
+    }
     locateGraph(next, !live.drawn);
     live.drawn = true;
     return "live";
@@ -1096,7 +1116,95 @@ export function LatticeApp() {
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
+  /** Something is on the map, or on its way there from a live source. */
+  const mapInUse =
+    graph.nodes.length > 0 ||
+    geo.length > 0 ||
+    follow.state?.status === "starting" ||
+    follow.state?.status === "following";
+
+  /**
+   * Which history a drawn run belongs to, or why it is left out of Changes. Only a run known
+   * to be complete is saved: hosts a partial run never reached would read as hosts that went.
+   */
+  function historyOf(
+    result: ParseOk & { format: ScanFormat },
+    meta: MapMeta | undefined,
+    opts: MapOpts | undefined,
+    fromLiveFeed: boolean,
+  ): { history?: { key: string; run: string }; label?: string; why?: string } {
+    if (opts?.partial) return { why: opts.partial };
+    if (result.cut) return { why: "Not every host fitted on the map" };
+    if (opts?.history) return { history: opts.history };
+    if (meta || fromLiveFeed) return {};
+    const scan = result.scan;
+    if (!scan?.subject) return { why: "This file doesn't say what was scanned" };
+    if (scan.finished !== true) return { why: "This file is from a scan that had not finished" };
+    return {
+      history: {
+        key: ["import", result.format, scan.subject, scan.profile ?? ""].join("|"),
+        run: scan.run ?? "",
+      },
+      label: scan.subject,
+    };
+  }
+
+  /**
+   * Save a complete run in its history and compare it with the run before it. `show`: it is
+   * the map on screen, so the Changes panel shows this comparison.
+   */
+  function recordRun(
+    graph: GraphData,
+    history: { key: string; run: string },
+    title: string,
+    kicker: string,
+    show: boolean,
+  ) {
+    const list = loadSnapshots(history.key);
+    // The same run drawn again (a reload, the same file twice) is not a new run: it keeps its
+    // place and is compared with the run before it.
+    const at = history.run ? list.findIndex((s) => s.run === history.run) : -1;
+    const again = at >= 0;
+    const prev = (again ? list[at - 1] : list.at(-1)) ?? null;
+    const snap = snapshotFromGraph(graph, history.key, kicker);
+    if (history.run) snap.run = history.run;
+    if (again) snap.at = list[at].at;
+    const d = diffSnapshots(prev, snap);
+    const saved = addSnapshot(snap);
+    if (show) {
+      setDiff(d);
+      setDiffTarget(title);
+      setDiffKey(history.key);
+      setDiffSince(prev?.at ?? null);
+      setChangesNote(
+        saved
+          ? null
+          : "This run could not be saved: the browser's storage for Lattice is full. Clear some history to keep comparing.",
+      );
+    }
+    // Only announce what the Changes panel is showing: a run saved without being drawn
+    // would send you to another map's comparison.
+    const summary = diffSummary(d);
+    if (show && summary && !again) {
+      setUnseenChanges(true);
+      setToast(`${title} · ${summary}`);
+    }
+  }
+
   function mapText(text: string, meta?: MapMeta, opts?: MapOpts): boolean {
+    // A scan that had finished before this page opened fills an empty map, nothing more:
+    // it never replaces something you loaded since. It still goes into its history.
+    if (opts?.saveOnly || (opts?.restore && (mapInUse || liveRef.current))) {
+      const result = parseScan(text);
+      if (result.ok) {
+        const { history } = historyOf(result, meta, opts, false);
+        const graph = meta ? { ...result.graph, ...meta } : result.graph;
+        if (history && graph.nodes.length) {
+          recordRun(graph, history, graph.title, graph.kicker, false);
+        }
+      }
+      return true;
+    }
     // A live scan finishing: its events are already drawn, so update in place.
     const live = liveRef.current;
     const feedId = opts?.feed;
@@ -1116,6 +1224,7 @@ export function LatticeApp() {
       }
       setImportNote(`${ex.source} · ${ex.note}`);
       applyGraph(meta ? { ...ex.graph, ...meta } : ex.graph);
+      clearChanges();
       setGeo(ex.geo);
       setGeoSelId(null);
       setView(ex.geo.length > 0 ? "map" : "graph");
@@ -1129,6 +1238,7 @@ export function LatticeApp() {
         return false;
       }
       applyGraph(EMPTY_GRAPH);
+      clearChanges();
       setImportNote(`IP list · placing ${entries.length} addresses…`);
       void geolocateIpList(entries).then(({ hosts, unplaceable, total }) => {
         setGeo(hosts);
@@ -1151,20 +1261,17 @@ export function LatticeApp() {
     const graph = meta ? { ...result.graph, ...meta } : result.graph;
     if (finishing) mergeGraph(graph);
     else applyGraph(graph);
-    // Monitoring: snapshot this scan and diff it against the last run of the same target.
-    const scanTarget = meta?.title ?? graph.title;
-    if (scanTarget && graph.nodes.length) {
-      const snap = snapshotFromGraph(graph, scanTarget, meta?.kicker ?? graph.kicker);
-      const prev = loadSnapshots(scanTarget).at(-1) ?? null;
-      const d = diffSnapshots(prev, snap);
-      setDiff(d);
-      setDiffTarget(scanTarget);
-      addSnapshot(snap);
-      const summary = diffSummary(d);
-      if (summary) {
-        setUnseenChanges(true);
-        setToast(`${scanTarget} · ${summary}`);
-      }
+    // Monitoring: save a complete run and compare it with the last one in the same history
+    // (same target, scanner and place).
+    const { history, label, why } = historyOf(result, meta, opts, Boolean(fromFeed?.ok));
+    if (history && graph.nodes.length) {
+      recordRun(graph, history, meta?.title ?? label ?? graph.title, graph.kicker, true);
+    } else {
+      clearChanges(
+        why && graph.nodes.length
+          ? `${why}, so it was not saved or compared with earlier runs.`
+          : undefined,
+      );
     }
     // The scan type picks the view: public (out in the world) hosts go on the map,
     // a private network stays on the graph. A live scan picked its view when it started.
@@ -1326,12 +1433,13 @@ export function LatticeApp() {
               <ChangesSection
                 diff={diff}
                 target={diffTarget}
+                since={diffSince}
+                note={changesNote}
                 labels={labels}
                 onSelect={selectByAddress}
                 onClear={() => {
-                  if (diffTarget) clearSnapshots(diffTarget);
-                  setDiff(null);
-                  setDiffTarget(null);
+                  if (diffKey) clearSnapshots(diffKey);
+                  clearChanges();
                 }}
               />
             )}
@@ -2227,12 +2335,18 @@ function ChangeGroup({
 function ChangesSection({
   diff,
   target,
+  since,
+  note,
   labels,
   onSelect,
   onClear,
 }: {
   diff: SnapshotDiff | null;
   target: string | null;
+  /** When the run this one is compared with was taken. */
+  since: number | null;
+  /** Why there is no comparison, or why this run could not be saved. */
+  note: string | null;
   labels: Labels;
   onSelect: (addr: string) => void;
   onClear: () => void;
@@ -2240,13 +2354,25 @@ function ChangesSection({
   const display = (h: HostChange) => labels[h.address] ?? h.label;
   if (!diff || !target) {
     return (
-      <p className="text-pretty text-xs text-muted">
-        Run a scan, then scan the same target again — Lattice remembers each run and shows what
-        changed: new hosts, new or closed ports, and services that appeared. History stays on your
-        machine.
-      </p>
+      <div className="grid gap-2 text-xs text-pretty">
+        {note && <p className="text-fg">{note}</p>}
+        <p className="text-muted">
+          Run a scan to the end, then scan the same target the same way again — Lattice remembers
+          each finished run and shows what changed: new hosts, new or closed ports, and services
+          that appeared. History stays on your machine.
+        </p>
+      </div>
     );
   }
+  const when =
+    since != null
+      ? new Date(since).toLocaleString([], {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : null;
   const summary = diffSummary(diff);
   const nothing =
     diff.hasPrev && !diff.newHosts.length && !diff.goneHosts.length && !diff.changedHosts.length;
@@ -2257,11 +2383,12 @@ function ChangesSection({
         <p className="text-pretty text-muted">
           {diff.hasPrev
             ? summary
-              ? `Since the last scan · ${summary}`
-              : "No changes since the last scan."
+              ? `Since the last scan${when ? ` (${when})` : ""} · ${summary}`
+              : `No changes since the last scan${when ? ` (${when})` : ""}.`
             : `Baseline recorded · ${diff.newHosts.length} host${diff.newHosts.length === 1 ? "" : "s"}. Scan this target again to see changes.`}
         </p>
       </div>
+      {note && <p className="text-pretty text-fg">{note}</p>}
       {nothing && <p className="text-muted">Everything matches the previous scan.</p>}
       {diff.hasPrev && (
         <>

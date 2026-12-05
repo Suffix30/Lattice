@@ -121,6 +121,10 @@ export type JobView = {
   output?: string;
   /** Characters of output so far: the offset to ask for next. */
   outputSize?: number;
+  /** The nmap profile or BBOT preset the scan ran with. */
+  profile?: string;
+  /** Finished, but not the whole picture: the scanner exited with an error or output was cut. */
+  partial?: boolean;
   format: "bbot" | "nmap";
 };
 
@@ -136,4 +140,6 @@ export type FileTail = {
   reset: boolean;
   /** Pass back next time: the read stopped inside one very long line, which will be skipped. */
   skip: boolean;
+  /** This read was as big as one read gets, so more is waiting: ask again right away. */
+  more: boolean;
 };

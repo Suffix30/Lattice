@@ -180,7 +180,10 @@ function append(job: Job, text: string) {
   const piece = text.length > room ? text.slice(0, room) : text;
   job.chunks.push(piece);
   job.size += piece.length;
-  if (job.size >= MAX_OUTPUT) logLine(job, "Output limit reached; later results are not kept.");
+  if (job.size >= MAX_OUTPUT) {
+    job.partial = true;
+    logLine(job, "Output limit reached; later results are not kept.");
+  }
 }
 
 function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) {
@@ -284,6 +287,12 @@ export async function startJob(input: StartInput): Promise<JobView> {
     locationLabel: loc.label,
     engine: input.engine,
     target: target.value,
+    profile:
+      input.engine === "nmap"
+        ? (input.nmapProfile ?? "quick")
+        : input.engine === "bbot"
+          ? (input.bbotPreset ?? "subdomain-enum")
+          : undefined,
     state: "running",
     startedAt: Date.now(),
     events: 0,
@@ -379,6 +388,8 @@ export async function startJob(input: StartInput): Promise<JobView> {
     if (stopping) finish(job, "stopped");
     else if (code === 0) finish(job, "done");
     else if (job.size) {
+      // Something came back, but not a clean run: draw it, and don't treat it as complete.
+      job.partial = true;
       finish(job, "done");
       logLine(job, `${ENGINE_NAME[input.engine]} exited with code ${code}; showing what it found.`);
     } else {

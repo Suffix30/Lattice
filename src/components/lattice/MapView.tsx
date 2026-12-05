@@ -1,5 +1,12 @@
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
-import type { GeoJSONSource, Map as MlMap, Marker } from "maplibre-gl";
+import type {
+  ExpressionSpecification,
+  GeoJSONSource,
+  Map as MlMap,
+  MapSourceDataEvent,
+  Marker,
+  StyleSpecification,
+} from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { getCountriesGeo } from "@/lib/geo/countries";
@@ -17,10 +24,50 @@ export type MapHandle = {
   flyTo: (lat: number, lon: number) => void;
 };
 
-// OpenFreeMap dark tiles bring roads and buildings when you zoom in. At world zoom the
-// offline country outlines below cover them, so the flat map matches the globe. Tiles load
-// lazily — the detail only arrives once you zoom in. Scan data never goes there.
-const STYLE = "https://tiles.openfreemap.org/styles/dark";
+// The map starts from a style of its own that needs no network: a plain background, the
+// bundled country outlines and the hosts. Roads and buildings come from OpenFreeMap, and
+// are asked for only once you zoom in past country level yourself. Scan data never goes
+// there; the tile server sees which part of the world you are looking at.
+const BASE_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {},
+  layers: [{ id: "lattice-bg", type: "background", paint: { "background-color": "#05080c" } }],
+};
+const STREET_STYLE = "https://tiles.openfreemap.org/styles/dark";
+/** Street detail starts here, where the country fill begins to fade. */
+const STREET_ZOOM = 4;
+/** How the outlines give way to streets as you zoom in, once the streets are loaded. */
+const FILL_FADE: ExpressionSpecification = ["interpolate", ["linear"], ["zoom"], 4, 1, 6, 0];
+const LINE_FADE: ExpressionSpecification = [
+  "interpolate",
+  ["linear"],
+  ["zoom"],
+  1,
+  0.5,
+  6,
+  0.15,
+  10,
+  0,
+];
+/** After a failed try (no network), wait this long before asking again. */
+const STREET_RETRY_MS = 30_000;
+
+/** The hover card for a host. Built as nodes, so scan text is shown as text, never run. */
+function hostCard(p: Record<string, string>): HTMLElement {
+  const card = document.createElement("div");
+  card.style.font = "12px 'Outfit Variable',sans-serif";
+  const row = (text: string, css: string) => {
+    const el = document.createElement("div");
+    el.style.cssText = css;
+    el.textContent = text;
+    card.append(el);
+  };
+  row(p.label ?? "", "font-weight:600");
+  row(`${p.where ?? ""}${p.org ? ` · ${p.org}` : ""}`, "color:#7f9c98");
+  row(`Ports: ${p.ports || "—"}`, "color:#7f9c98");
+  if (p.note) row(p.note, "color:#ff5a6a");
+  return card;
+}
 
 /** Recolour the basemap roads and buildings into Lattice's teal-cyan. */
 function tintBasemap(map: MlMap) {
@@ -87,6 +134,8 @@ export function MapView({
   onSelectRef.current = onSelect;
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
+  /** How far to zoom when a host is picked; set once the map exists. */
+  const focusZoomRef = useRef<() => number>(() => 6);
 
   useImperativeHandle(handle, () => ({
     zoomIn: () =>
@@ -97,7 +146,7 @@ export function MapView({
     flyTo: (lat, lon) =>
       mapRef.current?.easeTo({
         center: [lon, lat],
-        zoom: Math.max(mapRef.current.getZoom(), 6),
+        zoom: focusZoomRef.current(),
         duration: 700,
       }),
   }));
@@ -116,7 +165,7 @@ export function MapView({
       maplibregl.setWorkerUrl(maplibreWorkerUrl);
       map = new maplibregl.Map({
         container: containerRef.current,
-        style: STYLE,
+        style: BASE_STYLE,
         center: [8, 18],
         zoom: 1.35,
         minZoom: 0.8,
@@ -127,12 +176,70 @@ export function MapView({
       map.scrollZoom.setWheelZoomRate(1 / 90);
       mapRef.current = map;
 
+      // Street detail, fetched the first time you zoom in past country level.
+      let streets: "off" | "loading" | "on" = "off";
+      let retryAt = 0;
+      const loadStreets = async () => {
+        if (streets !== "off" || Date.now() < retryAt) return;
+        streets = "loading";
+        try {
+          const res = await fetch(STREET_STYLE);
+          if (!res.ok) throw new Error(String(res.status));
+          const style = (await res.json()) as StyleSpecification;
+          if (disposed || !map) return;
+          if (style.glyphs) map.setGlyphs(style.glyphs);
+          if (typeof style.sprite === "string") map.setSprite(style.sprite);
+          else for (const s of style.sprite ?? []) map.addSprite(s.id, s.url);
+          for (const [id, source] of Object.entries(style.sources ?? {})) {
+            if (!map.getSource(id)) map.addSource(id, source);
+          }
+          // Under the country outlines, as before: they fade out as the streets fade in.
+          const under = map.getLayer("country-fill") ? "country-fill" : undefined;
+          for (const layer of style.layers ?? []) {
+            if (layer.type === "background" || map.getLayer(layer.id)) continue;
+            try {
+              map.addLayer(layer, under);
+            } catch {
+              /* a layer this version can't draw: leave it out */
+            }
+          }
+          tintBasemap(map);
+          // Let the outlines fade as you zoom in, but only once a street tile has really
+          // arrived. The style can come from the browser's cache while the tiles can't be
+          // fetched; then the outlines must stay.
+          const streetSources = new Set(Object.keys(style.sources ?? {}));
+          const onTile = (e: MapSourceDataEvent) => {
+            const tile = e.tile as { state?: string } | undefined;
+            if (!map || !tile || tile.state === "errored" || !streetSources.has(e.sourceId)) return;
+            map.off("sourcedata", onTile);
+            if (map.getLayer("country-fill")) {
+              map.setPaintProperty("country-fill", "fill-opacity", FILL_FADE);
+              map.setPaintProperty("country-line", "line-opacity", LINE_FADE);
+            }
+          };
+          map.on("sourcedata", onTile);
+          streets = "on";
+        } catch {
+          // Offline, or the tile server is down: the outlines and hosts still work.
+          streets = "off";
+          retryAt = Date.now() + STREET_RETRY_MS;
+        }
+      };
+      map.on("zoom", () => {
+        if (map && map.getZoom() >= STREET_ZOOM) void loadStreets();
+      });
+      // Picking a host centres on it. It only zooms into street level once streets are on
+      // (you zoomed in yourself); before that it stops short, so a click fetches nothing.
+      focusZoomRef.current = () => {
+        const z = map?.getZoom() ?? 1;
+        return Math.max(z, streets !== "off" || z >= STREET_ZOOM ? 6 : STREET_ZOOM - 0.25);
+      };
+
       map.on("load", () => {
         if (disposed || !map) return;
-        tintBasemap(map);
 
-        // Offline country outlines: dark-teal land with cyan borders that cover the tiles at
-        // world zoom (so the map matches the globe) and fade as you zoom in, revealing streets.
+        // Offline country outlines: dark-teal land with cyan borders, as on the globe. They
+        // stay solid until street detail has loaded, so the map still reads without network.
         map.addSource("countries", { type: "geojson", data: getCountriesGeo().collection });
         map.addLayer({
           id: "country-fill",
@@ -140,7 +247,7 @@ export function MapView({
           source: "countries",
           paint: {
             "fill-color": "#0e2e2c",
-            "fill-opacity": ["interpolate", ["linear"], ["zoom"], 4, 1, 6, 0],
+            "fill-opacity": 1,
           },
         });
         map.addLayer({
@@ -149,7 +256,7 @@ export function MapView({
           source: "countries",
           paint: {
             "line-color": "#3ce8dc",
-            "line-opacity": ["interpolate", ["linear"], ["zoom"], 1, 0.5, 6, 0.15, 10, 0],
+            "line-opacity": 0.5,
             "line-width": ["interpolate", ["linear"], ["zoom"], 1, 0.6, 6, 1],
           },
         });
@@ -290,7 +397,7 @@ export function MapView({
           if (host)
             map!.easeTo({
               center: [host.lon, host.lat],
-              zoom: Math.max(map!.getZoom(), 6),
+              zoom: focusZoomRef.current(),
               duration: 500,
             });
         });
@@ -298,22 +405,22 @@ export function MapView({
           map.on("mouseenter", layer, () => (map!.getCanvas().style.cursor = "pointer"));
           map.on("mouseleave", layer, () => (map!.getCanvas().style.cursor = ""));
         }
+        let cardFor: string | undefined;
         map.on("mousemove", "hosts-point", (e) => {
           const p = e.features?.[0]?.properties as Record<string, string> | undefined;
           if (!p) return;
-          popup
-            .setLngLat(e.lngLat)
-            .setHTML(
-              `<div style="font:12px 'Outfit Variable',sans-serif">
-                 <div style="font-weight:600">${p.label}</div>
-                 <div style="color:#7f9c98">${p.where}${p.org ? " · " + p.org : ""}</div>
-                 <div style="color:#7f9c98">Ports: ${p.ports || "—"}</div>
-                 ${p.note ? `<div style="color:#ff5a6a">${p.note}</div>` : ""}
-               </div>`,
-            )
-            .addTo(map!);
+          popup.setLngLat(e.lngLat);
+          // Rebuild only when what it shows changed: another host, or this one updated live.
+          const shown = [p.hostId, p.label, p.where, p.org, p.ports, p.note].join("\u0000");
+          if (cardFor !== shown || !popup.isOpen()) {
+            cardFor = shown;
+            popup.setDOMContent(hostCard(p)).addTo(map!);
+          }
         });
-        map.on("mouseleave", "hosts-point", () => popup.remove());
+        map.on("mouseleave", "hosts-point", () => {
+          cardFor = undefined;
+          popup.remove();
+        });
 
         readyRef.current = true;
       });

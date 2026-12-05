@@ -51,25 +51,28 @@ type Read = { bytes: Buffer; start: number; size: number };
  */
 function cut(bytes: Buffer, start: number, size: number, asked: number, skip: boolean): FileTail {
   const reset = start < asked;
+  // A full read means the file goes on. A short one reached the end, even when the last
+  // line is unfinished: that line may never be completed (a scan killed mid-write).
+  const more = bytes.length >= MAX_READ;
   let from = 0;
   // Last time the read stopped inside one very long line: drop the rest of that line.
   if (skip && !reset) {
     const nl = bytes.indexOf(10);
     if (nl === -1) {
-      return { text: "", offset: start + bytes.length, size, reset, skip: true };
+      return { text: "", offset: start + bytes.length, size, reset, skip: true, more };
     }
     from = nl + 1;
   }
   const last = bytes.lastIndexOf(10);
   if (last < from) {
     // No complete line yet. If the read was full, this line is longer than a read: skip it.
-    const full = bytes.length >= MAX_READ;
     return {
       text: "",
-      offset: full ? start + bytes.length : start + from,
+      offset: more ? start + bytes.length : start + from,
       size,
       reset,
-      skip: full,
+      skip: more,
+      more,
     };
   }
   return {
@@ -78,6 +81,7 @@ function cut(bytes: Buffer, start: number, size: number, asked: number, skip: bo
     size,
     reset,
     skip: false,
+    more,
   };
 }
 

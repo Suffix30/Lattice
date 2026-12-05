@@ -1,8 +1,14 @@
 import type { Fact, GraphLink, GraphNode } from "@/lib/graph/types";
-import type { ParseResult } from "@/lib/graph/bbot";
+import { isPortNumber, type ParseResult } from "@/lib/graph/bbot";
 import { isPrivate } from "@/lib/scan/target";
 
-const MAX_NODES = 160;
+/**
+ * Most nodes drawn, the same as for BBOT. Past this, the open ports that don't fit are
+ * listed on their hosts instead of drawn, and whatever hung off them hangs off the host.
+ */
+const MAX_NODES = 6000;
+/** What is kept first when a run is too big to draw whole. */
+const TIER = { host: 5, finding: 4, port: 3, tech: 2, web: 1 } as const;
 const MAX_CHARS = 8_000_000;
 
 /** True when the text looks like nmap XML output (-oX). */
@@ -46,7 +52,9 @@ export function parseNmap(raw: string): ParseResult {
   const nodes = new Map<string, GraphNode>();
   const links: GraphLink[] = [];
   const seenLinks = new Set<string>();
-  const priority = new Map<string, number>();
+  const tier = new Map<string, number>();
+  /** Which host each port node belongs to. */
+  const portHost = new Map<string, string>();
   const link = (source: string, target: string, label: string) => {
     const key = `${source}|${target}|${label}`;
     if (source === target || seenLinks.has(key)) return;
@@ -56,7 +64,7 @@ export function parseNmap(raw: string): ParseResult {
   const add = (node: GraphNode, rank: number) => {
     if (!nodes.has(node.id)) {
       nodes.set(node.id, node);
-      priority.set(node.id, rank);
+      tier.set(node.id, rank);
     }
     return nodes.get(node.id)!;
   };
@@ -64,7 +72,7 @@ export function parseNmap(raw: string): ParseResult {
   let hostsUp = 0;
   let openPorts = 0;
   const hostEls = children(run, "host");
-  hostEls.forEach((host, hostIndex) => {
+  hostEls.forEach((host) => {
     const state = attr(child(host, "status"), "state") || "unknown";
     if (state !== "up") return;
     const addresses = children(host, "address");
@@ -112,7 +120,7 @@ export function parseNmap(raw: string): ParseResult {
         facts,
         tags,
       },
-      10_000 - hostIndex,
+      TIER.host,
     );
 
     for (const port of children(child(host, "ports"), "port")) {
@@ -138,6 +146,8 @@ export function parseNmap(raw: string): ParseResult {
       pushFact(pFacts, "CPE", cpes.join(", "));
 
       const portNodeId = `port:${ip.toLowerCase()}:${portId}/${proto}`;
+      const techLabel = [product, version].filter(Boolean).join(" ");
+      const portNumber = Number(portId);
       const portNode = add(
         {
           id: portNodeId,
@@ -148,13 +158,17 @@ export function parseNmap(raw: string): ParseResult {
           summary: `${portId}/${proto} was ${portState} on ${names[0] || ip}${svcName ? `, serving ${[product || svcName, version].filter(Boolean).join(" ")}` : ""}.`,
           facts: pFacts,
           tags: [svcName, portState].filter(Boolean).map((t) => t.toLowerCase()),
+          // What runs here, the same text as its software node, which may not fit the map.
+          ...(product && isPortNumber(portNumber)
+            ? { services: { [portNumber]: clip(techLabel, 42) } }
+            : {}),
         },
-        8_000 - hostIndex,
+        TIER.port,
       );
+      portHost.set(portNodeId, hostId);
       link(hostId, portNodeId, "open");
 
       if (product) {
-        const techLabel = [product, version].filter(Boolean).join(" ");
         const techId = `tech:${techLabel.toLowerCase()}`;
         add(
           {
@@ -170,7 +184,7 @@ export function parseNmap(raw: string): ParseResult {
             ],
             tags: [product.toLowerCase()],
           },
-          5_000,
+          TIER.tech,
         );
         link(portNodeId, techId, "runs");
       }
@@ -197,7 +211,7 @@ export function parseNmap(raw: string): ParseResult {
               ],
               tags: ["nse", id.toLowerCase()],
             },
-            9_000,
+            TIER.finding,
           );
           link(portNodeId, findingId, "flags");
         } else {
@@ -229,7 +243,7 @@ export function parseNmap(raw: string): ParseResult {
             ],
             tags: ["http"],
           },
-          6_000,
+          TIER.web,
         );
         link(portNodeId, webId, "serves");
       }
@@ -246,18 +260,65 @@ export function parseNmap(raw: string): ParseResult {
     };
   }
 
-  // Keep the most important nodes when a large range would crowd the map.
+  // Too big to draw whole: keep hosts first, then findings, ports, web pages and software,
+  // each in the order nmap reported them. A port that doesn't fit is listed on its host.
   let truncated = 0;
+  let folded = 0;
+  const movedTo = new Map<string, string>();
+  let hostsCut = false;
   if (nodes.size > MAX_NODES) {
+    const order = new Map([...nodes.keys()].map((id, i) => [id, i]));
     const keep = new Set(
       [...nodes.keys()]
-        .sort((a, b) => (priority.get(b) ?? 0) - (priority.get(a) ?? 0))
+        .sort((a, b) => tier.get(b)! - tier.get(a)! || order.get(a)! - order.get(b)!)
         .slice(0, MAX_NODES),
     );
-    truncated = nodes.size - keep.size;
-    for (const id of [...nodes.keys()]) if (!keep.has(id)) nodes.delete(id);
+    const listed = new Map<string, GraphNode[]>();
+    for (const [id, node] of [...nodes]) {
+      if (keep.has(id)) continue;
+      nodes.delete(id);
+      const hostId = portHost.get(id);
+      if (hostId && keep.has(hostId)) {
+        movedTo.set(id, hostId);
+        (listed.get(hostId) ?? listed.set(hostId, []).get(hostId)!).push(node);
+        folded += 1;
+      } else {
+        truncated += 1;
+        if (node.kind === "host") hostsCut = true;
+      }
+    }
+    // Some of a host's ports may still be drawn; say when the listed ones are only the rest.
+    const partlyDrawn = new Set<string>();
+    for (const [port, owner] of portHost) if (nodes.has(port)) partlyDrawn.add(owner);
+    for (const [hostId, ports] of listed) {
+      const host = nodes.get(hostId)!;
+      const named = ports.map((p) => (p.role === "Open port" ? p.label : `${p.label} ${p.role}`));
+      host.facts.push({
+        k: "Open ports",
+        v: named.length > 40 ? `${named.slice(0, 40).join(", ")} …` : named.join(", "),
+      });
+      host.ports = [...new Set(ports.map((p) => parseInt(p.label, 10)).filter(isPortNumber))].sort(
+        (a, b) => a - b,
+      );
+      // Keep what each listed port runs, so Changes still sees its service.
+      const services = (host.services ??= {});
+      for (const p of ports) if (p.services) Object.assign(services, p.services);
+      const more = partlyDrawn.has(hostId) ? "more " : "";
+      host.role = `${host.role} · ${ports.length} ${more}open ${ports.length === 1 ? "port" : "ports"}`;
+    }
   }
-  const keptLinks = links.filter((l) => nodes.has(l.source) && nodes.has(l.target));
+  // Whatever hung off a listed port (a finding, a web page) hangs off its host instead.
+  const keptLinks: GraphLink[] = [];
+  const keptSeen = new Set<string>();
+  for (const l of links) {
+    const source = movedTo.get(l.source) ?? l.source;
+    const target = movedTo.get(l.target) ?? l.target;
+    const key = `${source}|${target}|${l.label}`;
+    if (source === target || keptSeen.has(key) || !nodes.has(source) || !nodes.has(target))
+      continue;
+    keptSeen.add(key);
+    keptLinks.push({ source, target, label: l.label });
+  }
 
   const findings = [...nodes.values()].filter((n) => n.kind === "finding").length;
   const noteParts = [
@@ -265,15 +326,28 @@ export function parseNmap(raw: string): ParseResult {
     `${openPorts} open ${openPorts === 1 ? "port" : "ports"}`,
   ];
   if (findings) noteParts.push(`${findings} script ${findings === 1 ? "finding" : "findings"}`);
-  if (!/<\/nmaprun>\s*$/.test(text))
-    noteParts.push("run was cut short, showing hosts finished so far");
+  // A run nmap ended on a fatal error still closes its XML; its last line says so.
+  const failed = attr(child(child(run, "runstats"), "finished"), "exit") === "error";
+  const complete = /<\/nmaprun>\s*$/.test(text) && !failed;
+  if (failed) noteParts.push("nmap stopped with an error, showing hosts finished so far");
+  else if (!complete) noteParts.push("run was cut short, showing hosts finished so far");
+  if (folded) noteParts.push(`${folded} open ports shown on their hosts`);
   if (truncated) noteParts.push(`${truncated} lower-priority nodes did not fit`);
 
   const version = run.getAttribute("version");
   const started = run.getAttribute("startstr");
+  const subject = subjectOf(run.getAttribute("args") ?? "");
   return {
     ok: true,
     note: noteParts.join(" · "),
+    cut: hostsCut,
+    scan: subject
+      ? {
+          subject,
+          run: `${run.getAttribute("start") ?? started ?? ""} ${subject}`.trim(),
+          finished: complete,
+        }
+      : undefined,
     graph: {
       title: "nmap map",
       kicker: [`nmap${version ? ` ${version}` : ""}`, started].filter(Boolean).join(" · "),
@@ -281,6 +355,52 @@ export function parseNmap(raw: string): ParseResult {
       links: keptLinks,
     },
   };
+}
+
+/**
+ * The command a run was started with, as nmap records it, without the program's folder or
+ * the output-file options: what was scanned and how, to compare like with like.
+ */
+function subjectOf(args: string): string {
+  const words = splitArgs(args);
+  if (!words.length) return "";
+  // The program: one quoted word, or, unquoted, every word up to the one ending in nmap
+  // (a Windows install folder such as Program Files has spaces in it).
+  let i = 1;
+  const programEnd = words.slice(0, 8).findIndex((w) => /(^|[\\/])nmap(\.exe)?$/i.test(w));
+  if (programEnd > 0 && !words.slice(1, programEnd + 1).some((w) => w.startsWith("-"))) {
+    i = programEnd + 1;
+  }
+  const out = ["nmap"];
+  for (; i < words.length; i++) {
+    const w = words[i];
+    if (/^-o[XNGSA]$/.test(w)) i = afterOutputPath(words, i + 1, w === "-oA");
+    else if (!/^-o[XNGSA]./.test(w)) out.push(w);
+  }
+  return out.join(" ");
+}
+
+/** nmap's recorded command line, split into words; double quotes keep a word together. */
+function splitArgs(args: string): string[] {
+  const words: string[] = [];
+  for (const m of args.matchAll(/"((?:\\.|[^"\\])*)"|(\S+)/g)) {
+    words.push(m[1] != null ? m[1].replace(/\\(.)/g, "$1") : m[2]);
+  }
+  return words;
+}
+
+/**
+ * Where an output file name given as separate words ends. An unquoted path with spaces is
+ * split over several words: take them up to the one with the file's extension, if that
+ * comes before the next option. Otherwise (or for -oA, which takes a base name) one word.
+ */
+function afterOutputPath(words: string[], start: number, base: boolean): number {
+  if (base) return start;
+  for (let j = start; j < words.length && j < start + 12; j++) {
+    if (j > start && words[j].startsWith("-")) break;
+    if (words[j] === "-" || /\.(xml|nmap|gnmap|txt|out|log)$/i.test(words[j])) return j;
+  }
+  return start;
 }
 
 function children(el: Element | null | undefined, name: string): Element[] {

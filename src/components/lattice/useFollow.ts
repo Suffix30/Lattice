@@ -91,7 +91,9 @@ export function useFollow(
         try {
           const res = await tailFile({ data: { location, path, offset, skip } });
           if (runRef.current !== run) return;
-          const behind = res.offset < res.size;
+          // More of a backlog is waiting only when the read came back full. An unfinished
+          // last line also leaves the offset short of the size, and must not count.
+          const behind = res.more;
           const shown = liveRef.current(id, res.text, {
             label,
             meta,
