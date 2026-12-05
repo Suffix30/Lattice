@@ -36,6 +36,8 @@ import {
   type SshKeyInfo,
 } from "@/lib/scan/types";
 import type { LiveOpts, LiveResult } from "@/components/lattice/useFollow";
+import { KeyNotice } from "@/components/lattice/KeyNotice";
+import { isKeyRefusal } from "@/lib/auth/key";
 
 export type MapMeta = { title: string; kicker: string };
 export type MapOpts = {
@@ -535,6 +537,13 @@ export function RunTab({
   }
 
   if (!info.enabled) {
+    if (isKeyRefusal(info.reason)) {
+      return (
+        <div className="mt-2">
+          <KeyNotice onKey={() => loadInfo(false)} />
+        </div>
+      );
+    }
     return (
       <div className="mt-2 text-xs text-pretty text-muted">
         <p className="text-fg">{info.reason}</p>

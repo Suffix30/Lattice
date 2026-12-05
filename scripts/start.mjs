@@ -6,6 +6,7 @@
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { keyedAddress } from "./launch-key.mjs";
 
 const entry = fileURLToPath(new URL("../.output/server/index.mjs", import.meta.url));
 if (!existsSync(entry)) {
@@ -36,5 +37,13 @@ process.env.NITRO_HOST ??= host;
 process.env.PORT = String(port);
 process.env.NITRO_PORT ??= String(port);
 
-console.log(`Lattice is running at http://localhost:${port}  (Ctrl+C to stop)`);
+let address;
+try {
+  address = keyedAddress(port);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(1);
+}
+console.log(`Lattice is running. Open it at\n\n  ${address}\n`);
+console.log("The part after #k= is the launch key: keep it to yourself. Ctrl+C stops Lattice.");
 await import(pathToFileURL(entry).href);

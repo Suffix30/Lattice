@@ -1,9 +1,8 @@
 /**
- * Local scan runner. A scan starts only when the request comes from a browser on the
- * computer running Lattice, at a localhost address, from Lattice's own page.
+ * Local scan runner. Who may call it is checked once for every server function, in
+ * src/start.ts: this computer, a localhost address, Lattice's own page, and the launch key.
  * Scans run at a location: this computer, a WSL distro, or a VirtualBox VM over SSH.
  */
-import { getRequestHeader, getRequestIP } from "@tanstack/react-start/server";
 import agentSource from "../../../scripts/lattice-agent.mjs?raw";
 import {
   HOST_OS,
@@ -53,55 +52,9 @@ const store: Store = ((globalThis as { __latticeScan?: Store }).__latticeScan ??
   jobs: new Map(),
 });
 
-// ---------------------------------------------------------------- guard
-
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-function hostnameOf(value: string | undefined): string | null {
-  if (!value) return null;
-  try {
-    return new URL(value.includes("://") ? value : `http://${value}`).hostname.toLowerCase();
-  } catch {
-    return null;
-  }
-}
-
-/** Why scanning is off for this request, or null when it may run. */
-export function blockedReason(): string | null {
-  if (process.env.LATTICE_SCAN === "off") return "Scanning was turned off with LATTICE_SCAN=off.";
-  return requestBlockedReason();
-}
-
-/** Why this request is refused whatever it asks for: it must come from this computer, from Lattice. */
-export function requestBlockedReason(): string | null {
-  const ip = (getRequestIP() ?? "").replace(/^::ffff:/, "");
-  if (ip !== "127.0.0.1" && ip !== "::1") {
-    return "Scans can only be started from the computer that is running Lattice.";
-  }
-  // Host and Origin checks stop other websites and DNS rebinding from driving the runner.
-  const host = hostnameOf(getRequestHeader("host"));
-  if (!host || !LOOPBACK_HOSTS.has(host)) {
-    return "Open Lattice through localhost (for example http://localhost:8080) to scan.";
-  }
-  const origin = getRequestHeader("origin");
-  if (origin && !LOOPBACK_HOSTS.has(hostnameOf(origin) ?? ""))
-    return "Scan requests must come from Lattice itself.";
-  const site = getRequestHeader("sec-fetch-site");
-  if (site && site !== "same-origin" && site !== "none")
-    return "Scan requests must come from Lattice itself.";
-  return null;
-}
-
-function guard() {
-  const reason = blockedReason();
-  if (reason) throw new Error(reason);
-}
-
 // ---------------------------------------------------------------- locations
 
 export async function runnerInfo(force = false): Promise<RunnerInfo> {
-  const reason = blockedReason();
-  if (reason) return { enabled: false, reason };
   prune();
   return {
     enabled: true,
@@ -116,17 +69,14 @@ export async function detailFor(
   sshUser: string | undefined,
   force: boolean,
 ): Promise<LocationDetail> {
-  guard();
   return locationDetail(id, sshUser, force);
 }
 
 export async function startLocationNow(id: string): Promise<void> {
-  guard();
   await startLocation(id);
 }
 
 export async function sshKey(create: boolean): Promise<SshKeyInfo> {
-  guard();
   return sshKeyInfo(create);
 }
 
@@ -219,7 +169,6 @@ function lines(onLine: (line: string) => void) {
 const ENGINE_NAME: Record<Engine, string> = { builtin: "Built-in", nmap: "nmap", bbot: "BBOT" };
 
 export async function startJob(input: StartInput): Promise<JobView> {
-  guard();
   prune();
   if (!input.authorized)
     throw new Error("Confirm that you own this target or have permission to scan it.");
@@ -410,13 +359,11 @@ export async function startJob(input: StartInput): Promise<JobView> {
 }
 
 export function jobStatus(id: string, withOutput: boolean, since?: number): JobView | null {
-  guard();
   const job = store.jobs.get(id);
   return job ? view(job, withOutput, since) : null;
 }
 
 export function stopJob(id: string): JobView | null {
-  guard();
   const job = store.jobs.get(id);
   if (!job) return null;
   if (job.state === "running") {

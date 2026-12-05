@@ -3,6 +3,25 @@ import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
+import { keyedAddress } from "./scripts/launch-key.mjs";
+
+/** Print the address with the launch key after Vite's own lines (see scripts/launch-key.mjs). */
+function printKeyedAddress(): Plugin {
+  return {
+    name: "lattice-keyed-address",
+    apply: "serve",
+    configureServer(server) {
+      const print = server.printUrls.bind(server);
+      server.printUrls = () => {
+        print();
+        const port = server.config.server.port ?? 8080;
+        server.config.logger.info(
+          `\n  Open Lattice at  ${keyedAddress(port)}\n  (the part after #k= is the launch key; keep it to yourself)\n`,
+        );
+      };
+    },
+  };
+}
 
 /**
  * `vite dev` has no start-up hook the built server's Nitro plugin could use, so the
@@ -44,6 +63,7 @@ export default defineConfig(({ command, isPreview }) => ({
     tailwindcss(),
     tanstackStart(),
     monitorOnFirstPage(),
+    printKeyedAddress(),
     // `npm run build` produces a plain Node server in .output/ that `npm start` runs.
     // A start-up plugin runs the folder-watch monitor with no page open.
     ...(command === "build" || isPreview

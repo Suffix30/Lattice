@@ -4,6 +4,8 @@ import type { MapMeta } from "@/components/lattice/RunTab";
 import type { FollowState } from "@/components/lattice/useFollow";
 import { getRunnerInfo } from "@/lib/scan/api";
 import type { RunnerInfo } from "@/lib/scan/types";
+import { KeyNotice } from "@/components/lattice/KeyNotice";
+import { isKeyRefusal } from "@/lib/auth/key";
 
 /** Matches the BBOT reader's 64M-character cap. A bigger, growing file can be followed. */
 const MAX_FILE_BYTES = 64_000_000;
@@ -146,6 +148,8 @@ function FollowFile({
   const [, setTick] = useState(0);
   const active = follow?.status === "starting" || follow?.status === "following";
 
+  const [asked, setAsked] = useState(0);
+
   useEffect(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem(LS_FOLLOW) ?? "null") as {
@@ -169,7 +173,7 @@ function FollowFile({
     return () => {
       gone = true;
     };
-  }, []);
+  }, [asked]);
 
   // Keep "last new events 3s ago" current while following.
   useEffect(() => {
@@ -218,7 +222,11 @@ function FollowFile({
         writes them. Lattice reads the file on this PC or inside WSL; nothing leaves the machine.
       </p>
       {info && !info.enabled ? (
-        <p className="text-pretty text-fg">{info.reason}</p>
+        isKeyRefusal(info.reason) ? (
+          <KeyNotice onKey={() => setAsked((n) => n + 1)} />
+        ) : (
+          <p className="text-pretty text-fg">{info.reason}</p>
+        )
       ) : (
         <>
           <input

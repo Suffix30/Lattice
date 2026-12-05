@@ -4,6 +4,8 @@ import { getMonitor, getWatchRuns, seedWatchFrom } from "@/lib/monitor/api";
 import { heartbeat } from "@/lib/monitor/heartbeat";
 import { summaryParts } from "@/lib/monitor/webhook";
 import type { MonitorView, RunRecord, WatchView } from "@/lib/monitor/watches.server";
+import { KeyNotice } from "@/components/lattice/KeyNotice";
+import { isKeyRefusal } from "@/lib/auth/key";
 
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -103,6 +105,17 @@ export function WatchesPanel({
     } finally {
       setBusy(null);
     }
+  }
+
+  if (problem && isKeyRefusal(problem)) {
+    return (
+      <section className="grid gap-2 border-b border-line pb-4" aria-label="Watches">
+        <h3 className="flex items-center gap-2 text-[11px] tracking-widest text-muted uppercase">
+          <Eye className="size-3.5" /> Watches
+        </h3>
+        <KeyNotice onKey={() => void refresh()} />
+      </section>
+    );
   }
 
   if (!view) {
