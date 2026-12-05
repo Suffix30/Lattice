@@ -244,8 +244,17 @@ export type Tally = {
   gonePorts: number;
 };
 
+export const emptyTally = (): Tally => ({
+  newHosts: 0,
+  newPorts: 0,
+  backHosts: 0,
+  backPorts: 0,
+  goneHosts: 0,
+  gonePorts: 0,
+});
+
 export function tally(changes: Change[]): Tally {
-  const t: Tally = { newHosts: 0, newPorts: 0, backHosts: 0, backPorts: 0, goneHosts: 0, gonePorts: 0 };
+  const t = emptyTally();
   for (const c of changes) {
     const name = `${c.type}${c.kind === "host" ? "Hosts" : "Ports"}` as keyof Tally;
     t[name] += 1;

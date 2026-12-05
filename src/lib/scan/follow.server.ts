@@ -27,6 +27,19 @@ export async function tailAt(
 ): Promise<FileTail> {
   const reason = blockedReason();
   if (reason) throw new Error(reason);
+  return followFile(location, path, offset, skip);
+}
+
+/**
+ * The same read with no request to check: for the background monitor, which reads folders
+ * the owner named in a file or an environment variable, not ones a page asked for.
+ */
+export async function followFile(
+  location: string,
+  path: string,
+  offset: number,
+  skip: boolean,
+): Promise<FileTail> {
   const clean = path.trim().replace(/^["']|["']$/g, "");
   if (!FOLLOWABLE.test(clean)) {
     throw new Error("Follow a BBOT output.json (a .json, .jsonl or .ndjson file).");
@@ -85,7 +98,7 @@ function cut(bytes: Buffer, start: number, size: number, asked: number, skip: bo
   };
 }
 
-function expandHome(path: string): string {
+export function expandHome(path: string): string {
   if (path === "~") return homedir();
   if (path.startsWith("~/") || path.startsWith("~\\")) return join(homedir(), path.slice(2));
   return path;
