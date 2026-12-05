@@ -806,6 +806,8 @@ export function hitTest(
   y: number,
   k: number,
   priority: Array<string | null>,
+  /** Nodes that are not on show (the time slider's unseen ones) and so can't be hit. */
+  skip?: Set<string>,
 ): SimNode | null {
   const slop = 10 / k;
   // The topmost hit: the highest-priority node, else the one drawn last. One pass, no sort,
@@ -814,6 +816,7 @@ export function hitTest(
   let bestRank = -1;
   for (const n of sim.nodes) {
     if (Math.hypot(n.x - x, n.y - y) > n.r + slop) continue;
+    if (skip?.has(n.id)) continue;
     const r = rank(priority, n.id);
     if (r >= bestRank) {
       best = n;

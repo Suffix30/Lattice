@@ -83,9 +83,11 @@ import {
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
-import { getRunText } from "@/lib/monitor/api";
+import { getRunText, getWatchTimeline } from "@/lib/monitor/api";
 import { diffFromRun } from "@/lib/monitor/rundiff";
-import { sampleRuns } from "@/lib/monitor/sample";
+import { sampleRuns, sampleTimeline, SAMPLE_TARGET } from "@/lib/monitor/sample";
+import { TimeSlider } from "@/components/lattice/TimeSlider";
+import { useTimelineView, type TimelineState } from "@/components/lattice/useTimelineView";
 import { WatchesPanel } from "@/components/lattice/WatchesPanel";
 import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
@@ -133,6 +135,8 @@ const SECTIONS: Array<{ id: Section; label: string; hint: string; icon: typeof R
   { id: "map", label: "Layout", hint: "Legend and layout controls", icon: SlidersHorizontal },
 ];
 
+const EMPTY_SET: Set<string> = new Set();
+
 const PANEL = { min: 300, max: 760, initial: 420 };
 const DETAILS = { min: 280, max: 640, initial: 380 };
 /** The map always keeps at least this much width when panels are dragged wider. */
@@ -177,6 +181,8 @@ export function LatticeApp() {
     vulnIds: new Set<string>(),
     outIds: new Set<string>(),
     hideOut: false,
+    hiddenIds: new Set<string>(),
+    ghostIds: new Set<string>(),
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
@@ -257,38 +263,54 @@ export function LatticeApp() {
   const [radiusCenter, setRadiusCenter] = useState<{ lat: number; lon: number } | null>(null);
   const [radiusKm, setRadiusKm] = useState(1500);
   const [lookAt, setLookAt] = useState<{ lat: number; lon: number } | null>(null);
-  const shownGeo = useMemo(
-    () => {
-      const inRadius =
-        radiusOn && radiusCenter
-          ? geo.filter(
-              (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
-            )
-          : geo;
-      const base = hideOut ? inRadius.filter((h) => scope[h.ip] !== "out") : inRadius;
-      const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
-      const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
-      return base.map((h) => {
-        const dim = scope[h.ip] === "out";
-        const flag: GeoHost["flag"] = enrichment[h.ip]?.vulns.length
-          ? "vuln"
+  /** The history on the map, when a watch's runs or the sample are drawn: the time slider. */
+  const [timeline, setTimeline] = useState<TimelineState | null>(null);
+  const timelineRef = useRef<TimelineState | null>(null);
+  timelineRef.current = timeline;
+  const tv = useTimelineView(graph, geo, timeline);
+  const shownGeo = useMemo(() => {
+    const inRadius =
+      radiusOn && radiusCenter
+        ? tv.timedGeo.filter(
+            (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
+          )
+        : tv.timedGeo;
+    const base = hideOut ? inRadius.filter((h) => scope[h.ip] !== "out") : inRadius;
+    const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
+    const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
+    return base.map((h) => {
+      const dim = scope[h.ip] === "out" || h.dim === true;
+      // On the slider, the run on show decides what is new, not the last comparison.
+      const flag: GeoHost["flag"] = enrichment[h.ip]?.vulns.length
+        ? "vuln"
+        : timeline
+          ? h.flag
           : newIps.has(h.ip)
             ? "new"
             : changedIps.has(h.ip)
               ? "changed"
               : undefined;
-        const label = labels[h.ip] ?? h.label;
-        return flag || dim || label !== h.label ? { ...h, label, flag, dim } : h;
-      });
-    },
-    [geo, labels, scope, hideOut, enrichment, diff, radiusOn, radiusCenter, radiusKm],
-  );
+      const label = labels[h.ip] ?? h.label;
+      return flag || dim || label !== h.label ? { ...h, label, flag, dim } : h;
+    });
+  }, [
+    tv.timedGeo,
+    timeline,
+    labels,
+    scope,
+    hideOut,
+    enrichment,
+    diff,
+    radiusOn,
+    radiusCenter,
+    radiusKm,
+  ]);
   const setCenter = (lat: number, lon: number) => {
     setRadiusCenter({ lat, lon });
     setRadiusOn(true);
   };
   const worldView = view === "globe" || view === "map";
-  const geoSelRaw = geo.find((h) => h.id === geoSelId) ?? null;
+  const geoSelRaw = tv.timedGeo.find((h) => h.id === geoSelId) ?? null;
   const geoSel =
     geoSelRaw && labels[geoSelRaw.ip] ? { ...geoSelRaw, label: labels[geoSelRaw.ip] } : geoSelRaw;
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -390,7 +412,11 @@ export function LatticeApp() {
   const [frozen, setFrozen] = useState(false);
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
-  const matches = useMemo(() => searchNodes(graph.nodes, query, labels), [graph, query, labels]);
+  // A node the slider hasn't reached yet is not searched, listed or clicked.
+  const matches = useMemo(
+    () => searchNodes(tv.shownGraph.nodes, query, labels),
+    [tv.shownGraph, query, labels],
+  );
   // Which drawn host nodes are new / changed since the last scan, for the graph badges.
   const changeIds = useMemo(() => {
     const isNew = new Set<string>();
@@ -431,21 +457,28 @@ export function LatticeApp() {
     }
     return ids;
   }, [enrichment, graph]);
-  const selected = graph.nodes.find((n) => n.id === selectedId) ?? null;
+  const selected = tv.shownGraph.nodes.find((n) => n.id === selectedId) ?? null;
 
   stateRef.current.selectedId = selectedId;
   stateRef.current.matchIds = matches ? new Set(matches.map((m) => m.id)) : null;
   stateRef.current.importOpen = section !== null;
   stateRef.current.labels = labels;
-  stateRef.current.newIds = changeIds.isNew;
-  stateRef.current.changedIds = changeIds.changed;
+  // On the slider the rings come from the run on show, not from the last comparison.
+  stateRef.current.newIds = tv.vis ? tv.vis.fresh : changeIds.isNew;
+  stateRef.current.changedIds = tv.vis ? EMPTY_SET : changeIds.changed;
+  stateRef.current.hiddenIds = tv.vis?.hidden ?? EMPTY_SET;
+  stateRef.current.ghostIds = tv.vis?.ghost ?? EMPTY_SET;
   stateRef.current.vulnIds = vulnIds;
   stateRef.current.outIds = outIds;
   stateRef.current.hideOut = hideOut;
   // Repaint the canvas when names, change/vuln sets, or scope shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds, vulnIds, outIds, hideOut]);
+  }, [labels, changeIds, vulnIds, outIds, hideOut, tv.vis]);
+  // Sliding to a run the selected node isn't in yet puts the selection away.
+  useEffect(() => {
+    if (selectedId && tv.vis?.hidden.has(selectedId)) setSelectedId(null);
+  }, [selectedId, tv.vis]);
   // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
   useEffect(() => {
     if (section === "changes") setUnseenChanges(false);
@@ -567,7 +600,11 @@ export function LatticeApp() {
             ? "Cooling"
             : "Settled";
       if (statusRef.current) {
-        statusRef.current.textContent = `${sim.nodes.length} nodes · ${sim.links.length} links · ${status}`;
+        const hidden = stateRef.current.hiddenIds.size;
+        statusRef.current.textContent =
+          hidden > 0
+            ? `${sim.nodes.length - hidden} of ${sim.nodes.length} nodes · ${status}`
+            : `${sim.nodes.length} nodes · ${sim.links.length} links · ${status}`;
       }
       if (heatRef.current)
         heatRef.current.style.width = `${Math.round(Math.min(1, sim.alpha) * 100)}%`;
@@ -588,6 +625,8 @@ export function LatticeApp() {
         vulnIds: stateRef.current.vulnIds,
         outIds: stateRef.current.outIds,
         hideOut: stateRef.current.hideOut,
+        hiddenIds: stateRef.current.hiddenIds,
+        ghostIds: stateRef.current.ghostIds,
       });
     };
 
@@ -756,7 +795,14 @@ export function LatticeApp() {
 
     const pick = (sx: number, sy: number) => {
       const w = toWorld(sx, sy);
-      return hitTest(sim, w.x, w.y, cam.k, [stateRef.current.hoverId, stateRef.current.selectedId]);
+      return hitTest(
+        sim,
+        w.x,
+        w.y,
+        cam.k,
+        [stateRef.current.hoverId, stateRef.current.selectedId],
+        stateRef.current.hiddenIds,
+      );
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -978,7 +1024,7 @@ export function LatticeApp() {
   /** Jump to a host by its address (from the Changes panel), showing it on the graph. */
   function selectByAddress(addr: string) {
     const id = [`ip:${addr.toLowerCase()}`, `dns:${addr.toLowerCase()}`].find((i) =>
-      graph.nodes.some((n) => n.id === i),
+      tv.shownGraph.nodes.some((n) => n.id === i),
     );
     if (!id) return;
     setView("graph");
@@ -993,6 +1039,8 @@ export function LatticeApp() {
 
   function applyGraph(next: GraphData) {
     setGraph(next);
+    // Any other map ends the history that was on show.
+    setTimeline(null);
     setSelectedId(null);
     setQuery("");
     setHolds(new Set());
@@ -1004,6 +1052,7 @@ export function LatticeApp() {
   function mergeGraph(next: GraphData) {
     const ids = new Set(next.nodes.map((n) => n.id));
     setGraph(next);
+    setTimeline(null);
     setSelectedId((cur) => (cur && ids.has(cur) ? cur : null));
     setHolds((cur) => {
       const kept = [...cur].filter((id) => ids.has(id));
@@ -1284,15 +1333,59 @@ export function LatticeApp() {
     return true;
   }
 
-  /** Draw a run the background monitor compared, and show what it found in Changes. */
+  /** Show what a watch run changed in the Changes panel. */
+  function showRunDiff(
+    watch: WatchView,
+    run: RunRecord,
+    before: RunRecord | undefined,
+    truncated: string,
+  ) {
+    const d = diffFromRun(run);
+    if (d) {
+      setDiff(d);
+      setDiffTarget(watch.name);
+      setDiffKey(null);
+      setDiffSince(before?.at ?? null);
+      setChangesNote(truncated.trim() || null);
+    } else {
+      clearChanges(
+        run.baseline || run.seed
+          ? `Baseline: Lattice recorded ${run.hosts} hosts and ${run.ports} open ports as what already exists. Changes show from the next run.${truncated}`
+          : `This run was already in the folder when the watch began, so it is history, not news.${truncated}`,
+      );
+    }
+  }
+
+  /**
+   * Draw a run the background monitor compared, and show what it found in Changes. A watch
+   * with two or more runs is drawn whole, laid out once, with the time slider on the run
+   * that was picked; picking another of its runs then only moves the slider.
+   */
   async function drawWatchRun(
     watch: WatchView,
     run: RunRecord,
     before: RunRecord | undefined,
   ): Promise<string | null> {
+    const cur = timelineRef.current;
+    const there = cur && cur.watch === watch.id ? cur.runKeys.indexOf(run.key) : -1;
+    if (cur && there >= 0) {
+      setTimeline({ ...cur, index: there });
+      showRunDiff(watch, run, before, "");
+      return null;
+    }
+    let history: Awaited<ReturnType<typeof getWatchTimeline>> = null;
+    try {
+      history = await getWatchTimeline({ data: { watch: watch.id } });
+    } catch {
+      // The slider is an extra: without it the run is drawn on its own, as before.
+    }
+    const at = history ? history.runKeys.indexOf(run.key) : -1;
+    if (at < 0) history = null;
     let res;
     try {
-      res = await getRunText({ data: { watch: watch.id, key: run.key } });
+      res = history
+        ? { text: history.text, truncated: history.truncated }
+        : await getRunText({ data: { watch: watch.id, key: run.key } });
     } catch (e) {
       return e instanceof Error ? e.message : "Couldn't read that run.";
     }
@@ -1309,31 +1402,45 @@ export function LatticeApp() {
       { partial: "This run belongs to a watch" },
     );
     if (!drawn) return "There was nothing to draw in that run.";
-    const d = diffFromRun(run);
-    const truncated = res.truncated ? " The file was too large to draw whole." : "";
-    if (d) {
-      setDiff(d);
-      setDiffTarget(watch.name);
-      setDiffKey(null);
-      setDiffSince(before?.at ?? null);
-      setChangesNote(truncated.trim() || null);
-    } else {
-      clearChanges(
-        run.baseline || run.seed
-          ? `Baseline: Lattice recorded ${run.hosts} hosts and ${run.ports} open ports as what already exists. Changes show from the next run.${truncated}`
-          : `This run was already in the folder when the watch began, so it is history, not news.${truncated}`,
-      );
+    if (history) {
+      setTimeline({
+        watch: watch.id,
+        name: watch.name,
+        runKeys: history.runKeys,
+        runs: history.runs,
+        records: history.records,
+        index: at,
+        namesOnly: history.namesOnly,
+      });
     }
+    showRunDiff(watch, run, before, res.truncated ? " The file was too large to draw whole." : "");
     return null;
   }
 
-  /** A made-up target with three runs, saved to this browser's history, to show Changes. */
+  /** A made-up target with five weekly runs: Changes for the last one, and the time slider. */
   function loadSample() {
-    const [one, two, three] = sampleRuns();
-    mapText(one, undefined, { saveOnly: true });
-    mapText(two, undefined, { saveOnly: true });
-    mapText(three);
+    const runs = sampleRuns();
+    for (const text of runs.slice(0, -1)) mapText(text, undefined, { saveOnly: true });
+    mapText(runs[runs.length - 1]);
     setSection("changes");
+    // The same target with every host it ever had, laid out once, for the slider.
+    const sample = sampleTimeline(Date.now());
+    const parsed = parseScan(sample.text);
+    if (!parsed.ok) return;
+    applyGraph({ ...parsed.graph, title: SAMPLE_TARGET, kicker: "Sample · a made-up target" });
+    // The sample's addresses can't be looked up, so it brings its own places for the globe.
+    geoSeqRef.current += 1;
+    setGeo(sample.geo);
+    setGeoSelId(null);
+    setTimeline({
+      watch: "sample",
+      name: SAMPLE_TARGET,
+      runKeys: sample.runs.map((_, i) => `sample-${i + 1}`),
+      runs: sample.runs,
+      records: sample.records,
+      index: sample.runs.length - 1,
+      namesOnly: true,
+    });
   }
 
   /** Click a side-bar icon to open its section; click it again to close the panel. */
@@ -1473,7 +1580,7 @@ export function LatticeApp() {
                 />
               ) : (
                 <NodesSection
-                  graph={graph}
+                  graph={tv.shownGraph}
                   query={query}
                   onQuery={setQuery}
                   matches={matches}
@@ -1580,7 +1687,7 @@ export function LatticeApp() {
               >
                 {view === "graph"
                   ? `${graph.nodes.length} nodes · ${graph.links.length} links · Settled`
-                  : `${geo.length} located ${geo.length === 1 ? "host" : "hosts"}`}
+                  : `${tv.timedGeo.length} located ${tv.timedGeo.length === 1 ? "host" : "hosts"}`}
               </p>
             </div>
             {Object.keys(scope).length > 0 && (
@@ -1765,7 +1872,8 @@ export function LatticeApp() {
                     <p className="text-sm text-pretty text-muted">
                       The {view === "map" ? "map" : "globe"} plots hosts that have a location. Paste
                       a list of IPs or a Shodan/Censys export in Import, look up an IP in the Nodes
-                      panel, or use “Locate my connection.” An IP list is placed offline, no API key.
+                      panel, or use “Locate my connection.” An IP list is placed offline, no API
+                      key.
                     </p>
                   </div>
                 </div>
@@ -1824,7 +1932,7 @@ export function LatticeApp() {
                   km={radiusKm}
                   hasCenter={radiusCenter != null}
                   shown={shownGeo.length}
-                  total={geo.length}
+                  total={tv.timedGeo.length}
                   where={view === "globe" ? "globe" : "map"}
                   onToggle={(v) => {
                     setRadiusOn(v);
@@ -1835,6 +1943,16 @@ export function LatticeApp() {
               </>
             )}
           </div>
+          {timeline && tv.moment && (
+            <TimeSlider
+              name={timeline.name}
+              runs={timeline.runs}
+              index={timeline.index}
+              counts={tv.moment.counts}
+              onIndex={(index) => setTimeline((cur) => (cur ? { ...cur, index } : cur))}
+              onClose={() => setTimeline(null)}
+            />
+          )}
         </section>
 
         {(worldView ? geoSel : selected) && (
@@ -1866,7 +1984,7 @@ export function LatticeApp() {
               selected && (
                 <Inspector
                   width={Math.min(detailsW, detailsMax)}
-                  graph={graph}
+                  graph={tv.shownGraph}
                   node={selected}
                   held={holds.has(selected.id)}
                   labels={labels}

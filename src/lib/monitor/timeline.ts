@@ -136,6 +136,13 @@ export function modelFrom(inv: Inventory, runs: number[]): Record<string, TimeRe
   return out;
 }
 
+/** The one-line summary of a run: what was there, what was new, what had gone. */
+export function countLine(c: Counts): string {
+  return `${c.hosts} ${c.hosts === 1 ? "host" : "hosts"} · ${c.ports} ${
+    c.ports === 1 ? "port" : "ports"
+  } · ${c.fresh} new · ${c.gone} gone`;
+}
+
 // ---------------------------------------------------------------- playing it
 
 /** A month of history plays in about this long, whatever the number of runs. */

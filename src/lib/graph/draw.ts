@@ -17,6 +17,8 @@ const SELF_COLOR = "#ffce54";
 /** Monitoring badges: a host that's new since the last scan, and one that changed. */
 const NEW_COLOR = "#5ee6a0";
 const CHANGED_COLOR = "#ffb703";
+/** How strongly a node declared gone is drawn: faded, but its label still reads. */
+const GHOST_EMPHASIS = 0.42;
 /** A host with a known CVE from an exposure check. */
 const VULN_COLOR = "#ff5a6a";
 
@@ -50,6 +52,9 @@ export type DrawInput = {
   /** Out-of-scope host nodes: dimmed, or hidden when hideOut is set. */
   outIds?: Set<string>;
   hideOut?: boolean;
+  /** Time slider: nodes not seen yet (not drawn) and nodes declared gone (drawn faded, dashed). */
+  hiddenIds?: Set<string>;
+  ghostIds?: Set<string>;
 };
 
 type Rect = { x: number; y: number; w: number; h: number };
@@ -73,7 +78,7 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
-  const { newIds, changedIds, vulnIds, outIds, hideOut } = input;
+  const { newIds, changedIds, vulnIds, outIds, hideOut, hiddenIds, ghostIds } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -103,7 +108,9 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
   const farOut = crowded && cam.k < 0.45;
 
   const emphasis = (id: string) => {
-    const base = nodeEmphasis(id, selectedId, hoverId, matchIds, neighborhood);
+    if (hiddenIds?.has(id)) return 0;
+    let base = nodeEmphasis(id, selectedId, hoverId, matchIds, neighborhood);
+    if (ghostIds?.has(id)) base = Math.min(base, GHOST_EMPHASIS);
     if (outIds?.has(id)) return hideOut ? 0 : base * 0.22;
     return base;
   };
@@ -138,6 +145,16 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       matchIds?.has(n.id) ?? false,
     );
     if (e < 0.08) continue;
+    if (ghostIds?.has(n.id)) {
+      ctx.save();
+      ctx.setLineDash([4 / cam.k, 3 / cam.k]);
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + 4 / cam.k, 0, Math.PI * 2);
+      ctx.strokeStyle = withAlpha(palette.muted, 0.9);
+      ctx.lineWidth = 1.2 / cam.k;
+      ctx.stroke();
+      ctx.restore();
+    }
     const isNew = newIds?.has(n.id);
     if (isNew || changedIds?.has(n.id)) {
       const color = isNew ? NEW_COLOR : CHANGED_COLOR;
