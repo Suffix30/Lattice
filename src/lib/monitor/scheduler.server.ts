@@ -67,6 +67,8 @@ export type Deps = {
   runningAt: (location: string) => JobView | undefined;
   /** Drop a finished watch job from the runner's memory. */
   release: (jobId: string) => void;
+  /** Tell the owner something about the watch through the webhook. */
+  alert: (w: ScanWatch, text: string) => Promise<void>;
   /**
    * Get the watch's location ready: start a stopped WSL distro (and the distro a This PC tool
    * runs through), or a stopped VM when the watch allows it. Returns that distro, if any.
@@ -131,9 +133,18 @@ export async function saveState(id: string, state: ScanState): Promise<void> {
   await writeJson(pathFor("scanstate", id), state);
 }
 
-/** How long until the next run after this one, with failures backing it off. */
-export function intervalFor(w: ScanWatch, _state: ScanState): number {
-  return w.everyMs;
+const DAY = 24 * 60 * 60_000;
+/** Failed runs in a row that double the interval, and send one alert. */
+const BACKOFF_AFTER = 3;
+
+/**
+ * How long until the next run after this one. Every three failures in a row double the
+ * interval, up to a day (never shorter than the watch's own interval).
+ */
+export function intervalFor(w: ScanWatch, state: ScanState): number {
+  const steps = Math.floor(state.failStreak / BACKOFF_AFTER);
+  if (!steps) return w.everyMs;
+  return Math.max(w.everyMs, Math.min(w.everyMs * 2 ** steps, DAY));
 }
 
 export function nextAfter(w: ScanWatch, state: ScanState, endedAt: number, random: number): number {
@@ -166,12 +177,23 @@ async function conclude(
   w: ScanWatch,
   state: ScanState,
   last: LastRun,
-  deps: Pick<Deps, "now" | "random">,
+  deps: Pick<Deps, "now" | "random" | "alert">,
 ): Promise<void> {
   state.last = last;
   state.running = undefined;
   if (last.outcome === "failed") state.failStreak += 1;
   else if (last.outcome === "complete" || last.outcome === "empty") state.failStreak = 0;
+  // One alert when a watch starts failing, not one per failure.
+  if (last.outcome === "failed" && state.failStreak === BACKOFF_AFTER) {
+    const every = Math.round(intervalFor(w, state) / 60_000);
+    await deps
+      .alert(
+        w,
+        `${w.name} failed ${BACKOFF_AFTER} runs in a row (${last.reason ?? "no reason given"}). ` +
+          `It now runs every ${every >= 120 ? `${Math.round(every / 60)} hours` : `${every} minutes`} until a run succeeds.`,
+      )
+      .catch((e) => logEvent({ watch: w.name, event: "alert-failed", message: message(e) }));
+  }
   // A run that did not get to finish through no fault of its own goes again as soon as it can.
   state.nextDue =
     last.outcome === "preempted" || last.outcome === "interrupted"
@@ -379,6 +401,42 @@ export async function prepare(w: ScanWatch, via: string | undefined): Promise<{ 
   return {};
 }
 
+/**
+ * Whether a run that exited cleanly is complete, and if so, fold it into the inventory.
+ * BBOT must say so in its closing SCAN event; the built-in scanner and nmap say so by exiting
+ * cleanly (nmap also in its closing `finished` element).
+ */
+export async function settle(
+  w: ScanWatch,
+  runId: string,
+  end: JobEnd,
+): Promise<Awaited<ReturnType<Deps["settle"]>>> {
+  const { RunReader, isFinished } = await import("@/lib/monitor/inventory");
+  const { recordWatchRun } = await import("@/lib/monitor/watches.server");
+  if (w.engine === "nmap") {
+    if (!/<finished\b[^>]*\bexit="success"/.test(end.output)) {
+      return { complete: false, reason: "nmap did not report the scan as finished." };
+    }
+    return { complete: true };
+  }
+  const reader = new RunReader();
+  reader.push(end.output.endsWith("\n") ? end.output : `${end.output}\n`);
+  const facts = reader.finish();
+  if (w.engine === "bbot" && !isFinished(facts.scan)) {
+    return { complete: false, reason: "BBOT did not report the scan as finished." };
+  }
+  if (w.engine === "builtin") {
+    facts.scan = { ...facts.scan, seeds: w.targets, status: "FINISHED", at: end.endedAt };
+  }
+  const res = await recordWatchRun(w, facts, {
+    key: facts.scan.id || runId,
+    file: `${runId}.ndjson`,
+    size: end.output.length,
+    at: facts.scan.at ?? end.endedAt,
+  });
+  return { complete: true, empty: res.hosts === 0, ...res };
+}
+
 /** The real thing: the runner's launch, and what a finished run is worth. */
 async function realDeps(): Promise<Deps> {
   const runner = await import("@/lib/scan/runner.server");
@@ -389,7 +447,11 @@ async function realDeps(): Promise<Deps> {
     prepare,
     now: Date.now,
     random: Math.random,
-    settle: async () => ({ complete: true }),
+    settle,
+    alert: async (w, text) => {
+      const { sendNotice } = await import("@/lib/monitor/watches.server");
+      await sendNotice(w, text);
+    },
   };
 }
 

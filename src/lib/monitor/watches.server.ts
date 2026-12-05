@@ -11,6 +11,7 @@
 import {
   appendLine,
   configPath,
+  outputPath,
   logEvent,
   pathFor,
   readJson,
@@ -41,6 +42,7 @@ import {
 } from "@/lib/monitor/webhook";
 import { bbotLineDrawn } from "@/lib/graph/bbot";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
+import { readFile } from "node:fs/promises";
 import { parseWatches, watchId, type FolderWatch, type ScanWatch } from "@/lib/monitor/config";
 import { checkScope } from "@/lib/scan/scopefile";
 import { loadScope } from "@/lib/scan/scopefile.server";
@@ -335,7 +337,7 @@ function recordFor(
 
 /** Add a run to the file's records. Returns what to keep in the history and to announce. */
 function takeRun(
-  w: WatchDef,
+  w: { name: string },
   file: WatchFile,
   rf: { dir: string; size: number },
   facts: RunFacts,
@@ -387,7 +389,7 @@ function takeRun(
 }
 
 async function flushOutbox(
-  w: WatchDef,
+  w: { id: string; name: string },
   file: WatchFile,
   webhook: WebhookConfig | null,
 ): Promise<void> {
@@ -611,10 +613,90 @@ async function ensureConfig(): Promise<void> {
   l.configLoaded = true;
 }
 
-function known(id: string): WatchDef {
-  const w = live().config.watches.find((x) => x.id === id);
+function known(id: string): FolderWatch | ScanWatch {
+  const c = live().config;
+  const w = c.watches.find((x) => x.id === id) ?? c.scans.find((x) => x.id === id);
   if (!w) throw new Error("That watch isn't in the settings any more.");
   return w;
+}
+
+function knownFolder(id: string): FolderWatch {
+  const w = known(id);
+  if (w.kind !== "files") throw new Error("Only a folder watch can do that.");
+  return w;
+}
+
+// ---------------------------------------------------------------- scan watches
+
+/**
+ * Fold a scan watch's complete run into its inventory, exactly as a folder watch's run is:
+ * the same records, the same history line, the same alert rules and messages.
+ */
+export async function recordWatchRun(
+  w: ScanWatch,
+  facts: RunFacts,
+  run: { key: string; file: string; size: number; at: number },
+): Promise<{ hosts: number; ports: number }> {
+  await ensureConfig();
+  const webhook = live().config.webhook;
+  return withLock(w.id, async () => {
+    const file = await loadFile(w.id);
+    if (file.processed[run.key]) {
+      return { hosts: file.last?.hosts ?? 0, ports: file.last?.ports ?? 0 };
+    }
+    const record = takeRun(
+      w,
+      file,
+      { dir: run.file, size: run.size },
+      facts,
+      run.key,
+      run.at,
+      { quiet: false },
+      webhook,
+    );
+    file.started = true;
+    await saveFile(w.id, file);
+    await appendLine(pathFor("runs", w.id), record).catch((e) =>
+      logEvent({ watch: w.name, event: "history-failed", message: message(e) }),
+    );
+    await flushOutbox(w, file, webhook);
+    return { hosts: record.hosts, ports: record.ports };
+  });
+}
+
+/** Send a plain notice about a watch (such as repeated failures) through the webhook. */
+export async function sendNotice(w: ScanWatch, text: string): Promise<void> {
+  await ensureConfig();
+  const webhook = live().config.webhook;
+  if (!webhook) return;
+  await withLock(w.id, async () => {
+    const file = await loadFile(w.id);
+    file.outbox.push({
+      watch: w.name,
+      subject: w.targets.join(", "),
+      scan: "",
+      at: Date.now(),
+      baseline: false,
+      hosts: 0,
+      ports: 0,
+      tally: tally([]),
+      newNames: [],
+      notice: text,
+    });
+    await saveFile(w.id, file);
+    await flushOutbox(w, file, webhook);
+  });
+}
+
+/** A scan watch's kept output for one run. */
+async function scanRunText(w: ScanWatch, dir: string): Promise<string> {
+  if (!/^[a-f0-9]{16}\.(ndjson|xml)$/.test(dir)) throw new Error("That run has no output kept.");
+  const ext = dir.endsWith(".xml") ? "xml" : "ndjson";
+  try {
+    return await readFile(outputPath(w.id, dir.slice(0, 16), ext), "utf8");
+  } catch {
+    throw new Error("That run's output is no longer kept (Lattice keeps the latest 30).");
+  }
 }
 
 /** A watch's runs, newest first. */
@@ -636,13 +718,11 @@ export async function runText(id: string, key: string, maxChars = 32_000_000): P
   const w = known(id);
   const record = (await readLines<RunRecord>(pathFor("runs", id))).find((r) => r.key === key);
   if (!record) throw new Error("That run isn't in this watch's history.");
-  const rf = (await listRunFiles(w.location, w.folder)).find((f) => f.dir === record.dir);
-  if (!rf) throw new Error("That run's folder is no longer in the watched folder.");
   const out: string[] = [];
   let size = 0;
   let truncated = false;
   let rest = "";
-  await readWhole(w.location, rf, (chunk) => {
+  const take = (chunk: string) => {
     if (truncated) return;
     const lines = (rest + chunk).split("\n");
     rest = lines.pop() ?? "";
@@ -657,7 +737,19 @@ export async function runText(id: string, key: string, maxChars = 32_000_000): P
       out.push(line);
       size += line.length + 1;
     }
-  });
+  };
+  if (w.kind === "scan") {
+    const text = await scanRunText(w, record.dir);
+    // nmap's XML is drawn as it is; BBOT-style events are filtered like a folder's.
+    if (record.dir.endsWith(".xml")) {
+      return text.length > maxChars ? { text: "", truncated: true } : { text, truncated: false };
+    }
+    take(text.endsWith("\n") ? text : `${text}\n`);
+    return { text: out.join("\n") + "\n", truncated };
+  }
+  const rf = (await listRunFiles(w.location, w.folder)).find((f) => f.dir === record.dir);
+  if (!rf) throw new Error("That run's folder is no longer in the watched folder.");
+  await readWhole(w.location, rf, take);
   return { text: out.join("\n") + "\n", truncated };
 }
 
@@ -670,7 +762,7 @@ export async function seedWatch(
   path: string,
 ): Promise<{ hosts: number; ports: number }> {
   await ensureConfig();
-  const w = known(id);
+  const w = knownFolder(id);
   return withLock(id, async () => {
     const file = await loadFile(id);
     if (file.inv.seq > 0) throw new Error("This watch already has history, so it can't be seeded.");
@@ -737,12 +829,17 @@ export async function watchTimeline(id: string): Promise<WatchTimeline | null> {
   let text = "";
   let truncated = false;
   let absent = (r: { misses: number }) => r.misses > 0;
-  try {
-    const res = await runText(id, latest.key);
-    text = res.text;
-    truncated = res.truncated;
-  } catch {
+  if (latest.dir.endsWith(".xml")) {
+    // An nmap watch's run is XML: everything comes from the inventory, as BBOT-style events.
     absent = () => true;
+  } else {
+    try {
+      const res = await runText(id, latest.key);
+      text = res.text;
+      truncated = res.truncated;
+    } catch {
+      absent = () => true;
+    }
   }
   text += eventsForRecords(file.inv, absent);
 

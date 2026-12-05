@@ -23,6 +23,7 @@ let busy: Map<string, string>;
 let settled: { complete: boolean; empty?: boolean };
 let released: string[];
 let prepared: (string | undefined)[];
+let alerts: string[];
 
 function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
   const out = parseWatches([
@@ -53,6 +54,9 @@ function deps(over: Partial<Deps> = {}): Deps {
     runningAt: (location) =>
       busy.has(location) ? ({ id: busy.get(location) } as JobView) : undefined,
     release: (id) => released.push(id),
+    alert: async (_w, text) => {
+      alerts.push(text);
+    },
     prepare: async (_w, via) => {
       prepared.push(via);
       return { via };
@@ -95,6 +99,7 @@ beforeEach(async () => {
   settled = { complete: true };
   released = [];
   prepared = [];
+  alerts = [];
 });
 
 afterEach(async () => {
@@ -279,6 +284,121 @@ describe("scan watch scheduler", () => {
     expect((await loadState(w.id)).last).toMatchObject({
       outcome: "failed",
       reason: expect.stringContaining("startVm"),
+    });
+  });
+
+  it("names each outcome, and only failures count towards backing off", async () => {
+    const w = watch({ every: "10m" });
+    const run = async (over: Partial<JobEnd>, result = settled) => {
+      settled = result;
+      clock += 60 * MIN;
+      await scheduleScans([w], deps());
+      end(calls.length - 1, over);
+      await flush();
+      return loadState(w.id);
+    };
+    expect((await run({ state: "stopped", reason: "timeout", exitCode: null })).last?.outcome).toBe(
+      "timed-out",
+    );
+    expect(
+      (await run({ state: "stopped", reason: "interrupted", exitCode: null })).last?.outcome,
+    ).toBe("interrupted");
+    expect((await run({}, { complete: true, empty: true })).last?.outcome).toBe("empty");
+    expect((await run({}, { complete: false })).last?.outcome).toBe("failed");
+    let state = await run({ state: "failed", exitCode: 2, error: "nmap exited with code 2." });
+    expect(state.last).toMatchObject({ outcome: "failed", reason: "nmap exited with code 2." });
+    expect(state.failStreak).toBe(2);
+    expect(alerts).toEqual([]);
+    expect(state.nextDue! - clock).toBe(10 * MIN);
+
+    // The third failure in a row doubles the interval and sends one alert.
+    state = await run({ state: "failed", exitCode: 1 });
+    expect(state.failStreak).toBe(3);
+    expect(state.nextDue! - clock).toBe(20 * MIN);
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatch(/failed 3 runs in a row/);
+    for (let i = 0; i < 3; i++) state = await run({ state: "failed", exitCode: 1 });
+    expect(state.nextDue! - clock).toBe(40 * MIN);
+    expect(alerts).toHaveLength(1);
+    // A timed-out run changes nothing; a complete run resets it all.
+    state = await run({ state: "stopped", reason: "timeout", exitCode: null });
+    expect(state.failStreak).toBe(6);
+    state = await run({}, { complete: true });
+    expect(state.failStreak).toBe(0);
+    expect(state.nextDue! - clock).toBe(10 * MIN);
+  });
+
+  it("never backs off past a day", async () => {
+    const w = watch({ every: "6h" });
+    const { intervalFor } = await import("@/lib/monitor/scheduler.server");
+    expect(intervalFor(w, { v: 1, failStreak: 3 })).toBe(12 * 60 * MIN);
+    expect(intervalFor(w, { v: 1, failStreak: 9 })).toBe(24 * 60 * MIN);
+    expect(intervalFor(watch({ every: "3d" }), { v: 1, failStreak: 9 })).toBe(3 * 24 * 60 * MIN);
+  });
+});
+
+describe("what a finished run is worth", () => {
+  const scanLine = (status: string) =>
+    JSON.stringify({
+      type: "SCAN",
+      id: "SCAN:abc",
+      data: { id: "SCAN:abc", name: "lattice_x", status, target: { seeds: ["example.com"] } },
+      timestamp: 1767225600,
+    });
+  const events = [
+    JSON.stringify({
+      type: "DNS_NAME",
+      data: "example.com",
+      scope_distance: 0,
+      resolved_hosts: ["192.0.2.1"],
+    }),
+    JSON.stringify({ type: "DNS_NAME", data: "www.example.com", scope_distance: 0 }),
+    JSON.stringify({
+      type: "OPEN_TCP_PORT",
+      data: "www.example.com:443",
+      host: "www.example.com",
+      port: 443,
+      scope_distance: 0,
+    }),
+  ];
+  const endWith = (output: string): JobEnd => ({
+    id: "scan-x",
+    state: "done",
+    reason: "exited",
+    exitCode: 0,
+    partial: false,
+    startedAt: clock - MIN,
+    endedAt: clock,
+    events: 5,
+    output,
+  });
+
+  it("folds a finished BBOT run into the inventory, and refuses one that didn't finish", async () => {
+    const { settle } = await import("@/lib/monitor/scheduler.server");
+    const { readLines, pathFor } = await import("@/lib/monitor/disk.server");
+    const w = watch({ engine: "bbot", targets: ["192.0.2.0/28"], every: "1h" });
+    const lines = (status: string) => [scanLine("RUNNING"), ...events, scanLine(status)].join("\n");
+    const unfinished = await settle(w, "1111111111111111", endWith(lines("ABORTED")));
+    expect(unfinished).toMatchObject({
+      complete: false,
+      reason: expect.stringContaining("finished"),
+    });
+    expect(await readLines(pathFor("runs", w.id))).toEqual([]);
+
+    const out = await settle(w, "2222222222222222", endWith(lines("FINISHED")));
+    expect(out).toMatchObject({ complete: true, empty: false, hosts: 2, ports: 1 });
+    const runs = await readLines<{ dir: string; baseline: boolean }>(pathFor("runs", w.id));
+    expect(runs).toEqual([
+      expect.objectContaining({ dir: "2222222222222222.ndjson", baseline: true }),
+    ]);
+  });
+
+  it("calls a built-in run with nothing in it complete and empty", async () => {
+    const { settle } = await import("@/lib/monitor/scheduler.server");
+    const w = watch({ engine: "builtin", targets: ["127.0.0.1"] });
+    expect(await settle(w, "3333333333333333", endWith(""))).toMatchObject({
+      complete: true,
+      empty: true,
     });
   });
 });

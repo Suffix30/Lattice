@@ -491,7 +491,9 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
       if (t.startsWith("{")) {
         job.events += 1;
         // HTTP responses and the like are never drawn and are most of a web scan's bytes.
-        if (input.engine === "bbot" && !bbotLineDrawn(t)) return;
+        // BBOT's SCAN lines are kept: the last one says whether the scan finished.
+        if (input.engine === "bbot" && !bbotLineDrawn(t) && !/^\{\s*"type"\s*:\s*"SCAN"/.test(t))
+          return;
         append(job, `${t}\n`);
         if (input.engine === "bbot") {
           const type = t.match(/"type":\s*"([A-Z_]+)"/)?.[1];

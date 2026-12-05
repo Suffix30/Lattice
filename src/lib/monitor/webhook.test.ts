@@ -144,3 +144,19 @@ describe("sendWebhook", () => {
     ).rejects.not.toThrow(/127\.0\.0\.1/);
   });
 });
+
+describe("notices", () => {
+  it("sends a notice about the watch itself in place of counts", () => {
+    const n = note({ tally: emptyTally(), newNames: [], notice: "Lab failed 3 runs in a row." });
+    expect(worthSending(n)).toBe(true);
+    const discord = JSON.parse(
+      buildRequest(n, { url: "https://example.com/x", kind: "discord", names: true }).body,
+    );
+    expect(discord.content).toContain("Lab failed 3 runs in a row.");
+    expect(discord.content).not.toContain("412");
+    const json = JSON.parse(
+      buildRequest(n, { url: "https://example.com/x", kind: "json", names: false }).body,
+    );
+    expect(json.notice).toBe("Lab failed 3 runs in a row.");
+  });
+});

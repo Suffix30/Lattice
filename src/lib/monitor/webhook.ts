@@ -29,6 +29,8 @@ export type RunNote = {
   /** Names of new hosts, for the setting that includes them. */
   newNames: string[];
   attempts?: number;
+  /** A plain notice about the watch itself (such as repeated failures), sent instead of counts. */
+  notice?: string;
 };
 
 const MAX_NAMES = 20;
@@ -70,7 +72,8 @@ export function summaryParts(t: Tally): string[] {
 }
 
 /** True when a run has something worth a message. */
-export const worthSending = (note: RunNote) => note.baseline || summaryParts(note.tally).length > 0;
+export const worthSending = (note: RunNote) =>
+  Boolean(note.notice) || note.baseline || summaryParts(note.tally).length > 0;
 
 type Text = { title: string; lines: string[]; names: string[] };
 
@@ -78,6 +81,8 @@ function compose(note: RunNote, cfg: WebhookConfig): Text {
   const watch = cleanText(note.watch, 80) || "watch";
   const parts = summaryParts(note.tally);
   const names = cfg.names ? note.newNames.slice(0, MAX_NAMES).map((n) => cleanText(n, 100)) : [];
+  if (note.notice)
+    return { title: `Lattice: ${watch}`, lines: [cleanText(note.notice, 300)], names: [] };
   const lines = [
     note.baseline
       ? `Baseline recorded: ${plural(note.hosts, "host")} and ${plural(note.ports, "open port")} in scope.`
@@ -149,6 +154,7 @@ export function buildRequest(note: RunNote, cfg: WebhookConfig): Request {
     ports: note.ports,
     counts: note.tally,
   };
+  if (note.notice) payload.notice = cleanText(note.notice, 300);
   if (cfg.names) payload.newHosts = text.names;
   return { headers: { "content-type": "application/json" }, body: JSON.stringify(payload) };
 }
