@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getWatchRuns } from "@/lib/monitor/api";
+import { ChangeList, UnreadBadge } from "@/components/lattice/ChangeList";
 import { scanLine, scanTrouble, scanWhat } from "@/lib/monitor/scanline";
 import { summaryParts } from "@/lib/monitor/webhook";
 import type { RunRecord, ScanWatchView } from "@/lib/monitor/watches.server";
@@ -30,8 +31,11 @@ const DOT = { running: "#7aa7ff", queued: "#f5c26b", ok: "#5ee6a0", trouble: "#f
 export function ScanWatches({
   scans,
   onDraw,
+  onChanged,
 }: {
   scans: ScanWatchView[];
+  /** Changes were marked reviewed, so the counts should be read again. */
+  onChanged: () => void;
   onDraw: (
     watch: { id: string; name: string },
     run: RunRecord,
@@ -82,12 +86,14 @@ export function ScanWatches({
                   style={{ background: dot }}
                 />
                 <span className="truncate">{w.name}</span>
+                <UnreadBadge count={w.unread} />
               </span>
               <span className="text-pretty text-muted">{scanLine(w, clock)}</span>
               <span className="truncate text-muted">{scanWhat(w)}</span>
             </button>
             {open === w.id && (
               <div className="grid gap-2 border-t border-line px-3 py-2">
+                <ChangeList watch={w.id} onChanged={onChanged} />
                 {runs.length === 0 ? (
                   <p className="text-pretty text-muted">No complete runs yet.</p>
                 ) : (

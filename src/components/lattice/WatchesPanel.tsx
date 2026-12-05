@@ -4,7 +4,9 @@ import { getMonitor, getWatchRuns, seedWatchFrom } from "@/lib/monitor/api";
 import { heartbeat } from "@/lib/monitor/heartbeat";
 import { summaryParts } from "@/lib/monitor/webhook";
 import type { MonitorView, RunRecord, WatchView } from "@/lib/monitor/watches.server";
+import { ChangeList, UnreadBadge } from "@/components/lattice/ChangeList";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
+import { WebhookSettings } from "@/components/lattice/WebhookSettings";
 import { ScanWatches } from "@/components/lattice/ScanWatches";
 import { isKeyRefusal } from "@/lib/auth/key";
 
@@ -37,9 +39,12 @@ function runLine(run: RunRecord): string {
 export function WatchesPanel({
   active,
   onDraw,
+  onUnread,
 }: {
   /** The Changes panel is open: keep the list fresh. */
   active: boolean;
+  /** Told how many changes are unread over every watch, whenever the list is read. */
+  onUnread?: (count: number) => void;
   /** Draw a run on the map; says why not when it can't. */
   onDraw: (
     watch: Pick<WatchView, "id" | "name">,
@@ -61,6 +66,7 @@ export function WatchesPanel({
     try {
       const next = await getMonitor({ data: {} });
       setView(next);
+      onUnread?.(next.unread);
       setProblem(null);
       const id = openRef.current;
       if (id && next.watches.some((w) => w.id === id)) {
@@ -69,7 +75,7 @@ export function WatchesPanel({
     } catch (e) {
       setProblem(e instanceof Error ? e.message : "Couldn't reach the monitor.");
     }
-  }, []);
+  }, [onUnread]);
 
   useEffect(() => {
     if (!active) return;
@@ -143,7 +149,7 @@ export function WatchesPanel({
           {p}
         </p>
       ))}
-      <ScanWatches scans={view.scans} onDraw={onDraw} />
+      <ScanWatches scans={view.scans} onDraw={onDraw} onChanged={() => void refresh()} />
       {view.watches.length === 0 ? (
         view.scans.length ? null : (
           <p className="text-pretty text-muted">
@@ -170,6 +176,7 @@ export function WatchesPanel({
                     style={{ background: w.state === "error" ? "#ff6b6b" : "#5ee6a0" }}
                   />
                   <span className="truncate">{w.name}</span>
+                  <UnreadBadge count={w.unread} />
                 </span>
                 <span className="text-pretty text-muted">{heartbeat(w, clock)}</span>
                 <span className="truncate text-muted">
@@ -179,6 +186,7 @@ export function WatchesPanel({
               </button>
               {open === w.id && (
                 <div className="grid gap-2 border-t border-line px-3 py-2">
+                  <ChangeList watch={w.id} onChanged={() => void refresh()} />
                   {runs.length === 0 ? (
                     <p className="text-pretty text-muted">No runs yet.</p>
                   ) : (
@@ -245,11 +253,9 @@ export function WatchesPanel({
         </ul>
       )}
       <p className="text-pretty text-muted">
-        {view.ticking ? "The monitor is running." : "The monitor is not running."}{" "}
-        {view.webhook
-          ? `Messages go to ${view.webhook}.`
-          : "No webhook is set, so nothing is sent."}
+        {view.ticking ? "The monitor is running." : "The monitor is not running."}
       </p>
+      <WebhookSettings view={view.webhook} onChanged={() => void refresh()} />
     </section>
   );
 }

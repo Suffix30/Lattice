@@ -83,7 +83,7 @@ import {
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
-import { getRunText, getWatchTimeline } from "@/lib/monitor/api";
+import { getRunText, getUnread, getWatchTimeline } from "@/lib/monitor/api";
 import { diffFromRun } from "@/lib/monitor/rundiff";
 import { sampleRuns, sampleTimeline, SAMPLE_TARGET } from "@/lib/monitor/sample";
 import { TimeSlider } from "@/components/lattice/TimeSlider";
@@ -195,6 +195,8 @@ export function LatticeApp() {
   /** Why the map on screen has no comparison, when that needs saying. */
   const [changesNote, setChangesNote] = useState<string | null>(null);
   const [unseenChanges, setUnseenChanges] = useState(false);
+  /** Changes the background monitor raised that nobody has marked reviewed. */
+  const [unreadWatch, setUnreadWatch] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>({});
   const [enrichBusy, setEnrichBusy] = useState<string | null>(null);
@@ -481,6 +483,21 @@ export function LatticeApp() {
   useEffect(() => {
     if (selectedId && tv.vis?.hidden.has(selectedId)) setSelectedId(null);
   }, [selectedId, tv.vis]);
+  // The count on the Changes icon: read now, and every half minute, even with the panel shut.
+  // A page without the launch key (or with no server) simply shows none.
+  useEffect(() => {
+    let live = true;
+    const read = () =>
+      getUnread({ data: {} })
+        .then((n) => live && setUnreadWatch(n))
+        .catch(() => undefined);
+    void read();
+    const timer = window.setInterval(() => void read(), 30_000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, []);
   // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
   useEffect(() => {
     if (section === "changes") setUnseenChanges(false);
@@ -1508,7 +1525,15 @@ export function LatticeApp() {
                   aria-label={`${scansRunning} ${scansRunning === 1 ? "scan" : "scans"} running`}
                 />
               )}
-              {s.id === "changes" && unseenChanges && (
+              {s.id === "changes" && unreadWatch > 0 && (
+                <span
+                  className="absolute top-1.5 right-2 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-medium text-accent-ink"
+                  aria-label={`${unreadWatch} ${unreadWatch === 1 ? "change" : "changes"} to review`}
+                >
+                  {unreadWatch > 99 ? "99+" : unreadWatch}
+                </span>
+              )}
+              {s.id === "changes" && unseenChanges && unreadWatch === 0 && (
                 <span
                   className="absolute top-2 right-3 size-2 animate-pulse rounded-full"
                   style={{ background: "#5ee6a0" }}
@@ -1598,7 +1623,11 @@ export function LatticeApp() {
               ))}
             {section === "changes" && (
               <div className="grid gap-4">
-                <WatchesPanel active={section === "changes"} onDraw={drawWatchRun} />
+                <WatchesPanel
+                  active={section === "changes"}
+                  onDraw={drawWatchRun}
+                  onUnread={setUnreadWatch}
+                />
                 <ChangesSection
                   diff={diff}
                   target={diffTarget}
@@ -2019,7 +2048,11 @@ export function LatticeApp() {
           }}
           className="lattice-rise fixed bottom-4 left-1/2 z-50 inline-flex max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-line bg-surface px-4 py-2 text-xs text-fg shadow-[0_8px_24px_rgb(0_0_0/0.5)] hover:border-accent"
         >
-          <span aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: "#5ee6a0" }} />
+          <span
+            aria-hidden
+            className="size-2 shrink-0 rounded-full"
+            style={{ background: "#5ee6a0" }}
+          />
           <span className="font-medium">Changes detected</span>
           <span className="truncate text-muted">{toast}</span>
         </button>
@@ -2187,9 +2220,7 @@ function NodesSection({
   const display = (n: GraphNode) => nameFor(labels, n.id) ?? n.label;
   const groups = KINDS.map((kind) => ({
     kind,
-    nodes: list
-      .filter((n) => n.kind === kind)
-      .sort((a, b) => display(a).localeCompare(display(b))),
+    nodes: list.filter((n) => n.kind === kind).sort((a, b) => display(a).localeCompare(display(b))),
   })).filter((g) => g.nodes.length > 0);
 
   return (
@@ -2491,7 +2522,8 @@ function ChangeGroup({
 }) {
   if (!items.length) return null;
   const detail = (h: HostChange) => {
-    if (kind === "gone") return h.closedPorts.length ? `had ${h.closedPorts.join(", ")}` : h.address;
+    if (kind === "gone")
+      return h.closedPorts.length ? `had ${h.closedPorts.join(", ")}` : h.address;
     const bits = [
       h.newPorts.length ? `+${h.newPorts.join(", ")}` : "",
       h.closedPorts.length ? `−${h.closedPorts.join(", ")}` : "",
