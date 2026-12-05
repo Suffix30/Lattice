@@ -16,7 +16,9 @@ async function tick(): Promise<void> {
   if (g.__latticeTicking) return;
   g.__latticeTicking = true;
   try {
-    console.log("[lattice] tick");
+    if (process.env.LATTICE_MONITOR === "off") return;
+    const { runWatches } = await import("@/lib/monitor/watches.server");
+    await runWatches();
   } catch (e) {
     console.error("[lattice] monitor tick failed:", e instanceof Error ? e.message : e);
   } finally {

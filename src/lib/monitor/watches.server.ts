@@ -1,0 +1,640 @@
+/**
+ * Folder watches. A watch names a place (this PC or a WSL distro) and a folder laid out the
+ * way BBOT writes scans: `<folder>/<scan name>/output.json`. Every tick the server lists the
+ * folder, and any run that is new and whose closing SCAN event says FINISHED is read in
+ * full, folded into the watch's inventory, and reported through the webhook if it changed
+ * anything. An unfinished, aborted or failed run is never used.
+ *
+ * Watches and the webhook address come from the environment or a file the owner edits by
+ * hand (`config.json` in the data folder). Nothing in the web app can write them.
+ */
+import { createHash } from "node:crypto";
+import {
+  appendLine,
+  configPath,
+  logEvent,
+  pathFor,
+  readJson,
+  readLines,
+  refreshBackup,
+  writeJson,
+} from "@/lib/monitor/disk.server";
+import { listRunFiles, probeRun, readWhole, type RunFile } from "@/lib/monitor/folder.server";
+import {
+  applyRun,
+  emptyInventory,
+  isFinished,
+  RunReader,
+  tally,
+  type Change,
+  type Inventory,
+  type RunFacts,
+  type Tally,
+} from "@/lib/monitor/inventory";
+import {
+  describeWebhook,
+  guessKind,
+  sendWebhook,
+  worthSending,
+  type RunNote,
+  type WebhookConfig,
+} from "@/lib/monitor/webhook";
+import { bbotLineDrawn } from "@/lib/graph/bbot";
+
+// ---------------------------------------------------------------- configuration
+
+export type WatchDef = { id: string; name: string; location: string; folder: string };
+
+export type Config = {
+  watches: WatchDef[];
+  webhook: WebhookConfig | null;
+  /** Things in the settings that were left out, said plainly. */
+  problems: string[];
+};
+
+const LOCATION = /^(local|wsl:[\w.-]{1,64})$/i;
+
+/** A watch's id: made here from where it looks, so a settings file can never name a path. */
+export function watchId(location: string, folder: string): string {
+  return createHash("sha256").update(`${location.toLowerCase()}\n${folder}`).digest("hex").slice(0, 16);
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+export function parseConfig(
+  raw: unknown,
+  env: Record<string, string | undefined>,
+): Config {
+  const problems: string[] = [];
+  const file = isObject(raw) ? raw : {};
+
+  let list: unknown = file.watches;
+  if (env.LATTICE_WATCHES?.trim()) {
+    try {
+      list = JSON.parse(env.LATTICE_WATCHES) as unknown;
+    } catch {
+      problems.push("LATTICE_WATCHES is not valid JSON, so it was ignored.");
+    }
+  }
+  const watches: WatchDef[] = [];
+  for (const [i, item] of (Array.isArray(list) ? list : []).entries()) {
+    const at = `Watch ${i + 1}`;
+    if (!isObject(item) || typeof item.folder !== "string" || !item.folder.trim()) {
+      problems.push(`${at} has no folder, so it was left out.`);
+      continue;
+    }
+    const location = typeof item.location === "string" ? item.location.trim() : "local";
+    if (!LOCATION.test(location)) {
+      problems.push(`${at}: the location must be "local" or "wsl:<distro>".`);
+      continue;
+    }
+    const folder = item.folder.trim().slice(0, 1024);
+    const id = watchId(location, folder);
+    if (watches.some((w) => w.id === id)) continue;
+    const leaf = folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
+    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 80) : leaf;
+    watches.push({ id, name, location, folder });
+  }
+
+  const hook = isObject(file.webhook) ? file.webhook : {};
+  const url = (env.LATTICE_WEBHOOK_URL ?? (typeof hook.url === "string" ? hook.url : "")).trim();
+  let webhook: WebhookConfig | null = null;
+  if (url) {
+    let ok = false;
+    try {
+      const u = new URL(url);
+      ok = u.protocol === "https:" || u.protocol === "http:";
+    } catch {
+      /* not an address */
+    }
+    if (!ok) problems.push("The webhook address is not a web address, so no messages will be sent.");
+    else {
+      const asked = (env.LATTICE_WEBHOOK_KIND ?? (typeof hook.kind === "string" ? hook.kind : "")).toLowerCase();
+      const kind = asked === "discord" || asked === "ntfy" || asked === "json" ? asked : guessKind(url);
+      const names =
+        env.LATTICE_WEBHOOK_NAMES != null
+          ? /^(1|true|yes|on)$/i.test(env.LATTICE_WEBHOOK_NAMES.trim())
+          : hook.names === true;
+      webhook = { url, kind, names };
+    }
+  }
+  return { watches, webhook, problems };
+}
+
+export async function loadConfig(): Promise<Config> {
+  let raw: unknown = null;
+  const extra: string[] = [];
+  const file = await readJson(configPath());
+  if (file.state === "ok") {
+    raw = file.value;
+    void refreshBackup(configPath()).catch(() => undefined);
+  } else if (file.state === "unreadable") {
+    const backup = await readJson(`${configPath()}.bak`);
+    if (backup.state === "ok") raw = backup.value;
+    extra.push(
+      backup.state === "ok"
+        ? "config.json can't be read, so its backup copy is in use. The file was left alone."
+        : "config.json can't be read, and there is no backup. The file was left alone.",
+    );
+  }
+  const cfg = parseConfig(raw, process.env);
+  cfg.problems.unshift(...extra);
+  return cfg;
+}
+
+// ---------------------------------------------------------------- what is kept per watch
+
+type LastRun = {
+  at: number;
+  key: string;
+  scan: string;
+  hosts: number;
+  ports: number;
+  tally: Tally;
+  baseline: boolean;
+};
+
+/** Everything a watch remembers, in one file, so a run and its place in the list land together. */
+type WatchFile = {
+  v: 1;
+  inv: Inventory;
+  /** Run keys already used, so a run is never counted twice. */
+  processed: Record<string, number>;
+  /** Scan folder → size of the file when its run was used. */
+  seen: Record<string, number>;
+  /** Scan folders already finished when the watch began: history, not news. */
+  backfill: string[];
+  started: boolean;
+  /** Messages not yet delivered. */
+  outbox: RunNote[];
+  last?: LastRun;
+};
+
+export type RunRecord = {
+  key: string;
+  dir: string;
+  scan: string;
+  subject: string;
+  at: number;
+  events: number;
+  hosts: number;
+  ports: number;
+  /** The first run of a watch: recorded as what already exists, not as news. */
+  baseline: boolean;
+  /** Read from a run that was already in the folder when the watch began. */
+  quiet: boolean;
+  seed?: boolean;
+  tally: Tally;
+  changes: Change[];
+  /** Changes beyond the ones listed. */
+  more: number;
+};
+
+export type WatchView = {
+  id: string;
+  name: string;
+  location: string;
+  folder: string;
+  state: "waiting" | "ok" | "error";
+  error?: string;
+  checkedAt?: number;
+  runs: number;
+  hosts: number;
+  ports: number;
+  pending: number;
+  last?: LastRun;
+};
+
+export type MonitorView = {
+  ticking: boolean;
+  webhook: string | null;
+  problems: string[];
+  watches: WatchView[];
+};
+
+type Status = { state: WatchView["state"]; error?: string; checkedAt?: number; loggedError?: string };
+
+type Live = {
+  config: Config;
+  files: Map<string, WatchFile>;
+  status: Map<string, Status>;
+  /** Files seen unfinished at this size: not read again until they grow. */
+  unfinished: Map<string, number>;
+  locks: Map<string, Promise<unknown>>;
+  /** Watches whose latest state is in memory but did not reach the disk. */
+  unsaved: Set<string>;
+  configLoaded: boolean;
+  webhookError?: string;
+};
+
+const g = globalThis as { __latticeWatches?: Live };
+const live = (): Live =>
+  (g.__latticeWatches ??= {
+    config: { watches: [], webhook: null, problems: [] },
+    files: new Map(),
+    status: new Map(),
+    unfinished: new Map(),
+    locks: new Map(),
+    unsaved: new Set(),
+    configLoaded: false,
+  });
+
+const MAX_READS_PER_TICK = 8;
+const MAX_LISTED_CHANGES = 300;
+const MAX_NEW_NAMES = 200;
+const MAX_ATTEMPTS = 8;
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Run `job` for one watch after any other job on it (a tick, a seed) has finished. */
+function withLock<T>(id: string, job: () => Promise<T>): Promise<T> {
+  const l = live();
+  const run = (l.locks.get(id) ?? Promise.resolve()).then(job, job);
+  l.locks.set(id, run.catch(() => undefined));
+  return run;
+}
+
+async function loadFile(id: string): Promise<WatchFile> {
+  const l = live();
+  const cached = l.files.get(id);
+  if (cached) return cached;
+  const read = await readJson<WatchFile>(pathFor("inventory", id));
+  let file: WatchFile;
+  if (read.state === "missing") {
+    file = {
+      v: 1,
+      inv: emptyInventory(),
+      processed: {},
+      seen: {},
+      backfill: [],
+      started: false,
+      outbox: [],
+    };
+  } else if (read.state === "ok" && isObject(read.value) && read.value.v === 1 && isObject(read.value.inv)) {
+    file = read.value;
+  } else {
+    throw new Error("This watch's saved history can't be read. Lattice left it alone.");
+  }
+  l.files.set(id, file);
+  return file;
+}
+
+const saveFile = (id: string, file: WatchFile) => writeJson(pathFor("inventory", id), file);
+
+// ---------------------------------------------------------------- one watch, one tick
+
+async function readFacts(w: WatchDef, rf: RunFile): Promise<RunFacts> {
+  const reader = new RunReader();
+  await readWhole(w.location, rf, (text) => reader.push(text));
+  return reader.finish();
+}
+
+function recordFor(
+  rf: { dir: string },
+  facts: RunFacts,
+  key: string,
+  at: number,
+  applied: { changes: Change[]; hosts: number; ports: number },
+  flags: { baseline: boolean; quiet: boolean; seed?: boolean },
+): RunRecord {
+  return {
+    key,
+    dir: rf.dir,
+    scan: facts.scan.name ?? "",
+    subject: facts.scan.seeds.join(", "),
+    at,
+    events: facts.events,
+    hosts: applied.hosts,
+    ports: applied.ports,
+    ...flags,
+    tally: tally(applied.changes),
+    changes: applied.changes.slice(0, MAX_LISTED_CHANGES),
+    more: Math.max(0, applied.changes.length - MAX_LISTED_CHANGES),
+  };
+}
+
+/** Add a run to the file's records. Returns what to keep in the history and to announce. */
+function takeRun(
+  w: WatchDef,
+  file: WatchFile,
+  rf: { dir: string; size: number },
+  facts: RunFacts,
+  key: string,
+  at: number,
+  flags: { quiet: boolean; seed?: boolean },
+  webhook: WebhookConfig | null,
+): RunRecord {
+  const baseline = file.inv.seq === 0 && !flags.quiet && !flags.seed;
+  const applied = applyRun(file.inv, facts, { at, quiet: flags.quiet || baseline || Boolean(flags.seed) });
+  const record = recordFor(rf, facts, key, at, applied, { baseline: baseline || Boolean(flags.seed), quiet: flags.quiet, seed: flags.seed });
+  file.processed[key] = at;
+  if (rf.dir) file.seen[rf.dir] = rf.size;
+  file.last = { at, key, scan: record.scan, hosts: applied.hosts, ports: applied.ports, tally: record.tally, baseline: record.baseline };
+  if (webhook && !flags.quiet && !flags.seed) {
+    const note: RunNote = {
+      watch: w.name,
+      subject: record.subject,
+      scan: record.scan,
+      at,
+      baseline,
+      hosts: applied.hosts,
+      ports: applied.ports,
+      tally: record.tally,
+      newNames: applied.changes
+        .filter((c) => c.type === "new" && c.kind === "host")
+        .slice(0, MAX_NEW_NAMES)
+        .map((c) => c.label),
+    };
+    if (worthSending(note)) file.outbox.push(note);
+  }
+  return record;
+}
+
+async function flushOutbox(w: WatchDef, file: WatchFile, webhook: WebhookConfig | null): Promise<void> {
+  const l = live();
+  if (!webhook || !file.outbox.length) {
+    if (webhook) l.webhookError = undefined;
+    return;
+  }
+  let changed = false;
+  while (file.outbox.length) {
+    const note = file.outbox[0];
+    try {
+      await sendWebhook(note, webhook);
+      file.outbox.shift();
+      l.webhookError = undefined;
+      changed = true;
+    } catch (e) {
+      note.attempts = (note.attempts ?? 0) + 1;
+      l.webhookError = message(e);
+      changed = true;
+      if (note.attempts >= MAX_ATTEMPTS) {
+        file.outbox.shift();
+        await logEvent({ watch: w.name, event: "alert-dropped", message: message(e) });
+        continue;
+      }
+      break;
+    }
+  }
+  if (changed) {
+    try {
+      await saveFile(w.id, file);
+    } catch (e) {
+      await logEvent({ watch: w.name, event: "save-failed", message: message(e) });
+    }
+  }
+}
+
+function fail(w: WatchDef, st: Status, e: unknown): void {
+  st.state = "error";
+  st.error = message(e);
+  if (st.loggedError !== st.error) {
+    st.loggedError = st.error;
+    void logEvent({ watch: w.name, event: "error", message: st.error });
+  }
+}
+
+async function pollWatch(w: WatchDef, webhook: WebhookConfig | null): Promise<void> {
+  const l = live();
+  const st = l.status.get(w.id) ?? { state: "waiting" as const };
+  l.status.set(w.id, st);
+  st.checkedAt = Date.now();
+
+  let file: WatchFile;
+  try {
+    file = await loadFile(w.id);
+  } catch (e) {
+    fail(w, st, e);
+    return;
+  }
+
+  let found: RunFile[];
+  try {
+    found = await listRunFiles(w.location, w.folder);
+  } catch (e) {
+    fail(w, st, e);
+    await flushOutbox(w, file, webhook);
+    return;
+  }
+  found.sort((a, b) => a.mtime - b.mtime || a.dir.localeCompare(b.dir));
+
+  const firstLook = !file.started;
+  const backfill = new Set(file.backfill);
+  let dirty = firstLook || l.unsaved.has(w.id);
+  let reads = 0;
+  const records: RunRecord[] = [];
+  let problem: unknown;
+
+  for (const rf of found) {
+    if (file.seen[rf.dir] === rf.size) continue;
+    const memory = `${w.id}|${rf.dir}`;
+    if (l.unfinished.get(memory) === rf.size) continue;
+
+    let probe: { status?: string; id?: string };
+    try {
+      probe = await probeRun(w.location, rf);
+    } catch (e) {
+      problem = e;
+      continue;
+    }
+    if (probe.status !== "FINISHED") {
+      l.unfinished.set(memory, rf.size);
+      continue;
+    }
+    if (probe.id && file.processed[probe.id]) {
+      file.seen[rf.dir] = rf.size;
+      dirty = true;
+      continue;
+    }
+    // What is already in the folder when a watch begins is history, not news.
+    if (firstLook) backfill.add(rf.dir);
+    if (reads >= MAX_READS_PER_TICK) continue;
+    reads += 1;
+
+    let facts: RunFacts;
+    try {
+      facts = await readFacts(w, rf);
+    } catch (e) {
+      problem = e;
+      continue;
+    }
+    if (!isFinished(facts.scan)) {
+      l.unfinished.set(memory, rf.size);
+      continue;
+    }
+    const key = facts.scan.id || `${rf.dir}@${rf.size}`;
+    if (file.processed[key]) {
+      file.seen[rf.dir] = rf.size;
+      dirty = true;
+      continue;
+    }
+    const at = facts.scan.at ?? rf.mtime;
+    records.push(takeRun(w, file, rf, facts, key, at, { quiet: backfill.has(rf.dir) }, webhook));
+    dirty = true;
+  }
+
+  file.started = true;
+  file.backfill = [...backfill].slice(-5000);
+
+  let saved = true;
+  if (dirty) {
+    try {
+      await saveFile(w.id, file);
+      l.unsaved.delete(w.id);
+    } catch (e) {
+      saved = false;
+      l.unsaved.add(w.id);
+      problem = e;
+    }
+  }
+  for (const record of records) {
+    await appendLine(pathFor("runs", w.id), record).catch((e) =>
+      logEvent({ watch: w.name, event: "history-failed", message: message(e) }),
+    );
+  }
+  // A message goes out only once the run that caused it is safely on disk.
+  if (saved) await flushOutbox(w, file, webhook);
+
+  if (problem) fail(w, st, problem);
+  else {
+    st.state = "ok";
+    st.error = undefined;
+    st.loggedError = undefined;
+  }
+}
+
+/** One pass over every watch. Never throws. */
+export async function runWatches(): Promise<void> {
+  const l = live();
+  const config = await loadConfig();
+  l.config = config;
+  l.configLoaded = true;
+  const ids = new Set(config.watches.map((w) => w.id));
+  for (const id of [...l.status.keys()]) if (!ids.has(id)) l.status.delete(id);
+  for (const w of config.watches) {
+    try {
+      await withLock(w.id, () => pollWatch(w, config.webhook));
+    } catch (e) {
+      const st = l.status.get(w.id) ?? { state: "waiting" as const };
+      l.status.set(w.id, st);
+      fail(w, st, e);
+    }
+  }
+}
+
+// ---------------------------------------------------------------- what the app reads
+
+export async function monitorView(ticking: boolean): Promise<MonitorView> {
+  const l = live();
+  await ensureConfig();
+  const config = l.config;
+  const watches: WatchView[] = [];
+  for (const w of config.watches) {
+    const st = l.status.get(w.id);
+    let file = l.files.get(w.id);
+    if (!file) file = await loadFile(w.id).catch(() => undefined);
+    watches.push({
+      id: w.id,
+      name: w.name,
+      location: w.location,
+      folder: w.folder,
+      state: st?.state ?? "waiting",
+      error: st?.error,
+      checkedAt: st?.checkedAt,
+      runs: file ? Object.keys(file.processed).length : 0,
+      hosts: file?.last?.hosts ?? 0,
+      ports: file?.last?.ports ?? 0,
+      pending: file?.outbox.length ?? 0,
+      last: file?.last,
+    });
+  }
+  const problems = [...config.problems];
+  if (l.webhookError) problems.push(`The last webhook message failed: ${l.webhookError}`);
+  return {
+    ticking,
+    webhook: config.webhook ? describeWebhook(config.webhook) : null,
+    problems,
+    watches,
+  };
+}
+
+/** The settings, read once if no tick has read them yet (a page can ask before the first tick). */
+async function ensureConfig(): Promise<void> {
+  const l = live();
+  if (l.configLoaded) return;
+  l.config = await loadConfig();
+  l.configLoaded = true;
+}
+
+function known(id: string): WatchDef {
+  const w = live().config.watches.find((x) => x.id === id);
+  if (!w) throw new Error("That watch isn't in the settings any more.");
+  return w;
+}
+
+/** A watch's runs, newest first. */
+export async function watchRuns(id: string, limit = 100): Promise<RunRecord[]> {
+  await ensureConfig();
+  known(id);
+  const all = await readLines<RunRecord>(pathFor("runs", id));
+  return all.filter((r) => r && typeof r.key === "string").reverse().slice(0, limit);
+}
+
+export type RunText = { text: string; truncated: boolean };
+
+/** A run's events as BBOT wrote them (minus what Lattice never draws), to draw on the map. */
+export async function runText(id: string, key: string, maxChars = 32_000_000): Promise<RunText> {
+  await ensureConfig();
+  const w = known(id);
+  const record = (await readLines<RunRecord>(pathFor("runs", id))).find((r) => r.key === key);
+  if (!record) throw new Error("That run isn't in this watch's history.");
+  const rf = (await listRunFiles(w.location, w.folder)).find((f) => f.dir === record.dir);
+  if (!rf) throw new Error("That run's folder is no longer in the watched folder.");
+  const out: string[] = [];
+  let size = 0;
+  let truncated = false;
+  let rest = "";
+  await readWhole(w.location, rf, (chunk) => {
+    if (truncated) return;
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      if (!line) continue;
+      const scanLine = /^\{\s*"type"\s*:\s*"SCAN"/i.test(line);
+      if (!scanLine && !bbotLineDrawn(line)) continue;
+      if (size + line.length + 1 > maxChars) {
+        truncated = true;
+        return;
+      }
+      out.push(line);
+      size += line.length + 1;
+    }
+  });
+  return { text: out.join("\n") + "\n", truncated };
+}
+
+/**
+ * Start a watch's history from a scan that already exists, so the next new run has
+ * something to be compared with. Only a watch with no history can be seeded.
+ */
+export async function seedWatch(id: string, path: string): Promise<{ hosts: number; ports: number }> {
+  await ensureConfig();
+  const w = known(id);
+  return withLock(id, async () => {
+    const file = await loadFile(id);
+    if (file.inv.seq > 0) throw new Error("This watch already has history, so it can't be seeded.");
+    const clean = path.trim().replace(/^["']|["']$/g, "");
+    if (!/\.json$/i.test(clean)) throw new Error("Pick a BBOT output.json.");
+    const rf: RunFile = { dir: "", path: clean, size: 0, mtime: Date.now() };
+    const facts = await readFacts(w, rf);
+    if (!isFinished(facts.scan)) {
+      throw new Error("That scan didn't finish, so it can't be used as a starting point.");
+    }
+    const key = facts.scan.id || `seed@${Date.now()}`;
+    const record = takeRun(w, file, rf, facts, key, facts.scan.at ?? Date.now(), { quiet: true, seed: true }, null);
+    await saveFile(id, file);
+    await appendLine(pathFor("runs", id), record);
+    return { hosts: record.hosts, ports: record.ports };
+  });
+}

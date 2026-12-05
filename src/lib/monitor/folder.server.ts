@@ -5,7 +5,7 @@
  */
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { expandHome, followFile } from "@/lib/scan/follow.server";
+import { expandHome, followFile } from "@/lib/scan/fileread.server";
 import { capture, findLocation } from "@/lib/scan/locations.server";
 
 export type RunFile = {
@@ -32,8 +32,8 @@ const LIST_WSL = [
 ].join("\n");
 
 export async function listRunFiles(location: string, folder: string): Promise<RunFile[]> {
+  if (location === "local") return listLocal(folder);
   const loc = await findLocation(location);
-  if (loc.kind === "local") return listLocal(folder);
   if (loc.kind === "wsl") return listWsl(loc.name, folder);
   throw new Error("A watch reads a folder on this PC or in a WSL distro.");
 }
