@@ -36,6 +36,11 @@ export function startMonitor(): void {
   void tick();
 }
 
+/** Whether the 30-second tick is running in this process. */
+export function isTicking(): boolean {
+  return Boolean(g.__latticeMonitor);
+}
+
 export function stopMonitor(): void {
   const held = g.__latticeMonitor;
   if (held) clearInterval(held.timer);

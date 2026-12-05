@@ -69,7 +69,11 @@ function hostnameOf(value: string | undefined): string | null {
 /** Why scanning is off for this request, or null when it may run. */
 export function blockedReason(): string | null {
   if (process.env.LATTICE_SCAN === "off") return "Scanning was turned off with LATTICE_SCAN=off.";
+  return requestBlockedReason();
+}
 
+/** Why this request is refused whatever it asks for: it must come from this computer, from Lattice. */
+export function requestBlockedReason(): string | null {
   const ip = (getRequestIP() ?? "").replace(/^::ffff:/, "");
   if (ip !== "127.0.0.1" && ip !== "::1") {
     return "Scans can only be started from the computer that is running Lattice.";
