@@ -57,6 +57,8 @@ export type JobEnd = {
   startedAt: number;
   endedAt: number;
   events: number;
+  /** For This PC on Windows: the WSL distro the tool ran through. */
+  via?: string;
   /** The scan's output, in the engine's own format. */
   output: string;
 };
@@ -202,6 +204,7 @@ function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) 
         startedAt: job.startedAt,
         endedAt: job.endedAt,
         events: job.events,
+        via: job.via,
         output,
       });
     } catch (e) {
@@ -328,15 +331,26 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     );
   }
 
-  const detail = await locationDetail(loc.id, input.sshUser, false);
-  if (!detail.ok) throw new Error(detail.reason);
-  const tool = detail.tools[input.engine];
-  if (!tool.available)
-    throw new Error(
-      tool.missing ?? `${ENGINE_NAME[input.engine]} isn't available on ${loc.label}.`,
-    );
-  // "This PC" with a Linux-only tool runs it through the WSL distro that has it.
-  const viaDistro = loc.kind === "local" ? tool.via : undefined;
+  // "This PC" with a Linux-only tool runs it through the WSL distro that has it: the one a
+  // watch names, or the first running one that has the tool.
+  let viaDistro: string | undefined;
+  if (loc.kind === "local" && input.via && input.engine !== "builtin") {
+    const distro = await findLocation(`wsl:${input.via}`);
+    const detail = await locationDetail(distro.id, undefined, false);
+    if (!detail.ok) throw new Error(detail.reason);
+    if (!detail.tools[input.engine].available)
+      throw new Error(`${ENGINE_NAME[input.engine]} isn't installed in ${distro.name}.`);
+    viaDistro = distro.name;
+  } else {
+    const detail = await locationDetail(loc.id, input.sshUser, false);
+    if (!detail.ok) throw new Error(detail.reason);
+    const tool = detail.tools[input.engine];
+    if (!tool.available)
+      throw new Error(
+        tool.missing ?? `${ENGINE_NAME[input.engine]} isn't available on ${loc.label}.`,
+      );
+    viaDistro = loc.kind === "local" ? tool.via : undefined;
+  }
 
   // What to run, as an argv array; nothing goes through a shell string on this side.
   let cmd: string;
@@ -409,6 +423,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     origin: opts.origin,
     watchId: opts.watchId,
     watchName: opts.watchName,
+    via: viaDistro,
     chunks: [],
     size: 0,
     onEnd: opts.onEnd,

@@ -58,6 +58,8 @@ export type ScanState = {
   failStreak: number;
   last?: LastRun;
   running?: RunningRecord;
+  /** For This PC on Windows: the WSL distro its tool last ran through, to start next time. */
+  via?: string;
 };
 
 export type Deps = {
@@ -65,6 +67,11 @@ export type Deps = {
   runningAt: (location: string) => JobView | undefined;
   /** Drop a finished watch job from the runner's memory. */
   release: (jobId: string) => void;
+  /**
+   * Get the watch's location ready: start a stopped WSL distro (and the distro a This PC tool
+   * runs through), or a stopped VM when the watch allows it. Returns that distro, if any.
+   */
+  prepare: (w: ScanWatch, via: string | undefined) => Promise<{ via?: string }>;
   now: () => number;
   random: () => number;
   /** Decide whether an ended run is complete, and keep what it found. */
@@ -134,8 +141,9 @@ export function nextAfter(w: ScanWatch, state: ScanState, endedAt: number, rando
   return endedAt + interval + Math.floor(random * Math.min(interval * 0.1, JITTER_MAX));
 }
 
-function inputFor(w: ScanWatch): LaunchInput {
+function inputFor(w: ScanWatch, via: string | undefined): LaunchInput {
   return {
+    via,
     location: w.location,
     sshUser: w.sshUser,
     engine: w.engine,
@@ -200,6 +208,7 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
     }
   }
   deps.release(end.id);
+  if (end.via && !w.via) state.via = end.via;
   let outcome = outcomeOf(end);
   let found: Awaited<ReturnType<Deps["settle"]>> = { complete: false };
   if (!outcome) {
@@ -242,7 +251,8 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
   await saveState(w.id, state);
   await record(w, { event: "launch", runId, location: w.location, marker: state.running.marker });
   try {
-    const job = await deps.launch(inputFor(w), {
+    const ready = await deps.prepare(w, w.via ?? state.via);
+    const job = await deps.launch(inputFor(w, ready.via), {
       origin: "watch",
       watchId: w.id,
       watchName: w.name,
@@ -333,6 +343,42 @@ export async function scanStatus(w: ScanWatch): Promise<ScanStatus> {
   };
 }
 
+const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** How long a VM gets to boot and answer SSH after Lattice starts it. */
+const VM_BOOT_MS = 3 * 60_000;
+
+export async function prepare(w: ScanWatch, via: string | undefined): Promise<{ via?: string }> {
+  const { findLocation, locationDetail, startLocation, HOST_OS } =
+    await import("@/lib/scan/locations.server");
+  const loc = await findLocation(w.location);
+  if (loc.kind === "wsl" && loc.state !== "running") {
+    // With the terminal closed a distro is normally stopped; on Windows nmap and BBOT run there.
+    await startLocation(loc.id);
+  } else if (loc.kind === "vbox" && loc.state !== "running") {
+    if (!w.startVm) {
+      throw new Error(`${loc.name} is turned off, and this watch doesn't start it (startVm).`);
+    }
+    await startLocation(loc.id);
+    // Give it time to boot and answer on SSH.
+    const until = Date.now() + VM_BOOT_MS;
+    for (;;) {
+      const detail = await locationDetail(loc.id, w.sshUser, true);
+      if (detail.ok) break;
+      if (detail.needs !== "ssh-down" && detail.needs !== "start") throw new Error(detail.reason);
+      if (Date.now() > until)
+        throw new Error(`${loc.name} started but didn't answer on SSH in time.`);
+      await sleep(10_000);
+    }
+  }
+  if (loc.kind === "local" && HOST_OS === "windows" && w.engine !== "builtin" && via) {
+    const distro = await findLocation(`wsl:${via}`);
+    if (distro.state !== "running") await startLocation(distro.id);
+    return { via: distro.name };
+  }
+  return {};
+}
+
 /** The real thing: the runner's launch, and what a finished run is worth. */
 async function realDeps(): Promise<Deps> {
   const runner = await import("@/lib/scan/runner.server");
@@ -340,6 +386,7 @@ async function realDeps(): Promise<Deps> {
     launch: runner.launch,
     runningAt: runner.runningAt,
     release: runner.releaseJob,
+    prepare,
     now: Date.now,
     random: Math.random,
     settle: async () => ({ complete: true }),

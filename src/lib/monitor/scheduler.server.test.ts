@@ -22,6 +22,7 @@ let calls: { input: LaunchInput; opts: LaunchOpts; id: string }[];
 let busy: Map<string, string>;
 let settled: { complete: boolean; empty?: boolean };
 let released: string[];
+let prepared: (string | undefined)[];
 
 function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
   const out = parseWatches([
@@ -52,6 +53,10 @@ function deps(over: Partial<Deps> = {}): Deps {
     runningAt: (location) =>
       busy.has(location) ? ({ id: busy.get(location) } as JobView) : undefined,
     release: (id) => released.push(id),
+    prepare: async (_w, via) => {
+      prepared.push(via);
+      return { via };
+    },
     now: () => clock,
     random: () => 0,
     settle: async () => settled,
@@ -89,6 +94,7 @@ beforeEach(async () => {
   busy = new Map();
   settled = { complete: true };
   released = [];
+  prepared = [];
 });
 
 afterEach(async () => {
@@ -238,5 +244,41 @@ describe("scan watch scheduler", () => {
     busy.clear();
     await scheduleScans([w], deps());
     expect(calls).toHaveLength(2);
+  });
+
+  it("remembers the distro a This PC tool ran through, and asks for it next time", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    expect(prepared).toEqual([undefined]);
+    end(0, { via: "example-distro" });
+    await flush();
+    expect((await loadState(w.id)).via).toBe("example-distro");
+    clock += 11 * MIN;
+    await scheduleScans([w], deps());
+    expect(prepared).toEqual([undefined, "example-distro"]);
+    expect(calls[1].input.via).toBe("example-distro");
+
+    end(1);
+    await flush();
+    const named = watch({ via: "named-distro", targets: ["127.0.0.9"] });
+    await scheduleScans([named], deps());
+    expect(prepared.at(-1)).toBe("named-distro");
+  });
+
+  it("records a location that can't be got ready as a failed run", async () => {
+    const w = watch({});
+    await scheduleScans(
+      [w],
+      deps({
+        prepare: async () => {
+          throw new Error("example-vm is turned off, and this watch doesn't start it (startVm).");
+        },
+      }),
+    );
+    expect(calls).toHaveLength(0);
+    expect((await loadState(w.id)).last).toMatchObject({
+      outcome: "failed",
+      reason: expect.stringContaining("startVm"),
+    });
   });
 });

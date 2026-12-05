@@ -135,6 +135,8 @@ export type JobView = {
   /** The watch that started it, and its name. */
   watchId?: string;
   watchName?: string;
+  /** For This PC on Windows: the WSL distro the tool ran through. */
+  via?: string;
 };
 
 /** A piece of a file another program is still writing, read from a byte offset. */
