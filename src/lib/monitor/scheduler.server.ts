@@ -601,10 +601,17 @@ export async function settle(
   const { RunReader, isFinished } = await import("@/lib/monitor/inventory");
   const { recordWatchRun } = await import("@/lib/monitor/watches.server");
   if (w.engine === "nmap") {
-    if (!/<finished\b[^>]*\bexit="success"/.test(end.output)) {
-      return { complete: false, reason: "nmap did not report the scan as finished." };
-    }
-    return { complete: true };
+    const { nmapFacts } = await import("@/lib/monitor/nmapfacts");
+    const read = nmapFacts(end.output, w.targets);
+    if (!read.ok) return { complete: false, reason: read.error };
+    if (!read.complete) return { complete: false, reason: read.reason };
+    const res = await recordWatchRun(w, read.facts, {
+      key: runId,
+      file: `${runId}.xml`,
+      size: end.output.length,
+      at: read.facts.scan.at ?? end.endedAt,
+    });
+    return { complete: true, empty: res.hosts === 0, ...res };
   }
   const reader = new RunReader();
   reader.push(end.output.endsWith("\n") ? end.output : `${end.output}\n`);

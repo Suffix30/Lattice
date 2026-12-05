@@ -564,6 +564,33 @@ describe("what a finished run is worth", () => {
     ]);
   });
 
+  it("folds a finished nmap run into the inventory, and refuses a cut-off or failed one", async () => {
+    const { settle } = await import("@/lib/monitor/scheduler.server");
+    const { readLines, pathFor } = await import("@/lib/monitor/disk.server");
+    const { readFileSync } = await import("node:fs");
+    const xml = (name: string) =>
+      readFileSync(new URL(`../graph/fixtures/${name}`, import.meta.url), "utf8");
+    const w = watch({ engine: "nmap", targets: ["192.0.2.10", "192.0.2.20"] });
+    expect(await settle(w, "4444444444444444", endWith(xml("nmap-truncated.xml")))).toMatchObject({
+      complete: false,
+      reason: expect.stringContaining("finished"),
+    });
+    expect(await settle(w, "5555555555555555", endWith(xml("nmap-error.xml")))).toMatchObject({
+      complete: false,
+      reason: expect.stringContaining("error"),
+    });
+    expect(await settle(w, "6666666666666666", endWith(xml("nmap-malformed.xml")))).toMatchObject({
+      complete: false,
+      reason: expect.stringContaining("malformed"),
+    });
+    expect(await readLines(pathFor("runs", w.id))).toEqual([]);
+
+    const out = await settle(w, "7777777777777777", endWith(xml("nmap-good.xml")));
+    expect(out).toMatchObject({ complete: true, empty: false, hosts: 3, ports: 3 });
+    const runs = await readLines<{ dir: string }>(pathFor("runs", w.id));
+    expect(runs).toEqual([expect.objectContaining({ dir: "7777777777777777.xml" })]);
+  });
+
   it("calls a built-in run with nothing in it complete and empty", async () => {
     const { settle } = await import("@/lib/monitor/scheduler.server");
     const w = watch({ engine: "builtin", targets: ["127.0.0.1"] });

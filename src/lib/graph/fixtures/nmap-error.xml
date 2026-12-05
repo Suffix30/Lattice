@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" args="nmap -oX - -e eth9 -- 192.0.2.10" start="1767225600" startstr="Thu Jan  1 00:00:00 2026" version="7.95" xmloutputversion="1.05">
+<host><status state="up" reason="user-set"/>
+<address addr="192.0.2.10" addrtype="ipv4"/>
+<ports><port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh" method="table" conf="3"/></port></ports>
+</host>
+<runstats><finished time="1767225605" timestr="Thu Jan  1 00:00:05 2026" elapsed="5.00" summary="Nmap done" exit="error" errormsg="Interface eth9 went away"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

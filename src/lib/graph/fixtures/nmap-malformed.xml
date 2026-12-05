@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" args="nmap -oX - -- 192.0.2.10" start="1767225600" version="7.95">
+<host><status state="up" reason="user-set"/>
+<address addr="192.0.2.10" addrtype="ipv4">
+<ports><port protocol="tcp" portid="22"><state state="open"/></port></ports>
+</host>
+<runstats><finished time="1767225605" exit="success"/></runstats>
+</nmaprun>

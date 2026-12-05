@@ -1,6 +1,7 @@
 import type { Fact, GraphLink, GraphNode } from "@/lib/graph/types";
 import { isPortNumber, type ParseResult } from "@/lib/graph/bbot";
 import { isPrivate } from "@/lib/scan/target";
+import { parseXml, XmlElement, type XmlDocument } from "@/lib/graph/xml";
 
 /**
  * Most nodes drawn, the same as for BBOT. Past this, the open ports that don't fit are
@@ -31,23 +32,93 @@ function repair(xml: string): string {
   return `${xml.slice(0, cut)}\n</nmaprun>`;
 }
 
-export function parseNmap(raw: string): ParseResult {
+/** An nmap run read from its XML, or why it could not be read. The same in browser and server. */
+export type NmapRun =
+  | {
+      ok: true;
+      run: XmlElement;
+      /** The XML ends with </nmaprun>: nmap was not cut off. */
+      closed: boolean;
+      /** nmap itself ended the run on an error (`exit="error"`). */
+      failed: boolean;
+      /** nmap's error message, when it gave one. */
+      errormsg?: string;
+    }
+  | { ok: false; error: string };
+
+/**
+ * Read nmap XML (-oX). A run cut off mid-way is closed after its last whole host, so the
+ * hosts already reported still count; anything else that is not well formed is refused.
+ */
+export function readNmapXml(raw: string): NmapRun {
   const text = raw.replace(/^\uFEFF/, "").trim();
   if (!text) return { ok: false, error: "Paste nmap XML output (nmap -oX)." };
   if (text.length > MAX_CHARS) {
     return { ok: false, error: "That file is too large to draw. Scan a smaller range first." };
   }
-  if (typeof DOMParser === "undefined")
-    return { ok: false, error: "nmap XML can only be read in the browser." };
-
-  const doc = new DOMParser().parseFromString(repair(text), "application/xml");
-  if (doc.getElementsByTagName("parsererror").length) {
-    return { ok: false, error: "That nmap XML is malformed. Export it again with -oX." };
+  let doc: XmlDocument;
+  try {
+    doc = parseXml(repair(text));
+  } catch (e) {
+    const where = e instanceof Error ? ` (${e.message})` : "";
+    return { ok: false, error: `That nmap XML is malformed${where}. Export it again with -oX.` };
   }
   const run = doc.documentElement;
-  if (!run || run.nodeName !== "nmaprun") {
+  if (run.nodeName !== "nmaprun") {
     return { ok: false, error: "No nmap run in that text. Use the XML output from nmap -oX." };
   }
+  const finished = child(child(run, "runstats"), "finished");
+  const failed = attr(finished, "exit") === "error";
+  return {
+    ok: true,
+    run,
+    closed: /<\/nmaprun>\s*$/.test(text),
+    failed,
+    errormsg: attr(finished, "errormsg") || undefined,
+  };
+}
+
+/** The hosts nmap reported up, each with its address (IPv4 first) and names. */
+export function upHosts(run: XmlElement): { host: XmlElement; ip: string; names: string[] }[] {
+  const out: { host: XmlElement; ip: string; names: string[] }[] = [];
+  for (const host of children(run, "host")) {
+    if ((attr(child(host, "status"), "state") || "unknown") !== "up") continue;
+    const addresses = children(host, "address");
+    const ip =
+      attr(
+        addresses.find((a) => attr(a, "addrtype") === "ipv4"),
+        "addr",
+      ) ||
+      attr(
+        addresses.find((a) => attr(a, "addrtype") === "ipv6"),
+        "addr",
+      );
+    if (!ip) continue;
+    const names = children(child(host, "hostnames"), "hostname")
+      .map((h) => attr(h, "name"))
+      .filter(Boolean);
+    out.push({ host, ip, names });
+  }
+  return out;
+}
+
+/** A host's open ports: number, protocol and state. */
+export function openPorts(
+  host: XmlElement,
+): { port: XmlElement; portId: string; proto: string; state: string }[] {
+  const out: { port: XmlElement; portId: string; proto: string; state: string }[] = [];
+  for (const port of children(child(host, "ports"), "port")) {
+    const state = attr(child(port, "state"), "state");
+    if (!state.startsWith("open")) continue;
+    out.push({ port, portId: attr(port, "portid"), proto: attr(port, "protocol") || "tcp", state });
+  }
+  return out;
+}
+
+export function parseNmap(raw: string): ParseResult {
+  const read = readNmapXml(raw);
+  if (!read.ok) return read;
+  const { run } = read;
 
   const nodes = new Map<string, GraphNode>();
   const links: GraphLink[] = [];
@@ -70,27 +141,11 @@ export function parseNmap(raw: string): ParseResult {
   };
 
   let hostsUp = 0;
-  let openPorts = 0;
+  let portsOpen = 0;
   const hostEls = children(run, "host");
-  hostEls.forEach((host) => {
-    const state = attr(child(host, "status"), "state") || "unknown";
-    if (state !== "up") return;
-    const addresses = children(host, "address");
-    const ip =
-      attr(
-        addresses.find((a) => attr(a, "addrtype") === "ipv4"),
-        "addr",
-      ) ||
-      attr(
-        addresses.find((a) => attr(a, "addrtype") === "ipv6"),
-        "addr",
-      );
-    if (!ip) return;
+  upHosts(run).forEach(({ host, ip, names }) => {
     hostsUp += 1;
-    const macEl = addresses.find((a) => attr(a, "addrtype") === "mac");
-    const names = children(child(host, "hostnames"), "hostname")
-      .map((h) => attr(h, "name"))
-      .filter(Boolean);
+    const macEl = children(host, "address").find((a) => attr(a, "addrtype") === "mac");
     const osMatch = children(child(host, "os"), "osmatch")[0];
     const facts: Fact[] = [];
     const tags: string[] = ["up"];
@@ -123,12 +178,8 @@ export function parseNmap(raw: string): ParseResult {
       TIER.host,
     );
 
-    for (const port of children(child(host, "ports"), "port")) {
-      const portState = attr(child(port, "state"), "state");
-      if (!portState.startsWith("open")) continue;
-      openPorts += 1;
-      const proto = attr(port, "protocol") || "tcp";
-      const portId = attr(port, "portid");
+    for (const { port, portId, proto, state: portState } of openPorts(host)) {
+      portsOpen += 1;
       const service = child(port, "service");
       const svcName = attr(service, "name");
       const product = attr(service, "product");
@@ -323,12 +374,12 @@ export function parseNmap(raw: string): ParseResult {
   const findings = [...nodes.values()].filter((n) => n.kind === "finding").length;
   const noteParts = [
     `${hostsUp} ${hostsUp === 1 ? "host" : "hosts"} up`,
-    `${openPorts} open ${openPorts === 1 ? "port" : "ports"}`,
+    `${portsOpen} open ${portsOpen === 1 ? "port" : "ports"}`,
   ];
   if (findings) noteParts.push(`${findings} script ${findings === 1 ? "finding" : "findings"}`);
   // A run nmap ended on a fatal error still closes its XML; its last line says so.
-  const failed = attr(child(child(run, "runstats"), "finished"), "exit") === "error";
-  const complete = /<\/nmaprun>\s*$/.test(text) && !failed;
+  const failed = read.failed;
+  const complete = read.closed && !failed;
   if (failed) noteParts.push("nmap stopped with an error, showing hosts finished so far");
   else if (!complete) noteParts.push("run was cut short, showing hosts finished so far");
   if (folded) noteParts.push(`${folded} open ports shown on their hosts`);
@@ -403,16 +454,21 @@ function afterOutputPath(words: string[], start: number, base: boolean): number 
   return start;
 }
 
-function children(el: Element | null | undefined, name: string): Element[] {
+/** The element children of `el` with this name, read from childNodes. */
+function children(el: XmlElement | null | undefined, name: string): XmlElement[] {
   if (!el) return [];
-  return Array.from(el.children).filter((c) => c.nodeName === name);
+  const out: XmlElement[] = [];
+  for (const c of el.childNodes) if (c instanceof XmlElement && c.nodeName === name) out.push(c);
+  return out;
 }
 
-function child(el: Element | null | undefined, name: string): Element | undefined {
-  return children(el, name)[0];
+function child(el: XmlElement | null | undefined, name: string): XmlElement | undefined {
+  if (!el) return undefined;
+  for (const c of el.childNodes) if (c instanceof XmlElement && c.nodeName === name) return c;
+  return undefined;
 }
 
-function attr(el: Element | null | undefined, name: string): string {
+function attr(el: XmlElement | null | undefined, name: string): string {
   return el?.getAttribute(name)?.trim() ?? "";
 }
 
@@ -420,7 +476,7 @@ function pushFact(facts: Fact[], k: string, v: string | undefined) {
   if (v) facts.push({ k, v });
 }
 
-function scriptLabel(script: Element): string {
+function scriptLabel(script: XmlElement): string {
   return attr(script, "id") || "Script";
 }
 
