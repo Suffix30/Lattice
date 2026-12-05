@@ -13,6 +13,7 @@ const base: WatchView = {
   hosts: 0,
   ports: 0,
   pending: 0,
+  unread: 0,
 };
 const time = () => "03:12";
 const last = {

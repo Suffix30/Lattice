@@ -14,6 +14,7 @@ const view = (over: Partial<ScanWatchView> = {}, status = {}): ScanWatchView => 
   hosts: 0,
   ports: 0,
   pending: 0,
+  unread: 0,
   ...over,
   status: { state: "waiting", failStreak: 0, ...status },
 });

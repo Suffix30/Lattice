@@ -52,6 +52,10 @@ export function outputPath(watch: string, run: string, ext: "ndjson" | "xml"): s
 }
 
 export const configPath = () => join(dataDir(), "config.json");
+/** The webhook address the page set: its own file, readable by its owner only. */
+export const webhookPath = () => join(dataDir(), "webhook.json");
+/** When the last daily digest went out. */
+export const digestPath = () => join(dataDir(), "digest.json");
 export const logPath = () => join(dataDir(), "log.jsonl");
 
 // ---------------------------------------------------------------- one write at a time
@@ -105,11 +109,13 @@ export async function readJson<T = unknown>(path: string): Promise<Read<T>> {
   }
 }
 
-async function writeAtomic(path: string, data: string): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+async function writeAtomic(path: string, data: string, mode?: number): Promise<void> {
+  await mkdir(dirname(path), mode ? { recursive: true, mode: 0o700 } : { recursive: true });
   const temp = `${path}.${randomBytes(4).toString("hex")}.tmp`;
   try {
-    const file = await open(temp, "w");
+    // `mode` applies where the OS has file modes (not Windows); the new file is made with it,
+    // so there is no moment when it can be read by anyone else.
+    const file = await open(temp, "w", mode);
     try {
       await file.writeFile(data, "utf8");
       await file.sync();
@@ -135,6 +141,21 @@ export function writeJson(path: string, value: unknown): Promise<void> {
     }
     await writeAtomic(path, JSON.stringify(value));
   });
+}
+
+/**
+ * Write a file that holds a secret (the webhook address): the same safe write, with the file
+ * readable and writable by its owner only (mode 0600) where the OS supports it. Unlike
+ * `writeJson` it replaces a file that can't be parsed, because it is only ever written on the
+ * owner's explicit request and holds nothing but what they typed.
+ */
+export function writeSecret(path: string, value: unknown): Promise<void> {
+  return enqueue(() => writeAtomic(path, JSON.stringify(value), 0o600));
+}
+
+/** Delete a file (it is fine if it is already gone). */
+export function removeFile(path: string): Promise<void> {
+  return enqueue(() => rm(path, { force: true }));
 }
 
 /** Write a text file whole (a watch run's output), the same safe way as JSON. */
