@@ -2,7 +2,7 @@
 
 Lattice turns network scan results into a map you can drag, search and read. It reads **BBOT** and **nmap** output, and it can run scans itself, from your computer, from a WSL distro, or from a VirtualBox VM, while you drive everything from one browser window.
 
-Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts ship with it. Your scans, imports and host names never leave your machine. The graph and globe are fully offline, and the flat map's world view is too — it asks OpenFreeMap for street tiles only once you **zoom in** past country level yourself, for roads and buildings. The only other outbound requests are opt-in, one IP at a time: a single-IP lookup or **Locate my connection** to a geolocation service, and **Check exposure** to Shodan's free InternetDB. Bulk geolocation of a scan or an IP list is offline. If you set up the background monitor's **webhook** (below), Lattice also posts a short message about each finished run to the address you gave it. Nothing else is sent.
+Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts ship with it. Your scans, imports and host names never leave your machine. The graph and globe are fully offline, and the flat map's world view is too — it asks OpenFreeMap for street tiles only once you **zoom in** past country level yourself, for roads and buildings. The only other outbound requests are opt-in, one IP at a time: a single-IP lookup or **Locate my connection** to a geolocation service, and **Check exposure** to Shodan's free InternetDB. Bulk geolocation of a scan or an IP list is offline. If you set up the background monitor's **webhook** (below), Lattice also posts a short message about each finished run (or one digest a day, if you ask for that) to the address you gave it. Nothing else is sent.
 
 > Only scan networks and systems you own or have written permission to test.
 
@@ -149,7 +149,7 @@ The place is `local` (this computer) or `wsl:<distro>` (inside a WSL distro, rea
 
 ### Setting it up
 
-Watches and the webhook address are **not editable in the web app**: no part of the page can set them, so a page (or a program that can reach it) can't point Lattice at a folder or a chat server. They come from an environment variable or a file you edit by hand, `config.json` in Lattice's data folder (`~/.lattice`, or the folder named by `LATTICE_HOME`):
+Watches are **not editable in the web app**: no part of the page can add or change one, so a page (or a program that can reach it) can't point Lattice at a folder to read or a target to scan. They come from an environment variable or a file you edit by hand, `config.json` in Lattice's data folder (`~/.lattice`, or the folder named by `LATTICE_HOME`). The webhook address can also be set from the page: see [The webhook](#the-webhook).
 
 ```json
 {
@@ -160,38 +160,63 @@ Watches and the webhook address are **not editable in the web app**: no part of 
   "webhook": {
     "url": "https://ntfy.sh/your-private-topic",
     "kind": "ntfy",
-    "names": false
+    "names": false,
+    "digest": false
   }
 }
 ```
 
 Each watch has a `source`: `files` for a folder watch, `scan` for a [scan watch](#scan-watches-lattice-runs-the-scans). A folder watch written the older way, with `location` and `folder` at the top and no `source`, still works. The whole list is checked on every read; a watch that doesn't pass is left out and named at the top of the watches list, and never runs.
 
-The file is read on every tick, so edits apply within 30 seconds. Lattice keeps `config.json.bak` beside it; if the file ever can't be read, the backup is used and the file is left alone. The same settings can be given as environment variables, which win over the file: `LATTICE_WATCHES` (the `watches` list as JSON), `LATTICE_WEBHOOK_URL`, `LATTICE_WEBHOOK_KIND` (`discord`, `ntfy` or `json`; guessed from the address if left out) and `LATTICE_WEBHOOK_NAMES=1`. `LATTICE_MONITOR=off` stops the monitor altogether.
+The file is read on every tick, so edits apply within 30 seconds. Lattice keeps `config.json.bak` beside it; if the file ever can't be read, the backup is used and the file is left alone. The same settings can be given as environment variables, which win over the file: `LATTICE_WATCHES` (the `watches` list as JSON), `LATTICE_WEBHOOK_URL`, `LATTICE_WEBHOOK_KIND` (`discord`, `ntfy` or `json`; guessed from the address if left out), `LATTICE_WEBHOOK_NAMES=1` and `LATTICE_WEBHOOK_DIGEST=1`. `LATTICE_MONITOR=off` stops the monitor altogether.
 
 The monitor starts with the built server (`npm start`). In `npm run dev` it starts with the first page you open.
 
 ### What it tells you
 
-Each watch keeps an **inventory** built straight from the scan's events (not from the drawn map, so the 6,000-node limit doesn't apply and a 60,000-event scan is compared in full): one record per host and per open port, with when it was first seen, when it was last seen, how many runs in a row it has been missing, when it was declared gone and when it came back, and whether it is in scope (BBOT's `scope_distance` 0). Alerts follow three rules:
+Each watch keeps an **inventory** built straight from the scan's events (not from the drawn map, so the 6,000-node limit doesn't apply and a 60,000-event scan is compared in full). It holds one record per:
+
+- **host** (a name, or an address);
+- **open port**;
+- **finding**: BBOT `FINDING` and `VULNERABILITY` events, and nmap script results that report a problem (a script that says `NOT VULNERABLE`, or that errored, is not a finding). The same finding is the same finding when its severity or wording changes later;
+- **web origin**: a BBOT `URL` event folded to `scheme://host[:port]`, and an open port 80 or 443 (as `http://` or `https://`);
+- **technology**: BBOT `TECHNOLOGY` events, one per host and product.
+
+Each record has when it was first seen, when it was last seen, how many runs in a row it has been missing, when it was declared gone and when it came back, and whether it is in scope (BBOT's `scope_distance` 0). Alerts follow three rules, the same for every kind of record:
 
 - **New:** a key never seen before (or a neighbour outside the scope that has now joined it).
 - **Back:** a key that had been declared gone and has returned.
 - **Gone:** a key missing from two complete runs in a row.
 
-A name that drops out of one run and returns in the next raises **nothing**: BBOT's passive sources vary from run to run, and re-alerting known names is the fastest way to get a monitor muted. For a watch on domains, alerts are about in-scope **names**; the addresses they resolve to are a detail of the name. A new open port is always an alert. Only in-scope hosts and ports raise alerts.
+A name, finding or web origin that drops out of one run and returns in the next raises **nothing**: BBOT's passive sources vary from run to run, and re-alerting known names is the fastest way to get a monitor muted. For a watch on domains, alerts are about in-scope **names**; the addresses they resolve to are a detail of the name. A new open port is always an alert, and so are findings, web origins and technology. Only in-scope records raise alerts.
+
+An inventory kept by an earlier version has hosts and ports but no findings, web origins or technology. The first run after the upgrade records those quietly, so nothing already there is announced as new; from the run after that, new ones alert.
+
+**Ranked by importance.** Alerts are listed most important first: a new finding (high and critical before the rest), then a new web origin or host, then a new port, then new technology, then a name or port that came **back**, then anything **gone**. A run keeps its changes in that order, and the order is also the one the webhook and the digest use.
 
 Scans already in the folder when a watch begins are history, not news: they are read in order and raise nothing. The first run a watch sees with no history becomes its **baseline** (one message saying so). To give a watch something to compare with from the start, open **Changes**, expand the watch and pick **Use as starting point** with the path to an existing `output.json`.
 
 ### The webhook
 
-One message per run, and none when nothing changed. Discord, ntfy or generic JSON. By default a message carries **counts only** (for example "2 new hosts · 1 new port · 1 gone"); setting `names` to `true` (or `LATTICE_WEBHOOK_NAMES=1`) adds the names of new hosts, up to 20. Anything that came from a scan is stripped of control and direction-changing characters, shown as code in Discord so it can't become a link, and Discord messages are sent with `allowed_mentions: {"parse": []}` so nothing in a scan can ping anyone. The address (a Discord webhook URL is a secret) is never shown in the app or the log, only its kind and host. A message that can't be delivered is kept and retried every 30 seconds, up to 8 times. A webhook that redirects is not followed.
+One message per run, and none when nothing changed. Discord, ntfy or generic JSON. By default a message carries **counts only** (for example "1 new finding (1 high) · 2 new hosts · 1 new port"); turning on **names** (the checkbox, `"names": true`, or `LATTICE_WEBHOOK_NAMES=1`) adds the names of the new things, most important first, up to 20. Anything that came from a scan is stripped of control and direction-changing characters, shown as code in Discord so it can't become a link, and Discord messages are sent with `allowed_mentions: {"parse": []}` so nothing in a scan can ping anyone. A message that can't be delivered is kept and retried every 30 seconds, up to 8 times. A webhook that redirects is not followed.
+
+**Daily digest.** Off by default. With it on (the checkbox, `"digest": true` or `LATTICE_WEBHOOK_DIGEST=1`), runs are held back and sent as **one message a day** for every watch, a line per watch, instead of one message per run: "example.com: 1 new finding (1 high) · 2 new hosts (3 runs)". The first one goes a day after the oldest held run, then a day after each one sent (`LATTICE_DIGEST_MINUTES` changes the day, to try it out). Nothing is dropped until the message has been accepted, turning the digest off sends what is held at once, and a notice about a watch itself (such as repeated failures) is never held for the digest.
+
+**Setting it from the app.** In **Changes**, under **Alerts**, you can set the address, choose its kind, turn names and the digest on or off, **Send a test**, and **Clear** what you set. The address is a secret (a Discord webhook URL is the key to the channel), so:
+
+- it is stored by the server in its own file, `webhook.json` in the data folder, written readable by its owner only (mode 0600 where the OS has modes; on Windows the folder inherits your profile's rights), and in no other file, log or history;
+- the page only ever gets it back **masked** (the scheme and host, then dots, for example `https://discord.com/••••••••6789`; nothing of a short path), and the field is empty after you save;
+- the page says what is in charge. Each setting is taken from the first of: an environment variable (`LATTICE_WEBHOOK_URL` and the others above), what was set in the app, then `config.json`. If an environment variable is set, **Alerts** says which, and that it wins over what you save there; what you saved is kept for the settings the environment leaves alone. **Clear** removes only what the app stored;
+- like every function the page calls, these go through the launch key and the cross-site check, so a program without the key can't change where alerts go;
+- the address is checked (`http` or `https`, no spaces) before it is saved.
+
+Lattice's own data folder is never read as a scan: **Follow**, folder watches and the starting-point picker all refuse anything inside it (after resolving links and `..`, and, for a WSL distro, through the `/mnt/c/...` path the distro sees it under), because it holds the webhook address, the launch key and every watch's history.
 
 To try it without a chat service, point it at a local listener and drop a finished `output.json` into the folder.
 
 ### In the app
 
-The **Changes** panel lists each watch with a heartbeat line, such as "Last complete run 03:12, 412 hosts, no changes", so silence never looks like breakage; a folder that can't be read is said plainly. Expand a watch for its runs, newest first; clicking a run draws it on the map, lists what it changed in the Changes panel and opens the time slider. The list is read-only.
+The **Changes** panel lists each watch with a heartbeat line, such as "Last complete run 03:12, 412 hosts, no changes", so silence never looks like breakage; a folder that can't be read is said plainly. Each watch shows how many changes are **to review**, and so does the **Changes** icon in the side bar. Expand a watch for what is waiting for you, most important first (see ranking above), each with a button to **mark it reviewed**, and **Mark all reviewed**; reviewed ones move to a list you can open and put back as unread. Reviewing changes nothing on the map or in the history; it keeps what happened at 02:00 on screen until you have looked at it, and the counts and what is reviewed survive a restart. Below that are the watch's runs, newest first; clicking a run draws it on the map, lists what it changed in the Changes panel and opens the time slider. Only the 2,000 newest unread changes and the 300 newest reviewed ones are kept for each watch.
 
 The empty first screen has **Try a sample**: a made-up target (`northwind.example`, with documentation addresses) and five weekly runs, loaded into your browser's history, so you can see new hosts, changed ports, gone hosts, the rings on the graph and the time slider in seconds, without a scanner. The sample brings made-up places for its addresses so it plays on the globe too. It is separate from the monitor and uses the same browser history as any imported scan.
 
@@ -279,7 +304,7 @@ example.com
 
 ### The data folder
 
-`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, one `inventory/<id>.json` per watch (the inventory, which runs were used, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
+`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, `webhook.json` (the address set from the app, owner-only), `digest.json` (when the last digest went out), one `inventory/<id>.json` per watch (the inventory, which runs were used, the changes waiting for review, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
 
 ### Limits
 
@@ -296,8 +321,8 @@ example.com
 - **Checked again at every run:** a scan watch's target, location, scanner and profile go through the same checks as a scan you start by hand, again each time it runs, so an edited or damaged `config.json` can't slip anything through (a target that starts with `-` never reaches a scanner).
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours, unless a watch sets its own limit. The limit is also enforced at the location.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan and scan watches entirely and keep only Import. `LATTICE_MONITOR=off` stops the background monitor, folder and scan watches alike.
-- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab. It writes files only for its launch key and the background monitor, in its data folder (see above). Text from a scan or an imported file is always shown as text, never run as part of the page. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file or doesn't come from Lattice's own page. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
-- **Reaching out:** the flat map asks OpenFreeMap for street tiles only after you **zoom in** past country level yourself (wheel, pinch, double-click, the **+** button, or opening a cluster). Until then it makes no outside request: the world view, like the globe, is drawn from bundled outlines, and picking a host centres on it without zooming in past country level. Once streets are on, the tile server sees which part of the world you are looking at, never your scan data. Two opt-in features send one IP each: a single-IP lookup or **Locate my connection** to a geolocation service for a city-level fix, and **Check exposure** to Shodan's free InternetDB for known CVEs. Bulk geolocation is offline. The background monitor's webhook posts a short message per finished run to the address you set in its settings file (nothing is sent unless you set one). Nothing else is sent anywhere.
+- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab. It writes files only for its launch key and the background monitor, in its data folder (see above). Text from a scan or an imported file is always shown as text, never run as part of the page. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file, anything inside Lattice's own data folder, or doesn't come from Lattice's own page. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
+- **Reaching out:** the flat map asks OpenFreeMap for street tiles only after you **zoom in** past country level yourself (wheel, pinch, double-click, the **+** button, or opening a cluster). Until then it makes no outside request: the world view, like the globe, is drawn from bundled outlines, and picking a host centres on it without zooming in past country level. Once streets are on, the tile server sees which part of the world you are looking at, never your scan data. Two opt-in features send one IP each: a single-IP lookup or **Locate my connection** to a geolocation service for a city-level fix, and **Check exposure** to Shodan's free InternetDB for known CVEs. Bulk geolocation is offline. The background monitor's webhook posts a short message per finished run (or a daily digest) to the address you set in the app, in an environment variable or in its settings file (nothing is sent unless you set one). Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
 ## Using the map
@@ -333,7 +358,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 - **Changes shows nothing after a scan:** only scans that ran to the end are saved and compared, and only against earlier runs of the same target with the same scanner, profile and location. The panel says when a run was left out and why. Histories saved by earlier versions of Lattice were keyed by target alone and are not carried over.
 - **A watch says it can't read its folder:** the folder must exist at that location (a Linux path needs a `wsl:<distro>` location, not `local`), and each scan must be in its own subfolder holding an `output.json`.
 - **A watch shows no new run:** only a finished run is used, and only once. Check that BBOT's `output.json` ends with a `SCAN` event whose status is `FINISHED`, and that its scan id (or folder) hasn't been used before.
-- **No webhook message arrived:** the heartbeat line shows messages waiting to send, and the Changes panel says when the last one failed. Nothing is sent for a run with no changes.
+- **No webhook message arrived:** the heartbeat line shows messages waiting to send, and the Changes panel says when the last one failed; use **Send a test** under **Alerts** to check the address. Nothing is sent for a run with no changes, and with the daily digest on nothing is sent until it is due.
 - **The flat map shows no streets:** street detail needs a connection to OpenFreeMap, and loads the first time you zoom in past country level. Without one, the country outlines and your hosts still draw.
 - **A VM isn't answering on SSH:** it may still be booting (give it a minute), or its SSH service is off. See VirtualBox VMs above.
 
@@ -345,7 +370,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `src/lib/graph/` | BBOT and nmap readers (one XML reader for page and server), host names, scope, force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/auth/` | The launch key in the page, and the check every server request passes |
-| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, webhook, the time function behind the slider |
+| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, the scope file, and safety checks |
