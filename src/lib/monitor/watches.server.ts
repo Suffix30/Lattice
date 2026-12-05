@@ -162,6 +162,8 @@ type LastRun = {
   ports: number;
   tally: Tally;
   baseline: boolean;
+  /** Already in the folder when the watch began, so not news. */
+  quiet?: boolean;
 };
 
 /** Everything a watch remembers, in one file, so a run and its place in the list land together. */
@@ -367,6 +369,7 @@ function takeRun(
     ports: applied.ports,
     tally: record.tally,
     baseline: record.baseline,
+    quiet: record.quiet,
   };
   if (webhook && !flags.quiet && !flags.seed) {
     const note: RunNote = {

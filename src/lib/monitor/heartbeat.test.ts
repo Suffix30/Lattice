@@ -54,3 +54,11 @@ describe("heartbeat", () => {
     ).toBe("There is no folder at /scans.");
   });
 });
+
+describe("heartbeat for history", () => {
+  it("does not call a run that was already in the folder a change", () => {
+    expect(heartbeat({ ...base, last: { ...last, quiet: true } }, time)).toBe(
+      "Last complete run 03:12, 412 hosts, already in the folder when the watch began",
+    );
+  });
+});
