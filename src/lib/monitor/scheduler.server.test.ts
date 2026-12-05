@@ -1,0 +1,208 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parseWatches, type ScanWatch } from "@/lib/monitor/config";
+import {
+  loadState,
+  resetScheduler,
+  scanStatus,
+  scheduleScans,
+  type Deps,
+} from "@/lib/monitor/scheduler.server";
+import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
+import type { LaunchInput } from "@/lib/scan/schema";
+import type { JobView } from "@/lib/scan/types";
+
+const MIN = 60_000;
+
+let home: string;
+let clock: number;
+let calls: { input: LaunchInput; opts: LaunchOpts; id: string }[];
+let busy: Map<string, string>;
+let settled: { complete: boolean; empty?: boolean };
+
+function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
+  const out = parseWatches([
+    {
+      name,
+      source: {
+        kind: "scan",
+        location: "local",
+        engine: "nmap",
+        targets: ["127.0.0.1"],
+        every: "10m",
+        ...source,
+      },
+    },
+  ]);
+  if (!out.scans[0]) throw new Error(out.problems.join("; "));
+  return out.scans[0];
+}
+
+function deps(over: Partial<Deps> = {}): Deps {
+  return {
+    launch: async (input, opts) => {
+      const id = `scan-${calls.length}`;
+      calls.push({ input, opts, id });
+      busy.set(input.location, id);
+      return { id, state: "running" } as JobView;
+    },
+    runningAt: (location) =>
+      busy.has(location) ? ({ id: busy.get(location) } as JobView) : undefined,
+    now: () => clock,
+    random: () => 0,
+    settle: async () => settled,
+    ...over,
+  };
+}
+
+function end(i: number, over: Partial<JobEnd> = {}): void {
+  const call = calls[i];
+  busy.delete(call.input.location);
+  call.opts.onEnd?.({
+    id: call.id,
+    state: "done",
+    reason: "exited",
+    exitCode: 0,
+    partial: false,
+    startedAt: clock - MIN,
+    endedAt: clock,
+    events: 3,
+    output: "",
+    ...over,
+  });
+}
+
+const flush = () => new Promise((r) => setTimeout(r, 20));
+
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "lattice-sched-"));
+  process.env.LATTICE_HOME = home;
+  delete process.env.LATTICE_SCAN;
+  delete process.env.LATTICE_MONITOR;
+  resetScheduler();
+  clock = Date.UTC(2026, 0, 1);
+  calls = [];
+  busy = new Map();
+  settled = { complete: true };
+});
+
+afterEach(async () => {
+  delete process.env.LATTICE_HOME;
+  await rm(home, { recursive: true, force: true });
+});
+
+describe("scan watch scheduler", () => {
+  it("runs a new watch at once, then times the next run from the end of the last", async () => {
+    const w = watch({ targets: ["127.0.0.1", "127.0.0.2"], every: "10m", timeLimit: "3m" });
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+    expect(calls[0].input).toMatchObject({
+      targets: ["127.0.0.1", "127.0.0.2"],
+      timeLimitMs: 3 * MIN,
+    });
+    expect(calls[0].opts).toMatchObject({ origin: "watch", watchId: w.id });
+
+    clock += 2 * MIN;
+    end(0);
+    await flush();
+    const state = await loadState(w.id);
+    expect(state.last?.outcome).toBe("complete");
+    expect(state.nextDue).toBe(clock + 10 * MIN);
+
+    clock += 9 * MIN;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+    clock += MIN;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(2);
+  });
+
+  it("adds at most a tenth of the interval, up to ten minutes, as jitter", async () => {
+    const w = watch({ every: "1d" });
+    await scheduleScans([w], deps({ random: () => 0.999 }));
+    end(0);
+    await flush();
+    const state = await loadState(w.id);
+    expect(state.nextDue! - clock).toBeGreaterThan(24 * 60 * MIN);
+    expect(state.nextDue! - clock).toBeLessThanOrEqual(24 * 60 * MIN + 10 * MIN);
+  });
+
+  it("runs once on waking, not once per missed interval", async () => {
+    const w = watch({ every: "5m" });
+    await scheduleScans([w], deps());
+    end(0);
+    await flush();
+    clock += 7 * 24 * 60 * MIN;
+    for (let i = 0; i < 5; i++) await scheduleScans([w], deps());
+    expect(calls).toHaveLength(2);
+  });
+
+  it("runs one scan per location and queues the rest", async () => {
+    const a = watch({ targets: ["127.0.0.1"] }, "A");
+    const b = watch({ targets: ["127.0.0.2"] }, "B");
+    const c = watch({ targets: ["127.0.0.3"], location: "wsl:example" }, "C");
+    await scheduleScans([a, b, c], deps());
+    expect(calls.map((x) => x.input.targets[0])).toEqual(["127.0.0.1", "127.0.0.3"]);
+    expect((await scanStatus(b)).state).toBe("queued");
+    await scheduleScans([a, b, c], deps());
+    expect(calls).toHaveLength(2);
+    end(0);
+    await flush();
+    await scheduleScans([a, b, c], deps());
+    expect(calls.map((x) => x.input.targets[0])).toEqual(["127.0.0.1", "127.0.0.3", "127.0.0.2"]);
+  });
+
+  it("waits while someone's own scan holds the location", async () => {
+    busy.set("local", "scan-by-hand");
+    const w = watch({});
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(0);
+    expect((await scanStatus(w)).state).toBe("queued");
+  });
+
+  it("stops when LATTICE_SCAN=off or LATTICE_MONITOR=off", async () => {
+    const w = watch({});
+    process.env.LATTICE_SCAN = "off";
+    await scheduleScans([w], deps());
+    delete process.env.LATTICE_SCAN;
+    process.env.LATTICE_MONITOR = "off";
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(0);
+    delete process.env.LATTICE_MONITOR;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+  });
+
+  it("records a refused launch as failed and tries again later", async () => {
+    const w = watch({});
+    await scheduleScans(
+      [w],
+      deps({
+        launch: async () => {
+          throw new Error("No rule in the scope file covers example.com.");
+        },
+      }),
+    );
+    const state = await loadState(w.id);
+    expect(state.last).toMatchObject({
+      outcome: "failed",
+      reason: expect.stringContaining("scope file"),
+    });
+    expect(state.running).toBeUndefined();
+    expect(state.nextDue).toBe(clock + 10 * MIN);
+  });
+
+  it("treats a run left over from before a restart as interrupted, then runs again", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    resetScheduler();
+    calls = [];
+    busy.clear();
+    await scheduleScans([w], deps());
+    const state = await loadState(w.id);
+    expect(calls).toHaveLength(1);
+    expect(state.running?.runId).toBeTruthy();
+  });
+});

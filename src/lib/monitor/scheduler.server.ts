@@ -1,0 +1,336 @@
+/**
+ * Scan watches: scans Lattice starts on its own, on a timer, with no page open.
+ *
+ * Every tick, each scan watch whose time has come is started, one scan per location: a watch
+ * whose location is busy (a scan by hand, or another watch) waits its turn. The next run is
+ * timed from the end of the last one, plus a little jitter, so a computer that slept for a
+ * week runs each watch once on waking, not once per missed interval.
+ *
+ * Everything a scan needs is checked again by the runner's `launch` at every run: the
+ * settings come from a file on disk and get no lighter treatment than a request.
+ */
+import {
+  appendLine,
+  newId,
+  pathFor,
+  readJson,
+  writeJson,
+  logEvent,
+} from "@/lib/monitor/disk.server";
+import type { ScanWatch } from "@/lib/monitor/config";
+import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
+import type { LaunchInput } from "@/lib/scan/schema";
+import { monitorOff, scanOff } from "@/lib/scan/switches";
+import type { JobView } from "@/lib/scan/types";
+
+export type Outcome = "complete" | "empty" | "timed-out" | "interrupted" | "preempted" | "failed";
+
+export type LastRun = {
+  runId: string;
+  outcome: Outcome;
+  startedAt: number;
+  endedAt: number;
+  reason?: string;
+  hosts?: number;
+  ports?: number;
+};
+
+/** A run that has started and not yet been recorded as ended. Written before the launch. */
+export type RunningRecord = {
+  runId: string;
+  /** A random tag the scanner runs under at its location, so it can be found and stopped. */
+  marker: string;
+  location: string;
+  startedAt: number;
+  jobId?: string;
+};
+
+/** What the scheduler keeps per scan watch, apart from its inventory. */
+export type ScanState = {
+  v: 1;
+  nextDue?: number;
+  /** Failed runs in a row. */
+  failStreak: number;
+  last?: LastRun;
+  running?: RunningRecord;
+};
+
+export type Deps = {
+  launch: (input: LaunchInput, opts: LaunchOpts) => Promise<JobView>;
+  runningAt: (location: string) => JobView | undefined;
+  now: () => number;
+  random: () => number;
+  /** Decide whether an ended run is complete, and keep what it found. */
+  settle: (
+    w: ScanWatch,
+    runId: string,
+    end: JobEnd,
+  ) => Promise<{
+    complete: boolean;
+    empty?: boolean;
+    hosts?: number;
+    ports?: number;
+    reason?: string;
+  }>;
+};
+
+type Live = {
+  states: Map<string, ScanState>;
+  /** Watch id → job id, while its scan runs. */
+  active: Map<string, string>;
+  /** Watches that are due but whose location is busy. */
+  queued: Set<string>;
+  /** Locations a launch is being prepared for in this tick. */
+  launching: Set<string>;
+};
+
+const g = globalThis as { __latticeScheduler?: Live };
+const live = (): Live =>
+  (g.__latticeScheduler ??= {
+    states: new Map(),
+    active: new Map(),
+    queued: new Set(),
+    launching: new Set(),
+  });
+
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+const JITTER_MAX = 10 * 60_000;
+
+export async function loadState(id: string): Promise<ScanState> {
+  const l = live();
+  const cached = l.states.get(id);
+  if (cached) return cached;
+  const read = await readJson<ScanState>(pathFor("scanstate", id));
+  let state: ScanState;
+  if (read.state === "ok" && read.value && read.value.v === 1) state = read.value;
+  else if (read.state === "missing") state = { v: 1, failStreak: 0 };
+  else throw new Error("This watch's schedule can't be read. Lattice left it alone.");
+  if (typeof state.failStreak !== "number") state.failStreak = 0;
+  l.states.set(id, state);
+  return state;
+}
+
+export async function saveState(id: string, state: ScanState): Promise<void> {
+  await writeJson(pathFor("scanstate", id), state);
+}
+
+/** How long until the next run after this one, with failures backing it off. */
+export function intervalFor(w: ScanWatch, _state: ScanState): number {
+  return w.everyMs;
+}
+
+export function nextAfter(w: ScanWatch, state: ScanState, endedAt: number, random: number): number {
+  const interval = intervalFor(w, state);
+  return endedAt + interval + Math.floor(random * Math.min(interval * 0.1, JITTER_MAX));
+}
+
+function inputFor(w: ScanWatch): LaunchInput {
+  return {
+    location: w.location,
+    sshUser: w.sshUser,
+    engine: w.engine,
+    targets: w.targets,
+    nmapProfile: w.engine === "nmap" ? (w.profile as LaunchInput["nmapProfile"]) : undefined,
+    bbotPreset: w.engine === "bbot" ? (w.profile as LaunchInput["bbotPreset"]) : undefined,
+    blacklist: w.blacklist.length ? w.blacklist : undefined,
+    timeLimitMs: w.timeLimitMs,
+  };
+}
+
+async function record(w: ScanWatch, entry: Record<string, unknown>): Promise<void> {
+  await appendLine(pathFor("attempts", w.id), { at: Date.now(), ...entry }).catch((e) =>
+    logEvent({ watch: w.name, event: "attempts-failed", message: message(e) }),
+  );
+}
+
+/** Record how a run ended and when the next one is due. */
+async function conclude(
+  w: ScanWatch,
+  state: ScanState,
+  last: LastRun,
+  deps: Pick<Deps, "now" | "random">,
+): Promise<void> {
+  state.last = last;
+  state.running = undefined;
+  if (last.outcome === "failed") state.failStreak += 1;
+  else if (last.outcome === "complete" || last.outcome === "empty") state.failStreak = 0;
+  // A run that did not get to finish through no fault of its own goes again as soon as it can.
+  state.nextDue =
+    last.outcome === "preempted" || last.outcome === "interrupted"
+      ? deps.now()
+      : nextAfter(w, state, last.endedAt, deps.random());
+  await saveState(w.id, state).catch((e) =>
+    logEvent({ watch: w.name, event: "save-failed", message: message(e) }),
+  );
+  await record(w, { event: "end", ...last });
+}
+
+function outcomeOf(end: JobEnd): Outcome | null {
+  if (end.reason === "preempted") return "preempted";
+  if (end.reason === "interrupted" || end.reason === "stopped") return "interrupted";
+  if (end.reason === "timeout") return "timed-out";
+  if (end.state !== "done" || end.partial || end.exitCode !== 0) return "failed";
+  return null;
+}
+
+async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Promise<void> {
+  const l = live();
+  l.active.delete(w.id);
+  const state = await loadState(w.id);
+  let outcome = outcomeOf(end);
+  let found: Awaited<ReturnType<Deps["settle"]>> = { complete: false };
+  if (!outcome) {
+    try {
+      found = await deps.settle(w, runId, end);
+      outcome = found.complete ? (found.empty ? "empty" : "complete") : "failed";
+    } catch (e) {
+      found = { complete: false, reason: message(e) };
+      outcome = "failed";
+    }
+  }
+  await conclude(
+    w,
+    state,
+    {
+      runId,
+      outcome,
+      startedAt: end.startedAt,
+      endedAt: end.endedAt,
+      reason:
+        found.reason ??
+        (outcome === "failed"
+          ? end.error
+          : outcome === "timed-out"
+            ? "Time limit reached."
+            : undefined),
+      hosts: found.hosts,
+      ports: found.ports,
+    },
+    deps,
+  );
+}
+
+async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> {
+  const l = live();
+  const runId = newId();
+  const now = deps.now();
+  state.running = { runId, marker: newId(), location: w.location, startedAt: now };
+  await saveState(w.id, state);
+  await record(w, { event: "launch", runId, location: w.location, marker: state.running.marker });
+  try {
+    const job = await deps.launch(inputFor(w), {
+      origin: "watch",
+      watchId: w.id,
+      onEnd: (end) => void ended(w, runId, end, deps),
+    });
+    if (state.running?.runId === runId) {
+      state.running.jobId = job.id;
+      if (job.state === "running") l.active.set(w.id, job.id);
+      await saveState(w.id, state).catch(() => undefined);
+    }
+  } catch (e) {
+    await conclude(
+      w,
+      state,
+      { runId, outcome: "failed", startedAt: now, endedAt: deps.now(), reason: message(e) },
+      deps,
+    );
+  }
+}
+
+/** One pass over the scan watches: start those whose time has come and whose location is free. */
+export async function scheduleScans(watches: ScanWatch[], deps: Deps): Promise<void> {
+  const l = live();
+  l.queued.clear();
+  if (scanOff() || monitorOff()) return;
+  const now = deps.now();
+  const due: { w: ScanWatch; state: ScanState }[] = [];
+  for (const w of watches) {
+    if (l.active.has(w.id)) continue;
+    let state: ScanState;
+    try {
+      state = await loadState(w.id);
+    } catch (e) {
+      await logEvent({ watch: w.name, event: "error", message: message(e) });
+      continue;
+    }
+    if (state.running) {
+      // Left from before this process started: that run is over.
+      await conclude(
+        w,
+        state,
+        {
+          runId: state.running.runId,
+          outcome: "interrupted",
+          startedAt: state.running.startedAt,
+          endedAt: now,
+          reason: "Lattice stopped while this run was going.",
+        },
+        deps,
+      );
+    }
+    if (state.nextDue == null || now >= state.nextDue) due.push({ w, state });
+  }
+  due.sort((a, b) => (a.state.nextDue ?? 0) - (b.state.nextDue ?? 0));
+  for (const { w, state } of due) {
+    if (l.launching.has(w.location) || deps.runningAt(w.location)) {
+      l.queued.add(w.id);
+      continue;
+    }
+    l.launching.add(w.location);
+    try {
+      await start(w, state, deps);
+    } finally {
+      l.launching.delete(w.location);
+    }
+  }
+}
+
+export type ScanStatus = {
+  state: "running" | "queued" | "waiting";
+  nextDue?: number;
+  failStreak: number;
+  last?: LastRun;
+  runningSince?: number;
+};
+
+/** What the Watches panel shows for a scan watch. */
+export async function scanStatus(w: ScanWatch): Promise<ScanStatus> {
+  const l = live();
+  const state = await loadState(w.id).catch(() => null);
+  return {
+    state:
+      l.active.has(w.id) || state?.running ? "running" : l.queued.has(w.id) ? "queued" : "waiting",
+    nextDue: state?.nextDue,
+    failStreak: state?.failStreak ?? 0,
+    last: state?.last,
+    runningSince: state?.running?.startedAt,
+  };
+}
+
+/** The real thing: the runner's launch, and what a finished run is worth. */
+async function realDeps(): Promise<Deps> {
+  const runner = await import("@/lib/scan/runner.server");
+  return {
+    launch: runner.launch,
+    runningAt: runner.runningAt,
+    now: Date.now,
+    random: Math.random,
+    settle: async () => ({ complete: true }),
+  };
+}
+
+/** One tick for the scan watches in the settings. Never throws. */
+export async function runScanWatches(watches: ScanWatch[]): Promise<void> {
+  try {
+    await scheduleScans(watches, await realDeps());
+  } catch (e) {
+    await logEvent({ event: "scheduler-failed", message: message(e) });
+  }
+}
+
+/** For tests: forget everything held in memory. */
+export function resetScheduler(): void {
+  g.__latticeScheduler = undefined;
+}

@@ -543,6 +543,11 @@ async function pollWatch(w: WatchDef, webhook: WebhookConfig | null): Promise<vo
   }
 }
 
+/** The settings as the last tick read them. */
+export function currentConfig(): Config {
+  return live().config;
+}
+
 /** One pass over every watch. Never throws. */
 export async function runWatches(): Promise<void> {
   const l = live();

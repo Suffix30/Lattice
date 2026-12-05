@@ -43,11 +43,32 @@ const TIMEOUT: Record<Engine, number> = {
   bbot: 2 * 60 * 60_000,
 };
 
+/** Why a scan ended, as far as the runner knows. */
+export type EndReason = "exited" | "timeout" | "stopped" | "preempted" | "interrupted";
+
+/** What a watch learns when its scan ends. */
+export type JobEnd = {
+  id: string;
+  state: "done" | "failed" | "stopped";
+  reason: EndReason;
+  exitCode: number | null;
+  error?: string;
+  partial: boolean;
+  startedAt: number;
+  endedAt: number;
+  events: number;
+  /** The scan's output, in the engine's own format. */
+  output: string;
+};
+
 type Job = JobView & {
   chunks: string[];
   size: number;
   stop?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  endReason?: EndReason;
+  exitCode?: number | null;
+  onEnd?: (end: JobEnd) => void;
 };
 
 type Store = { jobs: Map<string, Job> };
@@ -152,6 +173,34 @@ function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) 
   if (error) job.error = error;
   if (job.timer) clearTimeout(job.timer);
   job.stop = undefined;
+  const onEnd = job.onEnd;
+  job.onEnd = undefined;
+  if (onEnd) {
+    try {
+      onEnd({
+        id: job.id,
+        state,
+        reason: job.endReason ?? "exited",
+        exitCode: job.exitCode ?? null,
+        error: job.error,
+        partial: Boolean(job.partial),
+        startedAt: job.startedAt,
+        endedAt: job.endedAt,
+        events: job.events,
+        output: outputSince(job, 0),
+      });
+    } catch (e) {
+      console.error("[lattice] a scan's end could not be recorded:", e);
+    }
+  }
+}
+
+/** The scan running at a location, if any. */
+export function runningAt(location: string): JobView | undefined {
+  for (const job of store.jobs.values()) {
+    if (job.state === "running" && job.location === location) return view(job, false);
+  }
+  return undefined;
 }
 
 function prune() {
@@ -177,6 +226,8 @@ export type LaunchOpts = {
   /** A scan someone started from the Run panel, or one a watch started on its own. */
   origin: "hand" | "watch";
   watchId?: string;
+  /** Called once, when the scan has ended for whatever reason. */
+  onEnd?: (end: JobEnd) => void;
 };
 
 function zodMessage(e: unknown): string {
@@ -319,8 +370,11 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     events: 0,
     log: [],
     format: input.engine === "nmap" ? "nmap" : "bbot",
+    origin: opts.origin,
+    watchId: opts.watchId,
     chunks: [],
     size: 0,
+    onEnd: opts.onEnd,
   };
   store.jobs.set(id, job);
   logLine(
@@ -347,6 +401,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   };
   job.timer = setTimeout(() => {
     logLine(job, "Time limit reached; stopping.");
+    job.endReason ??= "timeout";
     job.stop?.();
   }, timeLimit);
 
@@ -406,7 +461,11 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     ),
   );
   proc.child.on("close", (code) => {
-    if (stopping) finish(job, "stopped");
+    job.exitCode = code;
+    if (stopping) {
+      job.endReason ??= "stopped";
+      finish(job, "stopped");
+    }
     else if (code === 0) finish(job, "done");
     else if (job.size) {
       // Something came back, but not a clean run: draw it, and don't treat it as complete.

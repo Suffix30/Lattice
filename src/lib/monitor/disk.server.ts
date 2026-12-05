@@ -27,9 +27,17 @@ export function safeId(id: string): string {
   return id;
 }
 
+export type FileKind = "inventory" | "runs" | "scanstate" | "attempts";
+
 /** Where a file of a given kind lives. `id` must be one `safeId` accepts. */
-export function pathFor(kind: "inventory" | "runs", id: string): string {
-  return join(dataDir(), kind, `${safeId(id)}.${kind === "runs" ? "jsonl" : "json"}`);
+export function pathFor(kind: FileKind, id: string): string {
+  const ext = kind === "runs" || kind === "attempts" ? "jsonl" : "json";
+  return join(dataDir(), kind, `${safeId(id)}.${ext}`);
+}
+
+/** A watch run's output, kept on disk: `<data>/output/<watch>/<run>.<ext>`. */
+export function outputPath(watch: string, run: string, ext: "ndjson" | "xml"): string {
+  return join(dataDir(), "output", safeId(watch), `${safeId(run)}.${ext}`);
 }
 
 export const configPath = () => join(dataDir(), "config.json");
@@ -116,6 +124,11 @@ export function writeJson(path: string, value: unknown): Promise<void> {
     }
     await writeAtomic(path, JSON.stringify(value));
   });
+}
+
+/** Write a text file whole (a watch run's output), the same safe way as JSON. */
+export function writeText(path: string, text: string): Promise<void> {
+  return enqueue(() => writeAtomic(path, text));
 }
 
 /** Keep `path.bak` equal to `path`, once `path` is known to be good. */

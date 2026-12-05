@@ -126,6 +126,10 @@ export type JobView = {
   /** Finished, but not the whole picture: the scanner exited with an error or output was cut. */
   partial?: boolean;
   format: "bbot" | "nmap";
+  /** Started from the Run panel, or by a watch on its own. */
+  origin?: "hand" | "watch";
+  /** The watch that started it. */
+  watchId?: string;
 };
 
 /** A piece of a file another program is still writing, read from a byte offset. */
