@@ -20,7 +20,10 @@ export default defineConfig(({ command, isPreview }) => ({
     tailwindcss(),
     tanstackStart(),
     // `npm run build` produces a plain Node server in .output/ that `npm start` runs.
-    ...(command === "build" || isPreview ? [nitro({ preset: "node-server" })] : []),
+    // A start-up plugin runs the folder-watch monitor with no page open.
+    ...(command === "build" || isPreview
+      ? [nitro({ preset: "node-server", plugins: ["./src/lib/monitor/nitro-plugin.ts"] })]
+      : []),
     viteReact(),
   ],
 }));
