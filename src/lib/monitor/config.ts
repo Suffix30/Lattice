@@ -3,7 +3,7 @@
  * they are loaded. A watch that doesn't pass is left out and the reason is reported; it is
  * never run. Two kinds of watch share the list, told apart by `source.kind`:
  *
- *   { "name": "Scans folder", "source": { "kind": "files", "location": "wsl:Ubuntu", "folder": "~/.bbot/scans" } }
+ *   { "name": "Scans folder", "source": { "kind": "files", "location": "wsl:lab-distro", "folder": "~/.bbot/scans" } }
  *   { "name": "Lab", "source": { "kind": "scan", "location": "local", "engine": "nmap",
  *     "targets": ["127.0.0.1"], "every": "6h" } }
  *

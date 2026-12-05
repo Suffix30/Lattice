@@ -17,7 +17,7 @@ const scan = (source: Record<string, unknown>, name = "Lab") => ({
 describe("watch settings", () => {
   it("reads folder watches both ways, and scan watches", () => {
     const out = parseWatches([
-      { location: "wsl:Ubuntu", folder: "~/.bbot/scans" },
+      { location: "wsl:lab-distro", folder: "~/.bbot/scans" },
       { name: "Docker", source: { kind: "files", folder: "/srv/bbot" } },
       scan({ engine: "builtin", every: "5m", timeLimit: "2m" }),
       scan(
