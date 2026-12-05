@@ -183,6 +183,7 @@ export function LatticeApp() {
     hideOut: false,
     hiddenIds: new Set<string>(),
     ghostIds: new Set<string>(),
+    graphView: true,
   });
 
   const [graph, setGraph] = useState<GraphData>(EMPTY_GRAPH);
@@ -466,6 +467,7 @@ export function LatticeApp() {
   // On the slider the rings come from the run on show, not from the last comparison.
   stateRef.current.newIds = tv.vis ? tv.vis.fresh : changeIds.isNew;
   stateRef.current.changedIds = tv.vis ? EMPTY_SET : changeIds.changed;
+  stateRef.current.graphView = view === "graph";
   stateRef.current.hiddenIds = tv.vis?.hidden ?? EMPTY_SET;
   stateRef.current.ghostIds = tv.vis?.ghost ?? EMPTY_SET;
   stateRef.current.vulnIds = vulnIds;
@@ -474,7 +476,7 @@ export function LatticeApp() {
   // Repaint the canvas when names, change/vuln sets, or scope shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds, vulnIds, outIds, hideOut, tv.vis]);
+  }, [labels, changeIds, vulnIds, outIds, hideOut, tv.vis, view]);
   // Sliding to a run the selected node isn't in yet puts the selection away.
   useEffect(() => {
     if (selectedId && tv.vis?.hidden.has(selectedId)) setSelectedId(null);
@@ -599,7 +601,8 @@ export function LatticeApp() {
           : sim.alpha > 0.02
             ? "Cooling"
             : "Settled";
-      if (statusRef.current) {
+      // The globe and map write their own count there; a repaint must not overwrite it.
+      if (statusRef.current && stateRef.current.graphView) {
         const hidden = stateRef.current.hiddenIds.size;
         statusRef.current.textContent =
           hidden > 0
@@ -1859,7 +1862,7 @@ export function LatticeApp() {
                     onClick={loadSample}
                     className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm text-muted underline-offset-4 hover:text-fg hover:underline"
                   >
-                    <Activity className="size-4" /> Try a sample: a made-up target, three runs
+                    <Activity className="size-4" /> Try a sample: a made-up target, five weekly runs
                   </button>
                 </div>
               </div>

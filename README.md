@@ -163,7 +163,7 @@ The monitor starts with the built server (`npm start`). In `npm run dev` it star
 
 ### What it tells you
 
-Each watch keeps an **inventory** built straight from the scan's events (not from the drawn map, so the 6,000-node limit doesn't apply and a 60,000-event scan is compared in full): one record per host and per open port, with when it was first seen, when it was last seen, how many runs in a row it has been missing, and whether it is in scope (BBOT's `scope_distance` 0). Alerts follow three rules:
+Each watch keeps an **inventory** built straight from the scan's events (not from the drawn map, so the 6,000-node limit doesn't apply and a 60,000-event scan is compared in full): one record per host and per open port, with when it was first seen, when it was last seen, how many runs in a row it has been missing, when it was declared gone and when it came back, and whether it is in scope (BBOT's `scope_distance` 0). Alerts follow three rules:
 
 - **New:** a key never seen before (or a neighbour outside the scope that has now joined it).
 - **Back:** a key that had been declared gone and has returned.
@@ -181,9 +181,22 @@ To try it without a chat service, point it at a local listener and drop a finish
 
 ### In the app
 
-The **Changes** panel lists each watch with a heartbeat line, such as "Last complete run 03:12, 412 hosts, no changes", so silence never looks like breakage; a folder that can't be read is said plainly. Expand a watch for its runs, newest first; clicking a run draws it on the map and lists what it changed in the Changes panel. The list is read-only.
+The **Changes** panel lists each watch with a heartbeat line, such as "Last complete run 03:12, 412 hosts, no changes", so silence never looks like breakage; a folder that can't be read is said plainly. Expand a watch for its runs, newest first; clicking a run draws it on the map, lists what it changed in the Changes panel and opens the time slider. The list is read-only.
 
-The empty first screen has **Try a sample**: a made-up target (`northwind.example`, with documentation addresses) and three runs, loaded into your browser's history, so you can see new hosts, changed ports, gone hosts and the rings on the graph in seconds, without a scanner. It is separate from the monitor and uses the same browser history as any imported scan.
+The empty first screen has **Try a sample**: a made-up target (`northwind.example`, with documentation addresses) and five weekly runs, loaded into your browser's history, so you can see new hosts, changed ports, gone hosts, the rings on the graph and the time slider in seconds, without a scanner. The sample brings made-up places for its addresses so it plays on the globe too. It is separate from the monitor and uses the same browser history as any imported scan.
+
+### The time slider
+
+When a watch (or the sample) is on the map, a bar under the map holds a slider over its runs, with a play button. It works on the graph, the globe and the flat map. Moving it shows the target as it was at that run:
+
+- Hosts and open ports **not seen yet** are hidden: not drawn, not clickable and not found by search or listed in Nodes.
+- Ones **declared gone** by then (missing from two complete runs in a row) are drawn faded, with a dashed ring, and greyed on the globe and map. A name that was missing for one run and came back was never gone, so it is never faded; one that went and later returned is faded exactly for the runs it was gone, and carries the "new" ring in the run it came back.
+- Ones **new in that run** carry the green "new" ring. The first run of a history is its baseline, so nothing in it is ringed.
+- The bar says which run it is, its date, and a count line: hosts and open ports present, how many are new, and how many are gone. A port that appeared or went with its host is counted with that host. For a watch on domains, the addresses names resolve to are not counted.
+
+**Play** steps through the runs so a month of history takes about ten seconds, whatever the number of runs (a history of only a few runs plays at most one run every 1.5 seconds). It pauses when you press it again or move the slider, and plays again from the start when it is at the end. The slider is a native range control, so the arrow keys, Home and End move it, and Space plays or pauses. The layout is made once, for every host the history ever had, and only what is shown changes, so nothing moves while you slide. Closing the bar (the cross) shows everything again. The Changes panel keeps listing the run you opened.
+
+The slider reads the first-seen and gone times the inventory keeps. Watches that were being kept before the slider existed have no record of a name that went and came back earlier, so such a name is shown as present throughout; names still gone are faded from the second run after the last one that had them. The slider covers a watch's latest 366 runs, and draws at most the 6,000 nodes the map always does.
 
 ### The data folder
 
@@ -245,10 +258,10 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 
 | Path | What it is |
 |---|---|
-| `src/components/lattice/` | The app: map, panels, Import and Run scan |
+| `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
 | `src/lib/graph/` | BBOT and nmap readers, host names, scope, force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
-| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder watches, inventory and alert rules, webhook |
+| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder watches, inventory and alert rules, webhook, the time function behind the slider |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, and safety checks |
