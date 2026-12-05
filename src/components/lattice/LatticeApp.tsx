@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { parseScan } from "@/lib/graph/import";
+import { BbotFeed } from "@/lib/graph/bbot";
 import { geolocateGraph } from "@/lib/geo/from-graph";
 import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
 import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist";
@@ -43,6 +44,7 @@ import { geolocate, isIp, jitter } from "@/lib/geo/geoip";
 import { geolocateOnline } from "@/lib/geo/online";
 import type { GeoHost } from "@/lib/geo/types";
 import { ImportSection } from "@/components/lattice/ImportSection";
+import { useFollow, type LiveOpts, type LiveResult } from "@/components/lattice/useFollow";
 import type { GlobeHandle } from "@/components/lattice/GlobeView";
 // three.js + globe.gl are heavy and only needed for the globe, so load them on demand.
 const GlobeView = lazy(() =>
@@ -56,7 +58,7 @@ const MapView = lazy(() =>
 const MiniMap = lazy(() =>
   import("@/components/lattice/MiniMap").then((m) => ({ default: m.MiniMap })),
 );
-import { RunTab, type MapMeta } from "@/components/lattice/RunTab";
+import { RunTab, type MapMeta, type MapOpts } from "@/components/lattice/RunTab";
 import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
 import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
 import {
@@ -103,11 +105,17 @@ type Api = {
   toggleHold: (id: string) => boolean;
   onChromeChange: () => void;
   load: (data: GraphData) => void;
+  /** Grow or update the drawn graph in place, keeping positions and the camera. */
+  merge: (data: GraphData) => void;
   recolor: () => void;
   setForces: (forces: Forces) => void;
 };
 
 const KINDS: Kind[] = ["host", "port", "web", "tech", "finding", "mail", "net"];
+/** Rows per kind in the Nodes list; search narrows a big scan down. */
+const LIST_MAX = 200;
+/** Far enough out to frame a scan of a few thousand nodes. */
+const MIN_ZOOM = 0.03;
 
 /** The four things you can do, one per icon in the side bar. */
 type Section = "run" | "import" | "nodes" | "changes" | "map";
@@ -497,7 +505,7 @@ export function LatticeApp() {
         // area so opening then closing a panel lands back where you were.
         const wx = (prevW / 2 - cam.x) / cam.k;
         const wy = (prevH / 2 - cam.y) / cam.k;
-        cam.k = clamp(cam.k * Math.sqrt((view.w * view.h) / (prevW * prevH)), 0.22, 3.4);
+        cam.k = clamp(cam.k * Math.sqrt((view.w * view.h) / (prevW * prevH)), MIN_ZOOM, 3.4);
         cam.x = view.w / 2 - wx * cam.k;
         cam.y = view.h / 2 - wy * cam.k;
       }
@@ -527,7 +535,7 @@ export function LatticeApp() {
       const bh = Math.max(80, maxY - minY);
       const availW = Math.max(48, view.w - p.left - p.right);
       const availH = Math.max(48, view.h - p.top - p.bottom);
-      const k = clamp(Math.min(availW / bw, availH / bh), 0.22, 1.65);
+      const k = clamp(Math.min(availW / bw, availH / bh), MIN_ZOOM, 1.65);
       const sx = p.left + availW / 2;
       const sy = p.top + availH / 2;
       return { k, x: sx - ((minX + maxX) / 2) * k, y: sy - ((minY + maxY) / 2) * k };
@@ -633,7 +641,7 @@ export function LatticeApp() {
     };
 
     const zoomAt = (sx: number, sy: number, nextK: number) => {
-      const k = clamp(nextK, 0.22, 3.4);
+      const k = clamp(nextK, MIN_ZOOM, 3.4);
       const wx = (sx - cam.x) / cam.k;
       const wy = (sy - cam.y) / cam.k;
       cam.k = k;
@@ -697,7 +705,7 @@ export function LatticeApp() {
         const p = pads();
         const hidden = sx < p.left || sx > view.w - p.right || sy < p.top || sy > view.h - p.bottom;
         if (onlyIfHidden && !hidden) return;
-        const k = clamp(Math.max(cam.k, 1), 0.22, 3.4);
+        const k = clamp(Math.max(cam.k, 1), MIN_ZOOM, 3.4);
         const cx = (p.left + view.w - p.right) / 2;
         const cy = (p.top + view.h - p.bottom) / 2;
         userMoved = true;
@@ -712,6 +720,13 @@ export function LatticeApp() {
         userMoved = false;
         palette = readPalette(canvas.parentElement);
         snapFit();
+      },
+      merge: (data) => {
+        sim.merge(data);
+        // Until you pan or zoom, keep the growing graph framed. A frozen graph doesn't
+        // move, so the frame loop won't refit it on its own.
+        if (!userMoved && (sim.frozen || sim.alpha <= 0.002)) animateTo(cameraForFit());
+        else wake();
       },
       recolor: () => {
         palette = readPalette(canvas.parentElement);
@@ -791,7 +806,7 @@ export function LatticeApp() {
         const mid = { x: (arr[0].x + arr[1].x) / 2, y: (arr[0].y + arr[1].y) / 2 };
         cam.x += mid.x - pinchMid.x;
         cam.y += mid.y - pinchMid.y;
-        const k = clamp(cam.k * (dist / pinchDist), 0.22, 3.4);
+        const k = clamp(cam.k * (dist / pinchDist), MIN_ZOOM, 3.4);
         const wx = (mid.x - cam.x) / cam.k;
         const wy = (mid.y - cam.y) / cam.k;
         cam.k = k;
@@ -975,6 +990,95 @@ export function LatticeApp() {
     apiRef.current?.load(next);
   }
 
+  /** Update the drawn graph to a newer version of itself, keeping layout, zoom and selection. */
+  function mergeGraph(next: GraphData) {
+    const ids = new Set(next.nodes.map((n) => n.id));
+    setGraph(next);
+    setSelectedId((cur) => (cur && ids.has(cur) ? cur : null));
+    setHolds((cur) => {
+      const kept = [...cur].filter((id) => ids.has(id));
+      return kept.length === cur.size ? cur : new Set(kept);
+    });
+    apiRef.current?.merge(next);
+  }
+
+  // ---- Live drawing: a scan that is still running, or a file another program is writing.
+  // Every live source keeps its own feed of events. One at a time is drawn; loading any
+  // other map stops drawing it, and it doesn't take the map back by itself.
+  const feedsRef = useRef(new Map<string, BbotFeed>());
+  const liveRef = useRef<{ id: string; drawn: boolean } | null>(null);
+  const ignoredRef = useRef(new Set<string>());
+  const geoSeqRef = useRef(0);
+
+  /** Place a graph's public hosts on the globe and map, ignoring answers that came too late. */
+  function locateGraph(next: GraphData, pickView: boolean) {
+    const seq = ++geoSeqRef.current;
+    void geolocateGraph(next).then(({ hosts }) => {
+      if (seq !== geoSeqRef.current) return;
+      setGeo(hosts);
+      if (pickView) {
+        setGeoSelId(null);
+        setView(hosts.length > 0 ? "map" : "graph");
+      }
+    });
+  }
+
+  /** Another map is being loaded: stop every live source from drawing over it. */
+  function detachLive() {
+    geoSeqRef.current += 1;
+    for (const id of feedsRef.current.keys()) ignoredRef.current.add(id);
+    if (liveRef.current) ignoredRef.current.add(liveRef.current.id);
+    feedsRef.current.clear();
+    liveRef.current = null;
+  }
+
+  /**
+   * New text from a live source. "live": it is on the map. "waiting": another live source
+   * has the map, so this one is gathered and drawn once that one ends. "off": another map
+   * was loaded since, so the source should stop sending.
+   */
+  function liveText(id: string, text: string, opts: LiveOpts): LiveResult {
+    if (opts.takeOver) {
+      if (liveRef.current?.id !== id) detachLive();
+      ignoredRef.current.delete(id);
+    }
+    if (ignoredRef.current.has(id)) return "off";
+    let feed = feedsRef.current.get(id);
+    if (!feed || opts.reset) {
+      feed = new BbotFeed();
+      feedsRef.current.set(id, feed);
+    }
+    const added = text ? feed.push(text) : 0;
+    if (!liveRef.current) liveRef.current = { id, drawn: false };
+    const live = liveRef.current;
+    if (live.id !== id) return "waiting";
+    if (opts.reset) live.drawn = false;
+    // Still catching up on a backlog: gather it all, then draw it in one go.
+    if (opts.hold || (live.drawn && !added && !opts.takeOver)) return "live";
+
+    const result = feed.build();
+    if (!result.ok) {
+      if (!live.drawn) setImportNote(`${opts.label} · waiting for something to draw…`);
+      return "live";
+    }
+    const next = opts.meta ? { ...result.graph, ...opts.meta } : result.graph;
+    setImportNote(`${opts.label} · ${result.note}`);
+    if (live.drawn) mergeGraph(next);
+    else applyGraph(next);
+    locateGraph(next, !live.drawn);
+    live.drawn = true;
+    return "live";
+  }
+
+  /** Stop drawing a live source and forget its events. */
+  function endLive(id: string) {
+    if (liveRef.current?.id === id) liveRef.current = null;
+    feedsRef.current.delete(id);
+    ignoredRef.current.delete(id);
+  }
+
+  const follow = useFollow(liveText, endLive);
+
   function tune(next: Forces) {
     setForces(next);
     apiRef.current?.setForces(next);
@@ -992,7 +1096,17 @@ export function LatticeApp() {
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 
-  function mapText(text: string, meta?: MapMeta): boolean {
+  function mapText(text: string, meta?: MapMeta, opts?: MapOpts): boolean {
+    // A live scan finishing: its events are already drawn, so update in place.
+    const live = liveRef.current;
+    const feedId = opts?.feed;
+    const finishing = Boolean(feedId && live?.id === feedId && live.drawn);
+    const feed = finishing && feedId ? feedsRef.current.get(feedId) : undefined;
+    if (feedId) endLive(feedId);
+    if (!finishing) {
+      detachLive();
+      follow.release();
+    }
     // Shodan / Censys / geo-CSV exports carry their own coordinates — use them straight.
     if (looksLikeExposure(text)) {
       const ex = parseExposure(text);
@@ -1027,14 +1141,16 @@ export function LatticeApp() {
       });
       return true;
     }
-    const result = parseScan(text);
+    const fromFeed = feed?.build();
+    const result = fromFeed?.ok ? { ...fromFeed, format: "bbot" as const } : parseScan(text);
     if (!result.ok) {
       setImportNote(result.error);
       return false;
     }
     setImportNote(`${result.format === "nmap" ? "nmap XML" : "BBOT events"} · ${result.note}`);
     const graph = meta ? { ...result.graph, ...meta } : result.graph;
-    applyGraph(graph);
+    if (finishing) mergeGraph(graph);
+    else applyGraph(graph);
     // Monitoring: snapshot this scan and diff it against the last run of the same target.
     const scanTarget = meta?.title ?? graph.title;
     if (scanTarget && graph.nodes.length) {
@@ -1051,12 +1167,8 @@ export function LatticeApp() {
       }
     }
     // The scan type picks the view: public (out in the world) hosts go on the map,
-    // a private network stays on the graph.
-    void geolocateGraph(graph).then(({ hosts }) => {
-      setGeo(hosts);
-      setGeoSelId(null);
-      setView(hosts.length > 0 ? "map" : "graph");
-    });
+    // a private network stays on the graph. A live scan picked its view when it started.
+    locateGraph(graph, !finishing);
     return true;
   }
 
@@ -1163,6 +1275,7 @@ export function LatticeApp() {
               visible={section === "run"}
               active={section === "run"}
               onMap={mapText}
+              onLive={liveText}
               onActivity={onScanActivity}
             />
             {section === "import" && (
@@ -1172,6 +1285,9 @@ export function LatticeApp() {
                 note={importNote}
                 onNote={setImportNote}
                 onMap={mapText}
+                follow={follow.state}
+                onFollow={follow.start}
+                onStopFollow={follow.stop}
               />
             )}
             {section === "nodes" &&
@@ -1854,7 +1970,7 @@ function NodesSection({
             <Swatch kind={g.kind} /> {kindLabel(g.kind)} · {g.nodes.length}
           </h3>
           <ul className="grid">
-            {g.nodes.map((n) => (
+            {g.nodes.slice(0, LIST_MAX).map((n) => (
               <li key={n.id}>
                 <button
                   type="button"
@@ -1872,6 +1988,11 @@ function NodesSection({
               </li>
             ))}
           </ul>
+          {g.nodes.length > LIST_MAX && (
+            <p className="px-2 text-muted">
+              {g.nodes.length - LIST_MAX} more. Search to find the one you want.
+            </p>
+          )}
         </section>
       ))}
     </div>

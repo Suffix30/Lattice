@@ -30,9 +30,10 @@ On Linux, run Lattice as your normal user, not as root.
 
 ## Getting data in
 
-Lattice opens on an empty map. Fill it in one of two ways:
+Lattice opens on an empty map. Fill it in one of three ways:
 
 - **Import**: read a scan file you already have.
+- **Follow**: watch a BBOT `output.json` that a scan elsewhere is still writing, and draw it as it grows.
 - **Run scan**: start a scan from Lattice.
 
 ### Import
@@ -46,9 +47,24 @@ Click **Import**, then paste the file's contents or choose **Open file**. Lattic
 
 The map shows hosts, open ports, one node per website origin (paths on the same site fold together), technologies, mail addresses (BBOT) and findings with the severity, confidence and description the tool recorded.
 
+Big BBOT scans, such as a port scan over whole address ranges, are drawn too, up to 6,000 nodes:
+
+- Each open port hangs off its host. When BBOT reports open ports on an address without reporting the address itself, Lattice adds that address so its ports have a home, and links it to the scanned range it falls in.
+- When there are too many ports to draw one by one, each host lists its open ports (in its details and on its role line, for example *Address · 3 open ports*) instead of getting a node per port. The note under the map says how many ports were shown this way.
+- Each range or other hub starts in its own patch of the graph, so a scan of several ranges reads as one cluster per range. Zoom in to read the addresses; far out, only the selected or matched nodes are labelled. The **Nodes** list shows the first 200 of each kind; search to find the rest.
+- Past 6,000 nodes, the lowest-priority events are left out, and the note counts them.
+
+### Follow a file
+
+For a BBOT scan that runs outside Lattice, in a terminal or a Docker container, open **Import** and use **Follow a file**. Enter the path to the scan's `output.json` and pick where the file is: **This PC**, or a WSL distro for a Linux path such as `~/scans/my_scan/output.json` or `/home/you/…` (on Windows, a `/` or `~` path picks your WSL distro for you). Click **Follow**.
+
+Lattice reads what's already there, then checks the file every two seconds and adds new events to the map as BBOT writes them. Nodes already drawn keep their places, and your zoom and selection stay put. An event that's only half written waits for the rest of its line. If the file is replaced (a new scan into the same folder), Lattice starts over from the top. **Stop following** stops reading and leaves the map as it is; importing or drawing anything else also stops it.
+
+Lattice's own server reads the file, on this computer or inside WSL through `wsl.exe`; nothing is uploaded or sent anywhere. Only `.json`, `.jsonl` and `.ndjson` files can be followed, and only from Lattice's own page on `localhost`, like Run scan. Following only reads the file: it never touches the scan that is writing it.
+
 ### Run scan
 
-Click **Run scan**, pick where the scan runs and which scanner to use, enter a target, tick the permission box and click **Start**. The map draws itself when the scan finishes. **Draw so far** shows partial results, and **Stop** ends a scan early and keeps what it found.
+Click **Run scan**, pick where the scan runs and which scanner to use, enter a target, tick the permission box and click **Start**. A BBOT or built-in scan draws live: new hosts, ports and findings join the map within a couple of seconds of the scanner reporting them, without moving what's already drawn. When the scan finishes, the map updates in place and the run is snapshotted for **Changes**. nmap scans draw when they finish. Importing or following something else while a scan runs takes the map over; **Draw so far** puts the running scan back and keeps drawing it live. **Stop** ends a scan early and keeps what it found.
 
 #### Scanners
 
@@ -99,7 +115,7 @@ A VM whose disk file is missing shows **can't start**, with the missing path. If
 
 Every scan is snapshotted and kept in your browser, keyed by its target. Re-scan the same target and the **Changes** panel shows what's different since last time: hosts that are new or gone, ports that opened or closed, and services that appeared. On the graph, a new host gets a green ring and a changed host an amber ring; click an entry in the panel to jump to it.
 
-Turn on **Monitor** in the Run tab to re-run the current scan automatically, every 5 to 60 minutes, while Lattice is open. When a run turns up something new, a toast pops up and the **Changes** tab is badged, so you notice without watching. History stays on your machine (a capped number of snapshots per target); **Clear history** forgets a target.
+Turn on **Monitor** in the Run tab to re-run the current scan automatically, every 5 to 60 minutes, while Lattice is open. Runs that Monitor starts draw once, when they finish, so the map you're comparing against isn't wiped at the start of each run. When a run turns up something new, a toast pops up and the **Changes** tab is badged, so you notice without watching. History stays on your machine (a capped number of snapshots per target); **Clear history** forgets a target.
 
 ## Safety and privacy
 
@@ -107,7 +123,7 @@ Turn on **Monitor** in the Run tab to re-run the current scan automatically, eve
 - **Who can start scans:** only a browser on the computer running Lattice, opened at a `localhost` address, from Lattice's own page. Lattice doesn't listen on your network at all, and requests from other websites are refused.
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan entirely and keep only Import.
-- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
+- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab; it writes no result files. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file or doesn't come from Lattice's own page. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
 - **Reaching out:** the flat map fetches OpenFreeMap street tiles when you **zoom in** (its world view and the globe are offline). Two opt-in features send one IP each: a single-IP lookup or **Locate my connection** to a geolocation service for a city-level fix, and **Check exposure** to Shodan's free InternetDB for known CVEs. Bulk geolocation is offline. Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
@@ -137,6 +153,8 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 - **"Port 8080 is already in use"**: close the other program, or pick another port with `PORT` (see Quick start).
 - **Run scan says scans can't start:** open Lattice at `http://localhost:…` on the same computer, not through your network address.
 - **A WSL distro shows only its internal network:** that's how WSL's default networking works. Scan your LAN from **This PC** instead.
+- **Follow says there is no file:** a Linux path (`/home/…`, `~/…`) needs the WSL distro picked, not **This PC**. `~` means that distro's default user's home. A file written by a Docker container is followed at the path it has *outside* the container, where the volume is mounted.
+- **A big scan stops growing on the map:** Lattice draws up to 6,000 nodes. Past that, open ports are already shown on their hosts, and the lowest-priority events (findings are kept first) are counted under the map, as "lower-priority events did not fit", rather than drawn. Opening a scan that big takes a second or two; after that, the layout keeps cooling on screen.
 - **A VM isn't answering on SSH:** it may still be booting (give it a minute), or its SSH service is off. See VirtualBox VMs above.
 
 ## Project layout
@@ -149,7 +167,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `src/lib/monitor/` | Scan snapshots and the diff between runs |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
-| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs and safety checks |
+| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
 

@@ -114,7 +114,26 @@ export type JobView = {
   events: number;
   log: string[];
   error?: string;
-  /** Raw output in the engine's own format, present once the job is not running. */
+  /**
+   * Raw output in the engine's own format: all of it once the job is not running, or,
+   * when the request named an offset, only what came after it.
+   */
   output?: string;
+  /** Characters of output so far: the offset to ask for next. */
+  outputSize?: number;
   format: "bbot" | "nmap";
+};
+
+/** A piece of a file another program is still writing, read from a byte offset. */
+export type FileTail = {
+  /** Whole lines from the offset on; a last line still being written is left for next time. */
+  text: string;
+  /** Where to read from next time. */
+  offset: number;
+  /** The file's size now, in bytes. */
+  size: number;
+  /** The file got shorter than the offset, so it was replaced: start over from the top. */
+  reset: boolean;
+  /** Pass back next time: the read stopped inside one very long line, which will be skipped. */
+  skip: boolean;
 };

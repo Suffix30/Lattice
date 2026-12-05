@@ -1,9 +1,12 @@
-import { useRef } from "react";
-import { FileUp } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { FileUp, Loader2, Radio, Square } from "lucide-react";
 import type { MapMeta } from "@/components/lattice/RunTab";
+import type { FollowState } from "@/components/lattice/useFollow";
+import { getRunnerInfo } from "@/lib/scan/api";
+import type { RunnerInfo } from "@/lib/scan/types";
 
-/** Matches the parser's 8M-character cap, allowing for multi-byte text. */
-const MAX_FILE_BYTES = 16_000_000;
+/** Matches the BBOT reader's 64M-character cap. A bigger, growing file can be followed. */
+const MAX_FILE_BYTES = 64_000_000;
 
 export function ImportSection({
   draft,
@@ -11,6 +14,9 @@ export function ImportSection({
   note,
   onNote,
   onMap,
+  follow,
+  onFollow,
+  onStopFollow,
 }: {
   draft: string;
   onDraft: (text: string) => void;
@@ -18,6 +24,9 @@ export function ImportSection({
   onNote: (note: string | null) => void;
   /** Parse and draw text. Returns false when nothing could be drawn. */
   onMap: (text: string, meta?: MapMeta) => boolean;
+  follow: FollowState | null;
+  onFollow: (location: string, path: string) => void;
+  onStopFollow: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -86,6 +95,8 @@ export function ImportSection({
         Map it
       </button>
 
+      <FollowFile follow={follow} onFollow={onFollow} onStop={onStopFollow} />
+
       <input
         ref={fileRef}
         type="file"
@@ -98,5 +109,187 @@ export function ImportSection({
         }}
       />
     </form>
+  );
+}
+
+const LS_FOLLOW = "lattice.follow";
+
+/** A POSIX path (/home/…, ~/…) on a Windows PC most likely lives inside WSL. */
+function looksPosix(path: string): boolean {
+  const p = path.trim();
+  return (p.startsWith("/") || p.startsWith("~")) && !p.startsWith("//");
+}
+
+function bytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/**
+ * Follow a file: point at a BBOT output.json another program is still writing (a scan in
+ * a terminal or a container) and draw it as it grows. Lattice's own server reads the file,
+ * on this PC or inside a WSL distro; nothing leaves the machine.
+ */
+function FollowFile({
+  follow,
+  onFollow,
+  onStop,
+}: {
+  follow: FollowState | null;
+  onFollow: (location: string, path: string) => void;
+  onStop: () => void;
+}) {
+  const [info, setInfo] = useState<RunnerInfo | null>(null);
+  const [path, setPath] = useState("");
+  const [location, setLocation] = useState("local");
+  const [, setTick] = useState(0);
+  const active = follow?.status === "starting" || follow?.status === "following";
+
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(LS_FOLLOW) ?? "null") as {
+        path?: string;
+        location?: string;
+      } | null;
+      if (saved?.path) setPath(saved.path);
+      if (saved?.location) setLocation(saved.location);
+    } catch {
+      // Nothing saved, or storage is off: start empty.
+    }
+    let gone = false;
+    getRunnerInfo({ data: {} })
+      .then((next) => {
+        if (!gone) setInfo(next);
+      })
+      .catch((err: unknown) => {
+        if (!gone)
+          setInfo({ enabled: false, reason: err instanceof Error ? err.message : String(err) });
+      });
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  // Keep "last new events 3s ago" current while following.
+  useEffect(() => {
+    if (!active) return;
+    const timer = window.setInterval(() => setTick((n) => n + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [active]);
+
+  const places = info?.enabled
+    ? info.locations.filter((l) => l.kind === "local" || l.kind === "wsl")
+    : [];
+  const shownLocation = active && follow ? follow.location : location;
+
+  function changePath(next: string) {
+    setPath(next);
+    // On Windows, a /home/… or ~/… path is almost always inside WSL: pick a distro for it.
+    if (info?.enabled && info.os === "windows" && location === "local" && looksPosix(next)) {
+      const wsl = places.filter((l) => l.kind === "wsl");
+      const distro = wsl.find((l) => l.state === "running") ?? wsl[0];
+      if (distro) setLocation(distro.id);
+    }
+  }
+
+  function begin() {
+    const clean = path.trim();
+    if (!clean || !info?.enabled) return;
+    try {
+      window.localStorage.setItem(LS_FOLLOW, JSON.stringify({ path: clean, location }));
+    } catch {
+      // Private windows can refuse storage; following still works.
+    }
+    onFollow(location, clean);
+  }
+
+  const ago = follow?.grewAt ? Math.max(0, Math.round((Date.now() - follow.grewAt) / 1000)) : null;
+
+  return (
+    <div className="grid gap-2 rounded-xl border border-line p-3">
+      <div className="flex items-center gap-2">
+        <Radio className={"size-4" + (active ? " animate-pulse text-accent" : " text-muted")} />
+        <span className="text-sm text-fg">Follow a file</span>
+      </div>
+      <p className="text-pretty text-muted">
+        For a BBOT scan running elsewhere, in a terminal or a container: point at its{" "}
+        <span className="text-fg">output.json</span> and new events are added to the map as BBOT
+        writes them. Lattice reads the file on this PC or inside WSL; nothing leaves the machine.
+      </p>
+      {info && !info.enabled ? (
+        <p className="text-pretty text-fg">{info.reason}</p>
+      ) : (
+        <>
+          <input
+            value={active && follow ? follow.path : path}
+            onChange={(e) => changePath(e.target.value)}
+            onKeyDown={(e) => {
+              // This sits inside the paste form; Enter follows instead of mapping the paste.
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (!active) begin();
+              }
+            }}
+            disabled={active}
+            spellCheck={false}
+            placeholder="~/scans/my_scan/output.json"
+            aria-label="Path to a BBOT output.json"
+            className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent disabled:opacity-60"
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-muted">
+              on
+              <select
+                value={shownLocation}
+                onChange={(e) => setLocation(e.target.value)}
+                disabled={active || !info}
+                aria-label="Where the file is"
+                className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+              >
+                {(places.length ? places : [{ id: "local", label: "This PC" }]).map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {active ? (
+              <button
+                type="button"
+                onClick={onStop}
+                className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-4 text-xs text-accent-ink"
+              >
+                <Square className="size-3" /> Stop following
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={begin}
+                disabled={!path.trim() || !info?.enabled}
+                className="h-9 rounded-full bg-accent px-4 text-xs text-accent-ink disabled:opacity-50"
+              >
+                Follow
+              </button>
+            )}
+          </div>
+        </>
+      )}
+      {follow && (
+        <div className="text-pretty text-muted tabular-nums" aria-live="polite">
+          {follow.status === "starting" && (
+            <span className="inline-flex items-center gap-1.5">
+              <Loader2 className="size-3 animate-spin" /> Opening {follow.path}…
+            </span>
+          )}
+          {follow.status === "following" &&
+            `Following · ${bytes(follow.read)} read` +
+              (ago != null ? ` · last new events ${ago < 2 ? "just now" : `${ago}s ago`}` : "")}
+          {follow.status === "stopped" && `Stopped following · ${bytes(follow.read)} read`}
+          {follow.status === "error" && "Couldn't follow that file."}
+          {follow.note && <p className="text-fg">{follow.note}</p>}
+        </div>
+      )}
+    </div>
   );
 }

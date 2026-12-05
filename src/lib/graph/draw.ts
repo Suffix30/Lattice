@@ -85,6 +85,23 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
+  // Only what's in view (plus a margin) is drawn: a big scan can have thousands of nodes.
+  const pad = 60 / cam.k;
+  const vx0 = -cam.x / cam.k - pad;
+  const vy0 = -cam.y / cam.k - pad;
+  const vx1 = (width - cam.x) / cam.k + pad;
+  const vy1 = (height - cam.y) / cam.k + pad;
+  const inView = (n: SimNode) =>
+    n.x + n.r > vx0 && n.x - n.r < vx1 && n.y + n.r > vy0 && n.y - n.r < vy1;
+  const linkInView = (l: SimLink) =>
+    Math.max(l.source.x, l.target.x) > vx0 &&
+    Math.min(l.source.x, l.target.x) < vx1 &&
+    Math.max(l.source.y, l.target.y) > vy0 &&
+    Math.min(l.source.y, l.target.y) < vy1;
+  // In a crowded graph seen from far out, labels only for what you're looking at.
+  const crowded = sim.nodes.length > 400;
+  const farOut = crowded && cam.k < 0.45;
+
   const emphasis = (id: string) => {
     const base = nodeEmphasis(id, selectedId, hoverId, matchIds, neighborhood);
     if (outIds?.has(id)) return hideOut ? 0 : base * 0.22;
@@ -92,6 +109,7 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
   };
 
   for (const link of sim.links) {
+    if (!linkInView(link)) continue;
     const e = Math.min(emphasis(link.source.id), emphasis(link.target.id));
     if (e < 0.05) continue;
     const hot = e > 0.72 && (selectedId != null || matchIds != null);
@@ -106,6 +124,7 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
     return scoreNode(a.id, selectedId, hoverId) - scoreNode(b.id, selectedId, hoverId);
   });
   for (const n of drawOrder) {
+    if (!inView(n)) continue;
     const e = emphasis(n.id);
     if (e <= 0) continue;
     drawNode(
@@ -144,8 +163,11 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
   const labelJobs: Array<{ score: number; draw: () => void }> = [];
 
   for (const n of sim.nodes) {
+    if (!inView(n)) continue;
     const e = emphasis(n.id);
-    if (e < 0.4 && n.id !== selectedId && n.id !== hoverId) continue;
+    const focus = n.id === selectedId || n.id === hoverId;
+    if (e < 0.4 && !focus) continue;
+    if (farOut && !focus && !matchIds?.has(n.id)) continue;
     const screen = 12;
     const font = `600 ${screen / cam.k}px "Outfit Variable", sans-serif`;
     ctx.font = font;
@@ -175,7 +197,8 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
     const dx = link.target.x - link.source.x;
     const dy = link.target.y - link.source.y;
     const screenLen = Math.hypot(dx, dy) * cam.k;
-    if (!focused && (e < 0.65 || screenLen < 72)) continue;
+    if (!focused && (e < 0.65 || screenLen < 72 || crowded)) continue;
+    if (!linkInView(link)) continue;
     if (screenLen < 36) continue;
     labelJobs.push({
       score: (focused ? 80 : 10) + Math.min(24, screenLen / 16) + e * 8,

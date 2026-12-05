@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   BBOT_PRESETS,
   NMAP_PROFILES,
+  type FileTail,
   type JobView,
   type LocationDetail,
   type RunnerInfo,
@@ -66,13 +67,30 @@ export const startScan = createServerFn({ method: "POST" })
 const idSchema = z.object({
   id: z.string().regex(/^scan-[a-z0-9-]+$/),
   withOutput: z.boolean().optional(),
+  /** Return only the output after this many characters (see JobView.outputSize). */
+  since: z.number().int().min(0).optional(),
 });
 
 export const getScan = createServerFn({ method: "POST" })
   .validator(idSchema)
   .handler(async ({ data }): Promise<JobView | null> => {
     const { jobStatus } = await import("@/lib/scan/runner.server");
-    return jobStatus(data.id, Boolean(data.withOutput));
+    return jobStatus(data.id, Boolean(data.withOutput), data.since);
+  });
+
+const tailSchema = z.object({
+  /** This PC, or a WSL distro whose own paths (/home/…, ~/…) the file is under. */
+  location: z.string().regex(/^(local|wsl:[\w.-]{1,64})$/i),
+  path: z.string().trim().min(1).max(1024),
+  offset: z.number().int().min(0),
+  skip: z.boolean().optional(),
+});
+
+export const tailFile = createServerFn({ method: "POST" })
+  .validator(tailSchema)
+  .handler(async ({ data }): Promise<FileTail> => {
+    const { tailAt } = await import("@/lib/scan/follow.server");
+    return tailAt(data.location, data.path, data.offset, Boolean(data.skip));
   });
 
 export const stopScan = createServerFn({ method: "POST" })

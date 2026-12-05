@@ -16,6 +16,7 @@ import {
   startLocation,
   type Proc,
 } from "@/lib/scan/locations.server";
+import { bbotLineDrawn } from "@/lib/graph/bbot";
 import { MIN_PREFIX, parseTarget } from "@/lib/scan/target";
 import {
   BBOT_PRESETS,
@@ -28,7 +29,8 @@ import {
   type StartInput,
 } from "@/lib/scan/types";
 
-const MAX_OUTPUT = 8_000_000;
+/** Characters of output kept per job. BBOT events Lattice never draws aren't kept at all. */
+const MAX_OUTPUT = 32_000_000;
 const LOG_LINES = 14;
 const JOB_TTL = 30 * 60_000;
 const TIMEOUT: Record<Engine, number> = {
@@ -126,15 +128,38 @@ export async function sshKey(create: boolean): Promise<SshKeyInfo> {
 
 // ---------------------------------------------------------------- jobs
 
-function view(job: Job, withOutput: boolean): JobView {
+/** The output from character `since` on. Output is only ever appended in whole lines. */
+function outputSince(job: Job, since: number): string {
+  if (since <= 0) return job.chunks.join("");
+  const parts: string[] = [];
+  let at = 0;
+  for (const chunk of job.chunks) {
+    const end = at + chunk.length;
+    if (end > since) parts.push(at >= since ? chunk : chunk.slice(since - at));
+    at = end;
+  }
+  return parts.join("");
+}
+
+/**
+ * `withOutput` returns all of the output; `since` returns only what came after that many
+ * characters, so a running scan can be drawn as it goes without resending everything.
+ */
+function view(job: Job, withOutput: boolean, since?: number): JobView {
   const { chunks, size, stop, timer, ...rest } = job;
-  void size;
+  void chunks;
   void stop;
   void timer;
   return {
     ...rest,
     log: [...rest.log],
-    output: withOutput || job.state !== "running" ? chunks.join("") : undefined,
+    outputSize: size,
+    output:
+      since != null
+        ? outputSince(job, since)
+        : withOutput || job.state !== "running"
+          ? outputSince(job, 0)
+          : undefined,
   };
 }
 
@@ -327,8 +352,10 @@ export async function startJob(input: StartInput): Promise<JobView> {
         return;
       }
       if (t.startsWith("{")) {
-        append(job, `${t}\n`);
         job.events += 1;
+        // HTTP responses and the like are never drawn and are most of a web scan's bytes.
+        if (input.engine === "bbot" && !bbotLineDrawn(t)) return;
+        append(job, `${t}\n`);
         if (input.engine === "bbot") {
           const type = t.match(/"type":\s*"([A-Z_]+)"/)?.[1];
           const data = t.match(/"data":\s*"([^"]{1,120})"/)?.[1];
@@ -367,10 +394,10 @@ export async function startJob(input: StartInput): Promise<JobView> {
   return view(job, false);
 }
 
-export function jobStatus(id: string, withOutput: boolean): JobView | null {
+export function jobStatus(id: string, withOutput: boolean, since?: number): JobView | null {
   guard();
   const job = store.jobs.get(id);
-  return job ? view(job, withOutput) : null;
+  return job ? view(job, withOutput, since) : null;
 }
 
 export function stopJob(id: string): JobView | null {

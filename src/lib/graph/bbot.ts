@@ -22,10 +22,18 @@ type Parsed = {
   key: string;
   payload: Record<string, unknown> | null;
   text: string;
+  /** Added by Lattice: an address that only appears as the host of open ports. */
+  implied?: boolean;
 };
 
-const MAX_NODES = 160;
-const MAX_CHARS = 8_000_000;
+/**
+ * Most nodes drawn. Past this, open ports are shown on their hosts instead of as nodes,
+ * and then the lowest-priority events are left out.
+ */
+const MAX_NODES = 6000;
+const MAX_CHARS = 64_000_000;
+/** Longest single event line a live feed waits for. */
+const MAX_LINE = 8_000_000;
 
 const SKIP = new Set([
   "SCAN",
@@ -49,39 +57,175 @@ export function parseBbot(raw: string): ParseResult {
   if (text.length > MAX_CHARS) {
     return { ok: false, error: "That file is too large to draw. Export a smaller BBOT run first." };
   }
+  const feed = new BbotFeed();
+  // One event per line (output.json) goes through the feed, which skips the bulky event
+  // types without parsing them; a JSON array or object is read whole.
+  // (Pretty-printed JSON puts a comma between objects, so it never matches "}", newline, "{".)
+  const lines = text.startsWith("{") && /\}[ \t]*\r?\n\s*\{/.test(text.slice(0, 2_000_000));
+  if (lines) feed.push(text + "\n");
+  else for (const event of collect(text)) feed.add(event);
+  return feed.build();
+}
 
-  const records = collect(text).map(normalize);
-  if (!records.length) {
-    return {
-      ok: false,
-      error: "No BBOT events in that text. Use output.json from the json output module.",
-    };
+/** The type a BBOT JSON line starts with, read without parsing the line. */
+const LEAD_TYPE = /^\{\s*"type"\s*:\s*"([A-Za-z_]+)"/;
+
+/**
+ * Whether a line of BBOT output can end up on the map. HTTP responses, screenshots and the
+ * like never do, and they are most of a web scan's bytes, so a scan's output can drop them.
+ */
+export function bbotLineDrawn(line: string): boolean {
+  const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
+  return !lead || !SKIP.has(lead);
+}
+
+/**
+ * BBOT events gathered a piece at a time, from a scan or a file that is still being written.
+ * Only events Lattice draws are kept, so a long scan full of HTTP responses stays small.
+ * `build()` draws everything gathered so far, the same way `parseBbot` draws a whole file.
+ */
+export class BbotFeed {
+  /** Events read, drawable or not. */
+  events = 0;
+  private rows: Parsed[] = [];
+  private distant = 0;
+  /** A last line still being written: kept until its newline arrives. */
+  private partial = "";
+
+  /** Add newline-delimited JSON. Returns how many drawable events it held. */
+  push(text: string): number {
+    const all = this.partial + text;
+    const end = all.lastIndexOf("\n");
+    this.partial = end === -1 ? all : all.slice(end + 1);
+    // A runaway line with no newline is not an event; drop it rather than hold it forever.
+    if (this.partial.length > MAX_LINE) this.partial = "";
+    if (end === -1) return 0;
+    const before = this.rows.length;
+    for (const row of all.slice(0, end).split("\n")) {
+      const line = row.trim();
+      if (!line || line[0] !== "{") continue;
+      // HTTP responses and the like are most of a web scan's bytes; skip them unparsed.
+      const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
+      if (lead && SKIP.has(lead)) {
+        this.events += 1;
+        continue;
+      }
+      try {
+        const value = JSON.parse(line) as unknown;
+        if (isEvent(value)) this.add(value);
+      } catch {
+        /* skip bad lines */
+      }
+    }
+    return this.rows.length - before;
   }
 
-  const parsed: Parsed[] = [];
-  let distant = 0;
-  for (const event of records) {
+  add(raw: BbotEvent): void {
+    this.events += 1;
+    const event = normalize(raw);
     const type = String(event.type ?? "").toUpperCase();
-    if (!type || SKIP.has(type)) {
-      continue;
-    }
+    if (!type || SKIP.has(type)) return;
     const distance = typeof event.scope_distance === "number" ? event.scope_distance : 0;
     if (type !== "FINDING" && distance > 1) {
-      distant += 1;
-      continue;
+      this.distant += 1;
+      return;
     }
     const payload = objectData(event);
     const body = payload ? "" : textData(event);
-    if (!payload && !body) continue;
+    if (!payload && !body) return;
     const key = eventKey(event, type, payload, body);
-    parsed.push({ event: { ...event, type }, key, payload, text: body });
+    this.rows.push({ event: { ...event, type }, key, payload, text: body });
   }
 
-  if (!parsed.length) {
-    return {
-      ok: false,
-      error: "Those events have nothing to draw. Hosts, ports, and findings are kept.",
-    };
+  build(): ParseResult {
+    if (!this.events) {
+      return {
+        ok: false,
+        error: "No BBOT events in that text. Use output.json from the json output module.",
+      };
+    }
+    if (!this.rows.length) {
+      return {
+        ok: false,
+        error: "Those events have nothing to draw. Hosts, ports, and findings are kept.",
+      };
+    }
+    return draw(this.rows, this.events, this.distant);
+  }
+}
+
+function isPortType(type: string | undefined): boolean {
+  return type === "OPEN_TCP_PORT" || type === "OPEN_UDP_PORT";
+}
+
+/** The host node key a port event belongs to, as `dns:` or `ip:`. */
+function hostKeyOf(host: string): string {
+  return /^[\d.]+$/.test(host) || host.includes(":") ? `ip:${host}` : `dns:${host}`;
+}
+
+/**
+ * A port scan over an address range reports open ports on addresses it never reports by
+ * themselves. Add a host for each such address, just before its first port, so the ports
+ * hang off their host instead of floating loose.
+ */
+function withImpliedHosts(parsed: Parsed[]): Parsed[] {
+  const keys = new Set(parsed.map((row) => row.key));
+  const out: Parsed[] = [];
+  for (const row of parsed) {
+    const host = (row.event.host || "").toLowerCase();
+    if (isPortType(row.event.type) && host) {
+      const key = hostKeyOf(host);
+      if (!keys.has(`dns:${host}`) && !keys.has(`ip:${host}`)) {
+        keys.add(key);
+        out.push({
+          event: {
+            type: key.startsWith("ip:") ? "IP_ADDRESS" : "DNS_NAME",
+            data: host,
+            host,
+            parent: row.event.parent,
+            module: row.event.module,
+            scope_distance: row.event.scope_distance,
+            tags: [],
+          },
+          key,
+          payload: null,
+          text: host,
+          implied: true,
+        });
+      }
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+function draw(rows: Parsed[], events: number, distant: number): ParseOk {
+  let parsed = withImpliedHosts(rows);
+
+  // Too many to draw one by one (a port scan over whole address ranges): show each open
+  // port on its host instead of as a node of its own.
+  const portsByHost = new Map<string, string[]>();
+  const portAlias = new Map<string, string>();
+  const keyCount = new Set(parsed.map((row) => row.key)).size;
+  let folded = 0;
+  if (keyCount > MAX_NODES) {
+    const seenPorts = new Set<string>();
+    parsed = parsed.filter((row) => {
+      if (!isPortType(row.event.type)) return true;
+      const host = (row.event.host || "").toLowerCase();
+      if (!host) return true;
+      const hostKey = hostKeyOf(host);
+      for (const id of [row.event.id, row.event.uuid, row.key]) if (id) portAlias.set(id, hostKey);
+      if (!seenPorts.has(row.key)) {
+        seenPorts.add(row.key);
+        folded += 1;
+        const proto = row.event.type === "OPEN_UDP_PORT" ? "udp" : "tcp";
+        const list = portsByHost.get(hostKey) ?? [];
+        list.push(`${row.event.port ?? portFrom(row.text)}/${proto}`);
+        portsByHost.set(hostKey, list);
+      }
+      return false;
+    });
   }
 
   const rank = new Map<string, number>();
@@ -114,6 +258,17 @@ export function parseBbot(raw: string): ParseResult {
     if (nodes.size >= MAX_NODES && !keptKeys.has(row.key)) continue;
     nodes.set(nodeId, toNode(nodeId, row));
   }
+  // Whatever hung off a folded port (a web server on it, say) hangs off its host instead.
+  for (const [id, hostKey] of portAlias) if (!alias.has(id)) alias.set(id, hostKey);
+
+  for (const [hostKey, ports] of portsByHost) {
+    const node = nodes.get(hostKey);
+    if (!node) continue;
+    const sorted = [...ports].sort((a, b) => parseInt(a) - parseInt(b));
+    const shown = sorted.length > 40 ? `${sorted.slice(0, 40).join(", ")} …` : sorted.join(", ");
+    node.facts.push({ k: "Open ports", v: shown });
+    node.role = `${node.role} · ${ports.length} open ${ports.length === 1 ? "port" : "ports"}`;
+  }
 
   const links: GraphLink[] = [];
   const seen = new Set<string>();
@@ -126,15 +281,41 @@ export function parseBbot(raw: string): ParseResult {
     links.push({ source, target, label });
   };
 
+  // IPv4 ranges on the map, to hang addresses on when BBOT names no parent for them.
+  const ranges: Array<{ id: string; base: number; mask: number }> = [];
+  for (const row of parsed) {
+    if (row.event.type !== "IP_RANGE") continue;
+    const m = row.text.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/);
+    const base = m ? ipv4(m[1]) : null;
+    const id = alias.get(row.key);
+    if (base == null || !m || !id || !nodes.has(id)) continue;
+    const bits = Number(m[2]);
+    const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+    ranges.push({ id, base: (base & mask) >>> 0, mask });
+  }
+  const rangeOf = (ip: string): string | undefined => {
+    const n = ipv4(ip);
+    if (n == null) return undefined;
+    let best: { id: string; mask: number } | undefined;
+    for (const r of ranges) {
+      if ((n & r.mask) >>> 0 === r.base && (!best || r.mask > best.mask)) best = r;
+    }
+    return best?.id;
+  };
+
   for (const row of parsed) {
     const child = alias.get(row.event.id ?? "") ?? alias.get(row.key);
     if (!child || !nodes.has(child)) continue;
+    const host = (row.event.host || "").toLowerCase();
+    const hostId = host ? (alias.get(`dns:${host}`) ?? alias.get(`ip:${host}`)) : undefined;
     const parent = row.event.parent ? alias.get(row.event.parent) : undefined;
-    if (parent) addLink(parent, child, row.event.module || "found");
-    else {
-      const host = (row.event.host || "").toLowerCase();
-      const hostId = host ? (alias.get(`dns:${host}`) ?? alias.get(`ip:${host}`)) : undefined;
-      if (hostId && hostId !== child) addLink(hostId, child, "on");
+    // An open port belongs to its host, whichever event led BBOT to it.
+    if (isPortType(row.event.type) && hostId && hostId !== child) addLink(hostId, child, "open");
+    else if (parent && nodes.has(parent)) addLink(parent, child, row.event.module || "found");
+    else if (hostId && hostId !== child) addLink(hostId, child, "on");
+    else if (row.event.type === "IP_ADDRESS") {
+      const range = rangeOf(row.text);
+      if (range) addLink(range, child, "in range");
     }
     for (const ip of row.event.resolved_hosts ?? []) {
       const ipId = alias.get(`ip:${ip.toLowerCase()}`);
@@ -144,8 +325,9 @@ export function parseBbot(raw: string): ParseResult {
   }
 
   const findings = [...nodes.values()].filter((n) => n.kind === "finding").length;
-  const noteParts = [`${nodes.size} nodes from ${records.length} events`];
+  const noteParts = [`${nodes.size} nodes from ${events} events`];
   if (findings) noteParts.push(`${findings} findings`);
+  if (folded) noteParts.push(`${folded} open ports shown on their hosts`);
   if (collapsedUrls) {
     noteParts.push(
       collapsedUrls === 1
@@ -399,6 +581,7 @@ function roleFor(type: string, row: Parsed): string {
     case "DNS_NAME":
       return "Hostname";
     case "IP_ADDRESS":
+      if (row.implied) return "Address";
       return (row.event.tags ?? []).includes("self") ? "This machine · scan origin" : "Address";
     case "OPEN_TCP_PORT":
     case "OPEN_UDP_PORT":
@@ -435,6 +618,8 @@ function summaryFor(row: Parsed): string {
   if (type === "OPEN_TCP_PORT" || type === "OPEN_UDP_PORT") {
     return `${row.text || "This port"} was open.`;
   }
+  if (row.implied)
+    return `BBOT found open ports on ${row.text} without reporting the address itself, so Lattice added it to hold them.`;
   const host = row.event.host ? ` on ${row.event.host}` : "";
   return `${labelFor(row)} came back as ${type.replaceAll("_", " ").toLowerCase()}${host}.`;
 }
@@ -453,6 +638,18 @@ function originOf(value: string): string | null {
   } catch {
     return null;
   }
+}
+
+function ipv4(value: string): number | null {
+  const parts = value.split(".");
+  if (parts.length !== 4) return null;
+  let n = 0;
+  for (const p of parts) {
+    const v = Number(p);
+    if (!/^\d{1,3}$/.test(p) || v > 255) return null;
+    n = n * 256 + v;
+  }
+  return n;
 }
 
 function portFrom(value: string): number {

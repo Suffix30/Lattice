@@ -35,8 +35,11 @@ import {
   type ScanLocation,
   type SshKeyInfo,
 } from "@/lib/scan/types";
+import type { LiveOpts, LiveResult } from "@/components/lattice/useFollow";
 
 export type MapMeta = { title: string; kicker: string };
+/** `feed`: the live source this text finishes, so the map updates in place instead. */
+export type MapOpts = { feed?: string };
 
 const ENGINES: Array<{ id: Engine; label: string; hint: string }> = [
   {
@@ -98,11 +101,14 @@ export function RunTab({
   visible,
   active,
   onMap,
+  onLive,
   onActivity,
 }: {
   visible: boolean;
   active: boolean;
-  onMap: (text: string, meta?: MapMeta) => boolean;
+  onMap: (text: string, meta?: MapMeta, opts?: MapOpts) => boolean;
+  /** Hand the map new events from a scan that is still running. */
+  onLive: (id: string, text: string, opts: LiveOpts) => LiveResult;
   /** Called with the number of scans running anywhere. */
   onActivity?: (running: number) => void;
 }) {
@@ -128,6 +134,19 @@ export function RunTab({
   const [monitorOn, setMonitorOn] = useState(false);
   const [monitorEvery, setMonitorEvery] = useState(15); // minutes
   const drawnRef = useRef<Set<string>>(new Set());
+  // Live drawing of running BBOT-format scans: how much output each has handed over, which
+  // are on the map now, which the map turned away, and which Monitor started (those draw
+  // once at the end, as before).
+  const offsetsRef = useRef(new Map<string, number>());
+  const liveOnRef = useRef(new Set<string>());
+  const liveOffRef = useRef(new Set<string>());
+  const autoRef = useRef(new Set<string>());
+  const takeOverRef = useRef(new Set<string>());
+  const pollingRef = useRef(new Set<string>());
+  const jobsRef = useRef(jobs);
+  jobsRef.current = jobs;
+  const onLiveRef = useRef(onLive);
+  onLiveRef.current = onLive;
   const monitorRef = useRef(false);
   monitorRef.current = monitorOn;
   const tickRef = useRef<() => void>(() => {});
@@ -241,33 +260,64 @@ export function RunTab({
     const timer = window.setInterval(() => {
       setNow(Date.now());
       for (const id of runningIds.split(",")) {
-        getScan({ data: { id } })
+        if (pollingRef.current.has(id)) continue;
+        const known = Object.values(jobsRef.current).find((j) => j.id === id);
+        const live =
+          known?.format === "bbot" && !autoRef.current.has(id) && !liveOffRef.current.has(id);
+        const since = live ? (offsetsRef.current.get(id) ?? 0) : undefined;
+        pollingRef.current.add(id);
+        getScan({ data: { id, since } })
           .then(async (next) => {
             if (!next) return;
+            if (live && since != null && next.output != null) {
+              // Draw so far may have restarted this feed meanwhile; then this slice is stale.
+              if ((offsetsRef.current.get(id) ?? 0) === since) {
+                offsetsRef.current.set(id, next.outputSize ?? since + next.output.length);
+                const takeOver = takeOverRef.current.delete(id);
+                const shown = onLiveRef.current(id, next.output, {
+                  label: liveLabel(next),
+                  meta: metaFor(next),
+                  reset: since === 0,
+                  takeOver,
+                });
+                if (shown === "live") liveOnRef.current.add(id);
+                else liveOnRef.current.delete(id);
+                if (shown === "off") liveOffRef.current.add(id);
+              }
+            }
+            // A scan drawn live already handed over every event; don't fetch it all again.
             const final =
-              next.state === "running"
-                ? next
+              next.state === "running" || liveOnRef.current.has(id)
+                ? { ...next, output: undefined }
                 : ((await getScan({ data: { id, withOutput: true } })) ?? next);
             setJobs((cur) => ({ ...cur, [final.location]: final }));
             if (final.state !== "running") setUnseen((cur) => ({ ...cur, [final.location]: true }));
           })
-          .catch((err: unknown) => setError(message(err)));
+          .catch((err: unknown) => setError(message(err)))
+          .finally(() => pollingRef.current.delete(id));
       }
     }, 1500);
     return () => window.clearInterval(timer);
   }, [runningIds]);
 
-  // Draw a finished scan once — when you're on the Run tab, or always while monitoring.
+  // Draw a finished scan once: when you're on the Run tab, or always while monitoring, or
+  // when it was being drawn live (then it updates in place and its snapshot is taken).
   useEffect(() => {
-    if (!job || job.state === "running" || drawnRef.current.has(job.id)) return;
-    if (!visible && !monitorRef.current) return;
-    drawnRef.current.add(job.id);
-    setUnseen((cur) => ({ ...cur, [job.location]: false }));
-    if (job.output?.trim()) {
-      const ok = onMap(job.output, metaFor(job));
-      if (!ok && job.state === "done") setError("The scan finished but found nothing to draw.");
-    } else if (job.state === "done") setError("The scan finished but found nothing to draw.");
-  }, [job, onMap, visible]);
+    for (const j of Object.values(jobs)) {
+      if (j.state === "running" || drawnRef.current.has(j.id)) continue;
+      const wasLive = liveOnRef.current.has(j.id);
+      if (!wasLive && (j.id !== job?.id || (!visible && !monitorRef.current))) continue;
+      drawnRef.current.add(j.id);
+      liveOnRef.current.delete(j.id);
+      offsetsRef.current.delete(j.id);
+      setUnseen((cur) => ({ ...cur, [j.location]: false }));
+      if (wasLive || j.output?.trim()) {
+        // A live scan's events are already in its feed, so there's no text to send.
+        const ok = onMap(j.output ?? "", metaFor(j), { feed: j.id });
+        if (!ok && j.state === "done") setError("The scan finished but found nothing to draw.");
+      } else if (j.state === "done") setError("The scan finished but found nothing to draw.");
+    }
+  }, [jobs, job?.id, onMap, visible]);
 
   useEffect(() => {
     const el = logRef.current;
@@ -334,7 +384,8 @@ export function RunTab({
     }
   }
 
-  async function start() {
+  /** `auto`: a Monitor re-run, which draws once at the end instead of live. */
+  async function start(auto = false) {
     if (!loc) return;
     setError(null);
     setStarting(true);
@@ -351,6 +402,9 @@ export function RunTab({
         },
       });
       setNow(Date.now());
+      if (auto) autoRef.current.add(next.id);
+      // You started it, so it takes the map as soon as its first results arrive.
+      else takeOverRef.current.add(next.id);
       setJobs((cur) => ({ ...cur, [next.location]: next }));
     } catch (err) {
       setError(message(err));
@@ -371,6 +425,13 @@ export function RunTab({
 
   async function drawSoFar() {
     if (!job) return;
+    if (job.format === "bbot" && !autoRef.current.has(job.id)) {
+      // Put this scan back on the map and keep drawing it live from here.
+      liveOffRef.current.delete(job.id);
+      offsetsRef.current.set(job.id, 0);
+      takeOverRef.current.add(job.id);
+      return;
+    }
     try {
       const snap = await getScan({ data: { id: job.id, withOutput: true } });
       if (snap?.output?.trim()) onMap(snap.output, metaFor(snap));
@@ -419,7 +480,7 @@ export function RunTab({
   );
   // Monitoring: re-run this scan on a timer while Lattice is open. Each run draws and diffs.
   tickRef.current = () => {
-    if (monitorOn && canStart) void start();
+    if (monitorOn && canStart) void start(true);
   };
   const elapsed = job ? Math.max(0, Math.round(((job.endedAt ?? now) - job.startedAt) / 1000)) : 0;
   const shownNetworks = detail?.ok
@@ -677,7 +738,7 @@ export function RunTab({
                   ) : (
                     <button
                       type="button"
-                      onClick={start}
+                      onClick={() => void start()}
                       disabled={!canStart}
                       className="inline-flex h-11 items-center gap-2 rounded-full bg-accent px-4 text-sm text-accent-ink disabled:opacity-50"
                     >
@@ -764,7 +825,7 @@ export function RunTab({
               <p className="text-pretty text-muted">
                 {job
                   ? "Waiting for output…"
-                  : `No scan on ${loc.kind === "local" ? "this PC" : loc.name} yet. Results draw on the map when a scan finishes.`}
+                  : `No scan on ${loc.kind === "local" ? "this PC" : loc.name} yet. BBOT and built-in results draw on the map as they arrive.`}
               </p>
             )}
             {Object.values(jobs).some((j) => j.state === "running" && j.location !== loc.id) && (
@@ -1022,6 +1083,11 @@ function stateLabel(job: JobView): string {
   if (job.state === "done") return "Finished";
   if (job.state === "stopped") return "Stopped";
   return "Failed";
+}
+
+function liveLabel(job: JobView): string {
+  const engine = job.engine === "builtin" ? "Built-in" : "BBOT";
+  return `${engine} scan of ${job.target} · live`;
 }
 
 function metaFor(job: JobView): MapMeta {
