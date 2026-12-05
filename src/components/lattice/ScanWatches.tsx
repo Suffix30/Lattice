@@ -77,7 +77,7 @@ export function ScanWatches({
               type="button"
               onClick={() => toggle(w.id)}
               aria-expanded={open === w.id}
-              className="grid w-full gap-0.5 rounded-xl px-3 py-2 text-left hover:bg-surface-2"
+              className="grid w-full grid-cols-1 gap-0.5 rounded-xl px-3 py-2 text-left hover:bg-surface-2"
             >
               <span className="flex items-center gap-2 text-sm text-fg">
                 <span
