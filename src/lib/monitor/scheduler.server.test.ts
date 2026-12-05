@@ -5,10 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseWatches, type ScanWatch } from "@/lib/monitor/config";
 import {
   loadState,
+  reconcileScans,
   resetScheduler,
   scanStatus,
   scheduleScans,
   type Deps,
+  type Stray,
 } from "@/lib/monitor/scheduler.server";
 import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
 import type { LaunchInput } from "@/lib/scan/schema";
@@ -24,6 +26,7 @@ let settled: { complete: boolean; empty?: boolean };
 let released: string[];
 let prepared: (string | undefined)[];
 let alerts: string[];
+let strays: Stray[];
 
 function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
   const out = parseWatches([
@@ -64,6 +67,10 @@ function deps(over: Partial<Deps> = {}): Deps {
     now: () => clock,
     random: () => 0,
     settle: async () => settled,
+    stopStray: async (s) => {
+      strays.push(s);
+      return 1;
+    },
     ...over,
   };
 }
@@ -100,6 +107,7 @@ beforeEach(async () => {
   released = [];
   prepared = [];
   alerts = [];
+  strays = [];
 });
 
 afterEach(async () => {
@@ -218,6 +226,101 @@ describe("scan watch scheduler", () => {
     const state = await loadState(w.id);
     expect(calls).toHaveLength(1);
     expect(state.running?.runId).toBeTruthy();
+  });
+
+  it("writes where the scanner runs, and its pid, before and as it starts", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    const opts = calls[0].opts;
+    expect(opts.marker).toMatch(/^[a-f0-9]{16}$/);
+    await opts.beforeSpawn!({ location: "wsl:example", marker: opts.marker! });
+    let state = await loadState(w.id);
+    expect(state.running).toMatchObject({ launchLocation: "wsl:example", marker: opts.marker });
+    opts.onPid!("4242");
+    await flush();
+    state = await loadState(w.id);
+    expect(state.running?.pid).toBe("4242");
+    const { readFile } = await import("node:fs/promises");
+    const log = await readFile(join(home, "attempts", `${w.id}.jsonl`), "utf8");
+    expect(log).toMatch(/"event":"spawn".*"location":"wsl:example"/);
+    expect(log).toMatch(/"event":"pid".*"4242"/);
+  });
+
+  it("at start, records a run left going as interrupted and stops its scanner", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    const opts = calls[0].opts;
+    await opts.beforeSpawn!({ location: "wsl:example", marker: opts.marker! });
+    opts.onPid!("77");
+    await flush();
+    // Lattice dies here; a new one starts.
+    resetScheduler();
+    calls = [];
+    busy.clear();
+    await reconcileScans([w], deps());
+    expect(strays).toEqual([{ marker: opts.marker, location: "wsl:example", pid: "77" }]);
+    const state = await loadState(w.id);
+    expect(state.running).toBeUndefined();
+    expect(state.strays).toBeUndefined();
+    expect(state.last).toMatchObject({ outcome: "interrupted" });
+    expect(state.failStreak).toBe(0);
+    expect(state.nextDue).toBe(clock);
+  });
+
+  it("at start, stops scanners of watches no longer in the settings", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    const opts = calls[0].opts;
+    await opts.beforeSpawn!({ location: "local", marker: opts.marker! });
+    resetScheduler();
+    await reconcileScans([], deps());
+    expect(strays).toHaveLength(1);
+    expect(strays[0].marker).toBe(opts.marker);
+  });
+
+  it("has nothing to stop for a run that never reached its location", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    resetScheduler();
+    await reconcileScans([w], deps());
+    expect(strays).toEqual([]);
+    expect((await loadState(w.id)).last?.outcome).toBe("interrupted");
+  });
+
+  it("keeps a scanner it could not stop, and tries again at the next start", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    const opts = calls[0].opts;
+    await opts.beforeSpawn!({ location: "wsl:example", marker: opts.marker! });
+    resetScheduler();
+    await reconcileScans(
+      [w],
+      deps({
+        stopStray: async () => {
+          throw new Error("unreachable");
+        },
+      }),
+    );
+    expect((await loadState(w.id)).strays).toHaveLength(1);
+    resetScheduler();
+    await reconcileScans([w], deps());
+    expect(strays).toHaveLength(1);
+    expect((await loadState(w.id)).strays).toBeUndefined();
+  });
+
+  it("remembers to stop the scanner of a run interrupted by shutdown", async () => {
+    const w = watch({});
+    await scheduleScans([w], deps());
+    const opts = calls[0].opts;
+    await opts.beforeSpawn!({ location: "wsl:example", marker: opts.marker! });
+    end(0, { state: "stopped", reason: "interrupted", exitCode: null });
+    await flush();
+    expect((await loadState(w.id)).strays).toEqual([
+      { marker: opts.marker, location: "wsl:example" },
+    ]);
+    resetScheduler();
+    await reconcileScans([w], deps());
+    expect(strays).toHaveLength(1);
   });
 
   it("keeps a watch run's output on disk and lets the runner forget it", async () => {

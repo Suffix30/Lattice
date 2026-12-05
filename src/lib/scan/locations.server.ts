@@ -80,11 +80,35 @@ export function shq(arg: string): string {
 }
 
 /**
- * Run inside bash on a Linux location: a login shell (so pipx's ~/.local/bin is on PATH),
- * print our PID first so Stop can signal the real process, then exec the command.
+ * Run inside bash on a Linux location (a login shell, so pipx's ~/.local/bin is on PATH).
+ * `$1` is the run's marker and `$2` its time limit in seconds. The wrapper prints a line
+ * with the marker and its PID, so Stop can signal the real process, then becomes
+ * `timeout -s INT <limit>` running the command, under the name `lattice-<marker>`. The
+ * time limit then holds at the location even if Lattice is gone, and a scanner left behind
+ * can be found by its marker and stopped the next time Lattice starts.
  */
-const WRAP =
-  'export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/local/sbin:/snap/bin"; echo "$$"; exec "$@"';
+const WRAP = [
+  'export PATH="$PATH:$HOME/.local/bin:/usr/local/bin:/usr/local/sbin:/snap/bin"',
+  'm=$1; t=$2; shift 2; echo "@lattice-pid-$m $$"',
+  'if [ "$t" -gt 0 ] 2>/dev/null && command -v timeout >/dev/null 2>&1; then exec -a "lattice-$m" timeout -s INT -k 30 "$t" "$@"; fi',
+  'exec -a "lattice-$m" "$@"',
+].join("\n");
+
+/** A run's marker: hex the server made, so it is safe in a pattern and a command line. */
+export const MARKER = /^[a-f0-9]{16}$/;
+
+/**
+ * Stop whatever still runs under a marker (`lattice-<marker>`): an interrupt to the wrapper's
+ * whole process group, then, after ten seconds, a kill. Prints how many were found.
+ */
+const STOP_MARKED = [
+  'm=$1; p=$(pgrep -f "^lattice-$m( |$)" 2>/dev/null)',
+  '[ -z "$p" ] && { echo "stopped=0"; exit 0; }',
+  'for x in $p; do kill -INT -- "-$x" 2>/dev/null || kill -INT "$x" 2>/dev/null; done',
+  'for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; pgrep -f "^lattice-$m( |$)" >/dev/null 2>&1 || break; done',
+  'for x in $(pgrep -f "^lattice-$m( |$)" 2>/dev/null); do kill -KILL -- "-$x" 2>/dev/null || kill -KILL "$x" 2>/dev/null; done',
+  'echo "stopped=$(echo $p | wc -w)"',
+].join("\n");
 
 /**
  * Windows ships OpenSSH in %SystemRoot%\System32\OpenSSH. Prefer that copy over any other
@@ -140,58 +164,142 @@ export function validUser(user: string | undefined): user is string {
 
 export type Proc = {
   child: ChildProcess;
-  /** True when the first stdout line is the remote PID. */
-  pidFirst: boolean;
-  setPid: (pid: string) => void;
-  kill: () => void;
+  /** The run's marker. */
+  marker: string;
+  /**
+   * Read a line of output: true when it was the wrapper's PID line (not scan output). The
+   * marker in it was made for this run, so no scan output can pass for it.
+   */
+  takePidLine: (line: string) => boolean;
+  /** The scanner's process id at its location, once known. */
+  pid: () => string | null;
+  /** Ask the scanner to stop. Resolves once the request has been delivered. */
+  kill: () => Promise<void>;
 };
 
-/** Start a long-running command at a location. `stdin` is written and closed. */
+const sleepMs = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
+
+/**
+ * Start a long-running command at a location. `stdin` is written and closed. `limitSec`, when
+ * set, is enforced at the location itself (`timeout -s INT`), not only by Lattice's timer.
+ */
 export function launchAt(
   loc: ScanLocation,
   cmd: string,
   args: string[],
-  opts: { sshUser?: string; stdin?: string } = {},
+  opts: { sshUser?: string; stdin?: string; marker: string; limitSec?: number },
 ): Proc {
-  let remotePid: string | null = null;
+  if (!MARKER.test(opts.marker)) throw new Error("A run needs a marker Lattice made.");
+  const marker = opts.marker;
+  const limit = String(Math.max(0, Math.round(opts.limitSec ?? 0)));
+  const wrapped = ["bash", marker, limit, cmd, ...args];
+  let pid: string | null = null;
   let child: ChildProcess;
-  let kill: () => void;
+  let kill: () => Promise<void>;
 
-  if (loc.kind === "local") {
+  if (loc.kind === "local" && process.platform === "win32") {
+    // Windows has no bash here; the built-in scanner is the only thing that runs directly,
+    // and it keeps its own time limit.
     child = spawn(cmd, args, { windowsHide: true });
-    kill = () => child.kill("SIGINT");
+    pid = child.pid ? String(child.pid) : null;
+    kill = async () => {
+      child.kill("SIGINT");
+    };
+  } else if (loc.kind === "local") {
+    child = spawn("bash", ["-c", WRAP, ...wrapped], { windowsHide: true });
+    kill = async () => {
+      child.kill("SIGINT");
+    };
   } else if (loc.kind === "wsl") {
-    child = spawn(
-      "wsl",
-      ["-d", loc.name, "--cd", "~", "-e", "bash", "-lc", WRAP, "bash", cmd, ...args],
-      { windowsHide: true },
-    );
-    kill = () => {
-      if (remotePid)
-        spawn("wsl", ["-d", loc.name, "-e", "kill", "-INT", remotePid], { windowsHide: true });
-      setTimeout(() => child.kill(), 5000);
+    child = spawn("wsl", ["-d", loc.name, "--cd", "~", "-e", "bash", "-lc", WRAP, ...wrapped], {
+      windowsHide: true,
+    });
+    kill = async () => {
+      if (pid) await capture("wsl", ["-d", loc.name, "-e", "kill", "-INT", pid], 15_000);
+      else await stopMarked(loc, marker);
+      await sleepMs(5000);
+      child.kill();
     };
   } else {
     if (!validUser(opts.sshUser)) throw new Error("Enter the VM's login name first.");
     const user = opts.sshUser;
-    const remote = ["bash", "-lc", WRAP, "bash", cmd, ...args].map(shq).join(" ");
+    const remote = ["bash", "-lc", WRAP, ...wrapped].map(shq).join(" ");
     child = spawn(sshBinary(), [...sshArgs(loc, user), remote], { windowsHide: true });
-    kill = () => {
-      if (remotePid)
-        void capture(sshBinary(), [...sshArgs(loc, user), `kill -INT ${remotePid}`], 15_000);
-      setTimeout(() => child.kill(), 5000);
+    kill = async () => {
+      if (pid) await capture(sshBinary(), [...sshArgs(loc, user), `kill -INT ${pid}`], 15_000);
+      else await stopMarked(loc, marker, user);
+      await sleepMs(5000);
+      child.kill();
     };
   }
   if (opts.stdin != null) child.stdin?.end(opts.stdin);
   else child.stdin?.end();
+  const pidLine = new RegExp(`^@lattice-pid-${marker} (\\d+)$`);
   return {
     child,
-    pidFirst: loc.kind !== "local",
-    setPid: (pid) => {
-      if (/^\d+$/.test(pid)) remotePid = pid;
+    marker,
+    takePidLine: (line) => {
+      if (pid && loc.kind === "local" && process.platform === "win32") return false;
+      const m = line.trim().match(pidLine);
+      if (!m) return false;
+      pid = m[1];
+      return true;
     },
+    pid: () => pid,
     kill,
   };
+}
+
+/**
+ * Stop a scanner Lattice started under `marker` and lost track of (Lattice was killed or
+ * restarted). `pid` is only used where there is no marker to search by (the built-in scanner
+ * on Windows), and only when that process's command line carries the marker. A location that
+ * is turned off has nothing running, and is not started to find out. Returns how many
+ * processes were stopped.
+ */
+export async function stopMarked(
+  loc: ScanLocation,
+  marker: string,
+  sshUser?: string,
+  pid?: string,
+): Promise<number> {
+  if (!MARKER.test(marker)) return 0;
+  const count = (out: string) => Number(out.match(/stopped=(\d+)/)?.[1] ?? 0);
+  if (loc.kind === "wsl") {
+    if (loc.state !== "running") return 0;
+    const res = await capture(
+      "wsl",
+      ["-d", loc.name, "-e", "bash", "-c", STOP_MARKED, "bash", marker],
+      30_000,
+    );
+    return count(res.out);
+  }
+  if (loc.kind === "vbox") {
+    if (loc.state !== "running" || !validUser(sshUser)) return 0;
+    const res = await capture(
+      sshBinary(),
+      [...sshArgs(loc, sshUser), ["bash", "-c", STOP_MARKED, "bash", marker].map(shq).join(" ")],
+      30_000,
+    );
+    return count(res.out);
+  }
+  if (process.platform !== "win32") {
+    const res = await capture("bash", ["-c", STOP_MARKED, "bash", marker], 30_000);
+    return count(res.out);
+  }
+  if (!pid || !/^\d+$/.test(pid)) return 0;
+  // Only a process whose command line carries this run's marker is ours to stop.
+  const res = await capture(
+    "powershell",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}"; if ($p -and $p.CommandLine -like '*${marker}*') { Stop-Process -Id ${pid} -Force; 'stopped=1' } else { 'stopped=0' }`,
+    ],
+    30_000,
+  );
+  return count(res.out);
 }
 
 /** Run a short bash script at a Linux location (WSL or VM). */
@@ -627,8 +735,7 @@ export async function locationDetail(
     ]);
     // On Windows, nmap and BBOT have no native build. If a running WSL distro has them,
     // "This PC" can still run them through WSL (which reaches this PC's network over NAT).
-    const viaWsl =
-      HOST_OS === "windows" && (!nmap || !bbot) ? await wslToolProviders() : undefined;
+    const viaWsl = HOST_OS === "windows" && (!nmap || !bbot) ? await wslToolProviders() : undefined;
     const nmapTool: ToolStatus = nmap
       ? { available: true, version: nmapVer }
       : viaWsl?.nmap

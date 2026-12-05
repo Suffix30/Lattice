@@ -10,12 +10,14 @@ import {
   findLocation,
   launchAt,
   listLocations,
+  MARKER,
   locationDetail,
   sshKeyInfo,
   startLocation,
   type Proc,
 } from "@/lib/scan/locations.server";
 import { bbotLineDrawn } from "@/lib/graph/bbot";
+import { randomBytes } from "node:crypto";
 import { MIN_PREFIX, parseTarget, type Target } from "@/lib/scan/target";
 import { launchSchema, type LaunchInput } from "@/lib/scan/schema";
 import { checkScope } from "@/lib/scan/scopefile";
@@ -66,7 +68,7 @@ export type JobEnd = {
 type Job = JobView & {
   chunks: string[];
   size: number;
-  stop?: () => void;
+  stop?: () => Promise<void>;
   timer?: ReturnType<typeof setTimeout>;
   endReason?: EndReason;
   exitCode?: number | null;
@@ -248,7 +250,20 @@ export type LaunchOpts = {
   watchName?: string;
   /** Called once, when the scan has ended for whatever reason. */
   onEnd?: (end: JobEnd) => void;
+  /** The run's marker (see launchAt); one is made when absent. */
+  marker?: string;
+  /**
+   * Called and awaited just before the scanner starts, with where it will really run (a This
+   * PC tool runs in a WSL distro): a watch writes this down first, so a scanner orphaned by a
+   * crash can be found and stopped later.
+   */
+  beforeSpawn?: (where: { location: string; marker: string }) => Promise<void>;
+  /** Called once the scanner's process id at its location is known. */
+  onPid?: (pid: string) => void;
 };
+
+/** Extra time the location's own limit allows past Lattice's, so Lattice's stop comes first. */
+const LOCATION_GRACE_SEC = 60;
 
 function zodMessage(e: unknown): string {
   if (e instanceof z.ZodError) {
@@ -356,9 +371,18 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   let cmd: string;
   let args: string[];
   let stdin: string | undefined;
+  const timeLimit = input.timeLimitMs ?? TIMEOUT[input.engine];
+  const marker =
+    opts.marker && MARKER.test(opts.marker) ? opts.marker : randomBytes(8).toString("hex");
   if (input.engine === "builtin") {
     cmd = loc.kind === "local" ? process.execPath : "node";
-    args = ["--input-type=module", "-", JSON.stringify({ target: targets[0] })];
+    // The agent keeps its own time limit too, and carries the marker on its command line.
+    const agentInput = {
+      target: targets[0],
+      run: marker,
+      limitMs: timeLimit + LOCATION_GRACE_SEC * 1000,
+    };
+    args = ["--input-type=module", "-", JSON.stringify(agentInput)];
     stdin = agentSource;
   } else if (input.engine === "nmap") {
     const profile = NMAP_PROFILES[input.nmapProfile ?? "quick"] ?? NMAP_PROFILES.quick;
@@ -387,7 +411,6 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     // Local tools may live outside PATH (pipx, Homebrew); use the path detection found.
     cmd = (await findLocalTool(cmd)) ?? cmd;
   }
-  const timeLimit = input.timeLimitMs ?? TIMEOUT[input.engine];
 
   // Everything checked: now a watch run on this location makes way, to be run again later.
   const watchRun = holder();
@@ -440,7 +463,16 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   const launchLoc = viaDistro ? { ...loc, kind: "wsl" as const, name: viaDistro } : loc;
   let proc: Proc;
   try {
-    proc = launchAt(launchLoc, cmd, args, { sshUser: input.sshUser, stdin });
+    await opts.beforeSpawn?.({
+      location: launchLoc.kind === "wsl" ? `wsl:${launchLoc.name}` : launchLoc.id,
+      marker,
+    });
+    proc = launchAt(launchLoc, cmd, args, {
+      sshUser: input.sshUser,
+      stdin,
+      marker,
+      limitSec: Math.ceil(timeLimit / 1000) + LOCATION_GRACE_SEC,
+    });
   } catch (err) {
     finish(job, "failed", err instanceof Error ? err.message : String(err));
     return view(job, true);
@@ -449,24 +481,31 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   let stopping = false;
   job.stop = () => {
     stopping = true;
-    proc.kill();
+    return proc.kill().catch(() => undefined);
   };
+  let pidKnown = false;
+  const notePid = (pid: string | null) => {
+    if (pidKnown || !pid) return;
+    pidKnown = true;
+    try {
+      opts.onPid?.(pid);
+    } catch {
+      /* the caller's record-keeping must not stop the scan */
+    }
+  };
+  notePid(proc.pid());
   job.timer = setTimeout(() => {
     logLine(job, "Time limit reached; stopping.");
     job.endReason ??= "timeout";
     job.stop?.();
   }, timeLimit);
 
-  let awaitingPid = proc.pidFirst;
   proc.child.stdout?.on(
     "data",
     lines((line) => {
-      if (awaitingPid) {
-        awaitingPid = false;
-        if (/^\d+$/.test(line.trim())) {
-          proc.setPid(line.trim());
-          return;
-        }
+      if (!pidKnown && proc.takePidLine(line)) {
+        notePid(proc.pid());
+        return;
       }
       if (input.engine === "nmap") {
         append(job, `${line}\n`);
@@ -536,6 +575,31 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   });
 
   return view(job, false);
+}
+
+/**
+ * Stop every running scan, for Lattice shutting down: each ends as `reason`. Resolves once
+ * they have all ended, or after `waitMs`.
+ */
+export async function stopAll(reason: EndReason, waitMs = 15_000): Promise<void> {
+  const running = [...store.jobs.values()].filter((j) => j.state === "running");
+  if (!running.length) return;
+  const closed = Promise.all(
+    running.map(
+      (j) =>
+        new Promise<void>((done) => {
+          const before = j.onEnd;
+          j.onEnd = (end) => {
+            before?.(end);
+            done();
+          };
+          j.endReason ??= reason;
+          logLine(j, "Lattice is shutting down; stopping this scan.");
+          void (j.stop?.() ?? Promise.resolve());
+        }),
+    ),
+  );
+  await Promise.race([closed, new Promise((done) => setTimeout(done, waitMs).unref())]);
 }
 
 /** A scan the page started. Watch runs are not the page's to read or stop. */

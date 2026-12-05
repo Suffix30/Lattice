@@ -35,6 +35,17 @@ export function pathFor(kind: FileKind, id: string): string {
   return join(dataDir(), kind, `${safeId(id)}.${ext}`);
 }
 
+/** The ids that have a file of this kind. */
+export async function idsWith(kind: FileKind): Promise<string[]> {
+  try {
+    return (await readdir(join(dataDir(), kind)))
+      .map((n) => n.replace(/\.jsonl?$/, ""))
+      .filter((n) => SAFE_ID.test(n));
+  } catch {
+    return [];
+  }
+}
+
 /** A watch run's output, kept on disk: `<data>/output/<watch>/<run>.<ext>`. */
 export function outputPath(watch: string, run: string, ext: "ndjson" | "xml"): string {
   return join(dataDir(), "output", safeId(watch), `${safeId(run)}.${ext}`);

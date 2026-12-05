@@ -1,7 +1,8 @@
 import { definePlugin } from "nitro";
-import { startMonitor, stopMonitor } from "./boot.server";
+import { shutdownScans, startMonitor } from "./boot.server";
 
 export default definePlugin((nitroApp) => {
   startMonitor();
-  nitroApp.hooks.hook("close", () => stopMonitor());
+  // Closing the server stops its scans; watch runs are recorded as interrupted.
+  nitroApp.hooks.hook("close", () => shutdownScans());
 });

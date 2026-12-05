@@ -523,6 +523,15 @@ async function main() {
     write("@error The agent was given invalid input.");
     process.exit(2);
   }
+  // Lattice's own time limit, kept here too: if Lattice is gone, the scan still ends.
+  const limitMs = Number(input.limitMs);
+  if (Number.isFinite(limitMs) && limitMs > 0) {
+    setTimeout(() => {
+      write("@error The time limit was reached.");
+      controller.abort();
+      setTimeout(() => process.exit(3), 2000).unref();
+    }, limitMs).unref();
+  }
   const target = input.target;
   if (
     !target ||

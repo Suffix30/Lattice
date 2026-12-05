@@ -11,6 +11,7 @@
  */
 import {
   appendLine,
+  idsWith,
   newId,
   pathFor,
   readJson,
@@ -46,9 +47,17 @@ export type RunningRecord = {
   /** A random tag the scanner runs under at its location, so it can be found and stopped. */
   marker: string;
   location: string;
+  sshUser?: string;
+  /** Where the scanner really runs (a This PC tool runs in a WSL distro), once known. */
+  launchLocation?: string;
+  /** The scanner's process id there, once known. */
+  pid?: string;
   startedAt: number;
   jobId?: string;
 };
+
+/** A scanner that may have outlived its run (Lattice stopped mid-scan), to be stopped. */
+export type Stray = { marker: string; location: string; sshUser?: string; pid?: string };
 
 /** What the scheduler keeps per scan watch, apart from its inventory. */
 export type ScanState = {
@@ -60,6 +69,8 @@ export type ScanState = {
   running?: RunningRecord;
   /** For This PC on Windows: the WSL distro its tool last ran through, to start next time. */
   via?: string;
+  /** Scanners to make sure are stopped. */
+  strays?: Stray[];
 };
 
 export type Deps = {
@@ -67,6 +78,8 @@ export type Deps = {
   runningAt: (location: string) => JobView | undefined;
   /** Drop a finished watch job from the runner's memory. */
   release: (jobId: string) => void;
+  /** Stop a scanner left running by an earlier Lattice. Resolves to how many were stopped. */
+  stopStray: (stray: Stray) => Promise<number>;
   /** Tell the owner something about the watch through the webhook. */
   alert: (w: ScanWatch, text: string) => Promise<void>;
   /**
@@ -92,6 +105,8 @@ export type Deps = {
 
 type Live = {
   states: Map<string, ScanState>;
+  /** Runs whose end is still being written down. */
+  pending: Set<Promise<void>>;
   /** Watch id → job id, while its scan runs. */
   active: Map<string, string>;
   /** Watches that are due but whose location is busy. */
@@ -104,6 +119,7 @@ const g = globalThis as { __latticeScheduler?: Live };
 const live = (): Live =>
   (g.__latticeScheduler ??= {
     states: new Map(),
+    pending: new Set(),
     active: new Map(),
     queued: new Set(),
     launching: new Set(),
@@ -179,6 +195,16 @@ async function conclude(
   last: LastRun,
   deps: Pick<Deps, "now" | "random" | "alert">,
 ): Promise<void> {
+  // A run cut short by Lattice stopping may have left its scanner behind: make sure it stops.
+  if (last.outcome === "interrupted" && state.running?.launchLocation) {
+    const r = state.running;
+    (state.strays ??= []).push({
+      marker: r.marker,
+      location: r.launchLocation!,
+      sshUser: r.sshUser,
+      pid: r.pid,
+    });
+  }
   state.last = last;
   state.running = undefined;
   if (last.outcome === "failed") state.failStreak += 1;
@@ -269,16 +295,38 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
   const l = live();
   const runId = newId();
   const now = deps.now();
-  state.running = { runId, marker: newId(), location: w.location, startedAt: now };
+  const marker = newId();
+  state.running = { runId, marker, location: w.location, sshUser: w.sshUser, startedAt: now };
   await saveState(w.id, state);
-  await record(w, { event: "launch", runId, location: w.location, marker: state.running.marker });
+  await record(w, { event: "launch", runId, location: w.location, marker });
+  const mine = () => (state.running?.runId === runId ? state.running : undefined);
   try {
     const ready = await deps.prepare(w, w.via ?? state.via);
     const job = await deps.launch(inputFor(w, ready.via), {
       origin: "watch",
       watchId: w.id,
       watchName: w.name,
-      onEnd: (end) => void ended(w, runId, end, deps),
+      marker,
+      // Where the scanner will run is on disk before it starts.
+      beforeSpawn: async ({ location }) => {
+        const r = mine();
+        if (!r) return;
+        r.launchLocation = location;
+        await saveState(w.id, state);
+        await record(w, { event: "spawn", runId, location, marker });
+      },
+      onPid: (pid) => {
+        const r = mine();
+        if (!r) return;
+        r.pid = pid;
+        void saveState(w.id, state).catch(() => undefined);
+        void record(w, { event: "pid", runId, pid });
+      },
+      onEnd: (end) => {
+        const done = ended(w, runId, end, deps);
+        l.pending.add(done);
+        void done.finally(() => l.pending.delete(done));
+      },
     });
     if (state.running?.runId === runId) {
       state.running.jobId = job.id;
@@ -293,6 +341,88 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
       deps,
     );
   }
+}
+
+/**
+ * Deal with what an earlier Lattice left: a run still marked as going (Lattice stopped
+ * mid-scan) is recorded as interrupted, and any scanner it may have left behind is stopped.
+ */
+async function leftovers(
+  id: string,
+  name: string,
+  state: ScanState,
+  deps: Pick<Deps, "now" | "random" | "alert" | "stopStray">,
+  w?: ScanWatch,
+): Promise<void> {
+  const l = live();
+  if (!(state.running && !l.active.has(id)) && !state.strays?.length) return;
+  if (state.running && !l.active.has(id)) {
+    const r = state.running;
+    // A run that never reached its location has nothing to stop.
+    if (r.launchLocation) {
+      (state.strays ??= []).push({
+        marker: r.marker,
+        location: r.launchLocation,
+        sshUser: r.sshUser,
+        pid: r.pid,
+      });
+    }
+    state.running = undefined;
+    state.last = {
+      runId: r.runId,
+      outcome: "interrupted",
+      startedAt: r.startedAt,
+      endedAt: deps.now(),
+      reason: "Lattice stopped while this run was going.",
+    };
+    state.nextDue = deps.now();
+    await logEvent({ watch: name, event: "interrupted", run: r.runId });
+    if (w) await record(w, { event: "end", ...state.last });
+  }
+  if (state.strays?.length) {
+    const left: Stray[] = [];
+    for (const stray of state.strays) {
+      try {
+        const stopped = await deps.stopStray(stray);
+        if (stopped)
+          await logEvent({ watch: name, event: "stray-stopped", location: stray.location });
+      } catch (e) {
+        left.push(stray);
+        await logEvent({ watch: name, event: "stray-failed", message: message(e) });
+      }
+    }
+    state.strays = left.length ? left : undefined;
+  }
+  await saveState(id, state).catch(() => undefined);
+}
+
+/**
+ * At start, before the first tick: every scan watch's leftovers, including watches no longer
+ * in the settings, so no scanner from before keeps running unseen.
+ */
+export async function reconcileScans(watches: ScanWatch[], deps: Deps): Promise<void> {
+  const byId = new Map(watches.map((w) => [w.id, w]));
+  for (const id of await idsWith("scanstate")) {
+    try {
+      const state = await loadState(id);
+      if (!state.running && !state.strays?.length) continue;
+      const w = byId.get(id);
+      await leftovers(id, w?.name ?? id, state, deps, w);
+    } catch (e) {
+      await logEvent({ event: "reconcile-failed", message: message(e) });
+    }
+  }
+}
+
+/**
+ * Lattice is stopping: stop every running scan, record watch runs as interrupted, and wait
+ * for that to be written down.
+ */
+export async function shutdownScans(): Promise<void> {
+  const l = live();
+  const runner = await import("@/lib/scan/runner.server");
+  await runner.stopAll("interrupted");
+  await Promise.allSettled([...l.pending]);
 }
 
 /** One pass over the scan watches: start those whose time has come and whose location is free. */
@@ -311,21 +441,7 @@ export async function scheduleScans(watches: ScanWatch[], deps: Deps): Promise<v
       await logEvent({ watch: w.name, event: "error", message: message(e) });
       continue;
     }
-    if (state.running) {
-      // Left from before this process started: that run is over.
-      await conclude(
-        w,
-        state,
-        {
-          runId: state.running.runId,
-          outcome: "interrupted",
-          startedAt: state.running.startedAt,
-          endedAt: now,
-          reason: "Lattice stopped while this run was going.",
-        },
-        deps,
-      );
-    }
+    await leftovers(w.id, w.name, state, deps);
     if (state.nextDue == null || now >= state.nextDue) due.push({ w, state });
   }
   due.sort((a, b) => (a.state.nextDue ?? 0) - (b.state.nextDue ?? 0));
@@ -448,11 +564,29 @@ async function realDeps(): Promise<Deps> {
     now: Date.now,
     random: Math.random,
     settle,
+    stopStray,
     alert: async (w, text) => {
       const { sendNotice } = await import("@/lib/monitor/watches.server");
       await sendNotice(w, text);
     },
   };
+}
+
+async function stopStray(stray: Stray): Promise<number> {
+  const { listLocations, stopMarked } = await import("@/lib/scan/locations.server");
+  const loc = (await listLocations(true)).find((l) => l.id === stray.location);
+  // A distro or VM that is gone, or turned off, runs nothing.
+  if (!loc) return 0;
+  return stopMarked(loc, stray.marker, stray.sshUser, stray.pid);
+}
+
+/** At start: stop what an earlier Lattice left running. Never throws. */
+export async function reconcileOnStart(watches: ScanWatch[]): Promise<void> {
+  try {
+    await reconcileScans(watches, await realDeps());
+  } catch (e) {
+    await logEvent({ event: "reconcile-failed", message: message(e) });
+  }
 }
 
 /** One tick for the scan watches in the settings. Never throws. */

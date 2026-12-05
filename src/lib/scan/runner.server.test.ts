@@ -14,6 +14,7 @@ vi.mock("@/lib/scan/locations.server", () => {
   const tool = { available: true };
   return {
     HOST_OS: "linux",
+    MARKER: /^[a-f0-9]{16}$/,
     findLocation: async (id: string) => {
       if (id !== "local") throw new Error("That location is no longer available. Look again.");
       return loc;
@@ -36,8 +37,10 @@ vi.mock("@/lib/scan/locations.server", () => {
       // Each fake scan ends as soon as the test has looked at it.
       if (!hold.on) setTimeout(() => child.emit("close", 0), 0);
       launched.push({ cmd, args, child });
-      const kill = () => setTimeout(() => child.emit("close", null), 0);
-      return { child, pidFirst: false, setPid: () => undefined, kill };
+      const kill = async () => {
+        setTimeout(() => child.emit("close", null), 0);
+      };
+      return { child, marker: "", takePidLine: () => false, pid: () => null, kill };
     },
   };
 });
@@ -205,6 +208,40 @@ describe("watch runs and scans by hand", () => {
       );
       stopJob(mine.id);
       await new Promise((r) => setTimeout(r, 10));
+    } finally {
+      hold.on = false;
+    }
+  });
+});
+
+describe("shutdown", () => {
+  it("writes where a watch scan will run before starting it, under the watch's marker", async () => {
+    const seen: { location: string; marker: string; launchedYet: number }[] = [];
+    await launch(base, {
+      origin: "watch",
+      watchId: WATCH,
+      marker: "00112233aabbccdd",
+      beforeSpawn: async (where) => {
+        seen.push({ ...where, launchedYet: launched.length });
+      },
+    });
+    expect(seen).toEqual([{ location: "local", marker: "00112233aabbccdd", launchedYet: 0 }]);
+    expect(launched).toHaveLength(1);
+  });
+
+  it("stops every running scan and ends watch runs as interrupted", async () => {
+    hold.on = true;
+    try {
+      const { stopAll } = await import("@/lib/scan/runner.server");
+      const ends: string[] = [];
+      await launch(base, {
+        origin: "watch",
+        watchId: WATCH,
+        onEnd: (end) => ends.push(end.reason),
+      });
+      expect(launched).toHaveLength(1);
+      await stopAll("interrupted", 2000);
+      expect(ends).toEqual(["interrupted"]);
     } finally {
       hold.on = false;
     }
