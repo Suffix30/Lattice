@@ -9,6 +9,13 @@ import { spawn } from "node:child_process";
 import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import {
+  DATA_FOLDER_REFUSAL,
+  pointsAtDataFolder,
+  refuseDataFolder,
+  WSL_DATA_GUARD,
+  wslDataFolder,
+} from "@/lib/scan/datafolder.server";
 import { findLocation } from "@/lib/scan/locations.server";
 import type { FileTail } from "@/lib/scan/types";
 
@@ -21,7 +28,8 @@ const FOLLOWABLE = /\.(json|jsonl|ndjson)$/i;
 /**
  * One read of an event file. It checks no request, so the callers do: Follow checks the page
  * that asked, and the background monitor reads only folders the owner named in a file or an
- * environment variable.
+ * environment variable. It does refuse, whoever asks, anything inside Lattice's own data
+ * folder: that holds the webhook address, the launch key and every watch's history.
  */
 export async function followFile(
   location: string,
@@ -36,10 +44,12 @@ export async function followFile(
 
   // This computer needs no look-up (which would also list WSL distros and VMs).
   if (location === "local") {
+    await refuseDataFolder(clean);
     const read = await readLocal(clean, offset);
     return cut(read.bytes, read.start, read.size, offset, skip);
   }
   const loc = await findLocation(location);
+  if (pointsAtDataFolder(clean)) throw new Error(DATA_FOLDER_REFUSAL);
   const read = loc.kind === "wsl" ? await readWsl(loc.name, clean, offset) : null;
   if (!read) throw new Error("Follow reads files on this PC or in a WSL distro.");
   return cut(read.bytes, read.start, read.size, offset, skip);
@@ -125,8 +135,9 @@ async function readLocal(path: string, offset: number): Promise<Read> {
  * The path and numbers are passed as arguments, never pasted into the script.
  */
 const WSL_READ = [
-  'f=$1; case $f in "~") f=$HOME ;; "~/"*) f=$HOME/${f#"~/"} ;; esac',
+  'f=$1; DATA=$4; case $f in "~") f=$HOME ;; "~/"*) f=$HOME/${f#"~/"} ;; esac',
   '[ -e "$f" ] || { echo "missing" >&2; exit 3; }',
+  WSL_DATA_GUARD,
   '[ -f "$f" ] || { echo "notfile" >&2; exit 4; }',
   '[ -r "$f" ] || { echo "denied" >&2; exit 5; }',
   'size=$(stat -c %s -- "$f") || exit 6',
@@ -139,7 +150,19 @@ function readWsl(distro: string, path: string, offset: number): Promise<Read> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "wsl",
-      ["-d", distro, "-e", "bash", "-c", WSL_READ, "bash", path, String(offset), String(MAX_READ)],
+      [
+        "-d",
+        distro,
+        "-e",
+        "bash",
+        "-c",
+        WSL_READ,
+        "bash",
+        path,
+        String(offset),
+        String(MAX_READ),
+        wslDataFolder() ?? "",
+      ],
       { windowsHide: true },
     );
     const out: Buffer[] = [];
@@ -157,13 +180,15 @@ function readWsl(distro: string, path: string, offset: number): Promise<Read> {
       if (code !== 0) {
         reject(
           new Error(
-            /missing/.test(why)
-              ? `There is no file at ${path} in ${distro}.`
-              : /notfile/.test(why)
-                ? `${path} is not a file.`
-                : /denied/.test(why)
-                  ? `${distro} won't let Lattice read ${path}.`
-                  : `Lattice couldn't read ${path} in ${distro}. ${why.trim().split(/\r?\n/)[0] ?? ""}`.trim(),
+            /datafolder/.test(why)
+              ? DATA_FOLDER_REFUSAL
+              : /missing/.test(why)
+                ? `There is no file at ${path} in ${distro}.`
+                : /notfile/.test(why)
+                  ? `${path} is not a file.`
+                  : /denied/.test(why)
+                    ? `${distro} won't let Lattice read ${path}.`
+                    : `Lattice couldn't read ${path} in ${distro}. ${why.trim().split(/\r?\n/)[0] ?? ""}`.trim(),
           ),
         );
         return;

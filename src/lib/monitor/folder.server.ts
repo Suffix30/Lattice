@@ -5,6 +5,13 @@
  */
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  DATA_FOLDER_REFUSAL,
+  pointsAtDataFolder,
+  refuseDataFolder,
+  WSL_DATA_GUARD,
+  wslDataFolder,
+} from "@/lib/scan/datafolder.server";
 import { expandHome, followFile } from "@/lib/scan/fileread.server";
 import { capture, findLocation } from "@/lib/scan/locations.server";
 
@@ -24,16 +31,21 @@ const MAX_DIRS = 5000;
 const TAIL_WINDOW = 1_048_576;
 
 const LIST_WSL = [
-  'f=$1; case $f in "~") f=$HOME ;; "~/"*) f=$HOME/${f#"~/"} ;; esac',
+  'f=$1; DATA=$2; case $f in "~") f=$HOME ;; "~/"*) f=$HOME/${f#"~/"} ;; esac',
   '[ -d "$f" ] || { echo "missing" >&2; exit 3; }',
+  WSL_DATA_GUARD,
   'cd "$f" || exit 5',
   'for d in */; do d=${d%/}; [ -f "$d/output.json" ] && stat -c "%s %Y %n" -- "$d/output.json"; done',
   "exit 0",
 ].join("\n");
 
 export async function listRunFiles(location: string, folder: string): Promise<RunFile[]> {
-  if (location === "local") return listLocal(folder);
+  if (location === "local") {
+    await refuseDataFolder(folder);
+    return listLocal(folder);
+  }
   const loc = await findLocation(location);
+  if (pointsAtDataFolder(folder)) throw new Error(DATA_FOLDER_REFUSAL);
   if (loc.kind === "wsl") return listWsl(loc.name, folder);
   throw new Error("A watch reads a folder on this PC or in a WSL distro.");
 }
@@ -68,14 +80,16 @@ async function listLocal(folder: string): Promise<RunFile[]> {
 async function listWsl(distro: string, folder: string): Promise<RunFile[]> {
   const res = await capture(
     "wsl",
-    ["-d", distro, "-e", "bash", "-c", LIST_WSL, "bash", folder],
+    ["-d", distro, "-e", "bash", "-c", LIST_WSL, "bash", folder, wslDataFolder() ?? ""],
     30_000,
   );
   if (res.code !== 0) {
     throw new Error(
-      /missing/.test(res.err)
-        ? `There is no folder at ${folder} in ${distro}.`
-        : `Lattice couldn't read ${folder} in ${distro}.`,
+      /datafolder/.test(res.err)
+        ? DATA_FOLDER_REFUSAL
+        : /missing/.test(res.err)
+          ? `There is no folder at ${folder} in ${distro}.`
+          : `Lattice couldn't read ${folder} in ${distro}.`,
     );
   }
   const base = folder.replace(/\/+$/, "");
