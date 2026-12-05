@@ -22,14 +22,17 @@ type Kind = "auto" | "discord" | "ntfy" | "json";
  */
 export function WebhookSettings({ view, onChanged }: { view: WebhookView; onChanged: () => void }) {
   const [url, setUrl] = useState("");
-  const [kind, setKind] = useState<Kind>(view.kind);
+  // Until an address is set there is no kind to show: work it out from the address typed.
+  const shownKind = (v: WebhookView): Kind => (v.active || v.stored ? v.kind : "auto");
+  const [kind, setKind] = useState<Kind>(shownKind(view));
   const [names, setNames] = useState(view.names);
   const [digest, setDigest] = useState(view.digest);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   // Follow the server when what is in force changes (after a save, or a change made by hand).
-  useEffect(() => setKind(view.kind), [view.kind]);
+  const wantedKind = shownKind(view);
+  useEffect(() => setKind(wantedKind), [wantedKind]);
   useEffect(() => setNames(view.names), [view.names]);
   useEffect(() => setDigest(view.digest), [view.digest]);
 
