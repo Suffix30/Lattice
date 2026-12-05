@@ -136,6 +136,10 @@ describe("the scope file at load", () => {
       else process.env.LATTICE_HOME = before.home;
       if (before.scope == null) delete process.env.LATTICE_SCOPE;
       else process.env.LATTICE_SCOPE = before.scope;
+      // loadConfig refreshes config.json.bak in the background; writes run in order, so an
+      // empty job finishes only after it.
+      const { enqueue } = await import("@/lib/monitor/disk.server");
+      await enqueue(async () => undefined);
       await rm(home, { recursive: true, force: true });
     }
   });
