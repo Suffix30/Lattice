@@ -16,7 +16,12 @@ import {
   type Proc,
 } from "@/lib/scan/locations.server";
 import { bbotLineDrawn } from "@/lib/graph/bbot";
-import { MIN_PREFIX, parseTarget } from "@/lib/scan/target";
+import { MIN_PREFIX, parseTarget, type Target } from "@/lib/scan/target";
+import { launchSchema, type LaunchInput } from "@/lib/scan/schema";
+import { checkScope } from "@/lib/scan/scopefile";
+import { loadScope } from "@/lib/scan/scopefile.server";
+import { MONITOR_OFF, monitorOff, SCAN_OFF, scanOff } from "@/lib/scan/switches";
+import { z } from "zod";
 import {
   BBOT_PRESETS,
   NMAP_PROFILES,
@@ -168,24 +173,84 @@ function lines(onLine: (line: string) => void) {
 
 const ENGINE_NAME: Record<Engine, string> = { builtin: "Built-in", nmap: "nmap", bbot: "BBOT" };
 
+export type LaunchOpts = {
+  /** A scan someone started from the Run panel, or one a watch started on its own. */
+  origin: "hand" | "watch";
+  watchId?: string;
+};
+
+function zodMessage(e: unknown): string {
+  if (e instanceof z.ZodError) {
+    const first = e.issues[0];
+    return `The scan settings are not valid (${first?.path.join(".") || "input"}: ${first?.message ?? "invalid"}).`;
+  }
+  return e instanceof Error ? e.message : String(e);
+}
+
+/** The request from the Run panel. Who may call it was checked in src/start.ts. */
 export async function startJob(input: StartInput): Promise<JobView> {
-  prune();
   if (!input.authorized)
     throw new Error("Confirm that you own this target or have permission to scan it.");
+  return launch(
+    {
+      location: input.location,
+      sshUser: input.sshUser,
+      engine: input.engine,
+      targets: [input.target],
+      nmapProfile: input.nmapProfile,
+      bbotPreset: input.bbotPreset,
+    },
+    { origin: "hand" },
+  );
+}
+
+/**
+ * Start a scan. Everything a request is checked for is checked again here, whoever asks: a
+ * watch's settings come from a file on disk and get no lighter treatment than the page.
+ */
+export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobView> {
+  if (scanOff()) throw new Error(SCAN_OFF);
+  if (opts.origin === "watch" && monitorOff()) throw new Error(MONITOR_OFF);
+  if (opts.origin === "watch" && !(opts.watchId && /^[a-f0-9]{16}$/.test(opts.watchId)))
+    throw new Error("A watch run needs its watch.");
+  let input: LaunchInput;
+  try {
+    input = launchSchema.parse(raw);
+  } catch (e) {
+    throw new Error(zodMessage(e));
+  }
+  prune();
+
+  const targets: Target[] = [];
+  for (const text of input.targets) {
+    const parsed = parseTarget(text);
+    if (!parsed.ok) throw new Error(`${text.slice(0, 80)}: ${parsed.error}`);
+    const target = parsed.target;
+    if (target.kind === "cidr" && target.prefix < MIN_PREFIX[input.engine]) {
+      throw new Error(
+        `${target.value} is too wide for this engine. Use /${MIN_PREFIX[input.engine]} or smaller.`,
+      );
+    }
+    if (!targets.some((t) => t.value === target.value)) targets.push(target);
+  }
+  if (input.engine === "builtin" && targets.length > 1)
+    throw new Error("The built-in scanner takes one target per scan.");
+
+  // A watch on a public target must be wholly inside the scope file, checked at every run.
+  const blacklist = new Set(input.blacklist ?? []);
+  if (opts.origin === "watch") {
+    const scope = await loadScope();
+    for (const target of targets) {
+      const verdict = checkScope(target, input.engine, scope);
+      if (!verdict.ok) throw new Error(verdict.reason);
+      for (const name of verdict.blacklist ?? []) blacklist.add(name);
+    }
+  }
 
   const loc = await findLocation(input.location);
   if ([...store.jobs.values()].some((j) => j.state === "running" && j.location === loc.id)) {
     throw new Error(
       `A scan is already running on ${loc.label}. Stop it, or pick another location.`,
-    );
-  }
-
-  const parsed = parseTarget(input.target);
-  if (!parsed.ok) throw new Error(parsed.error);
-  const target = parsed.target;
-  if (target.kind === "cidr" && target.prefix < MIN_PREFIX[input.engine]) {
-    throw new Error(
-      `That range is too wide for this engine. Use /${MIN_PREFIX[input.engine]} or smaller.`,
     );
   }
 
@@ -205,21 +270,22 @@ export async function startJob(input: StartInput): Promise<JobView> {
   let stdin: string | undefined;
   if (input.engine === "builtin") {
     cmd = loc.kind === "local" ? process.execPath : "node";
-    args = ["--input-type=module", "-", JSON.stringify({ target })];
+    args = ["--input-type=module", "-", JSON.stringify({ target: targets[0] })];
     stdin = agentSource;
   } else if (input.engine === "nmap") {
     const profile = NMAP_PROFILES[input.nmapProfile ?? "quick"] ?? NMAP_PROFILES.quick;
     cmd = "nmap";
     args = [...profile.args, "--stats-every", "3s", "-oX", "-"];
-    if (target.kind !== "cidr") args.push("-Pn");
-    args.push(target.value);
+    if (targets.every((t) => t.kind !== "cidr")) args.push("-Pn");
+    // "--" ends nmap's options: nothing after it is read as a flag.
+    args.push("--", ...targets.map((t) => t.value));
   } else {
     const preset =
       BBOT_PRESETS[input.bbotPreset ?? "subdomain-enum"] ?? BBOT_PRESETS["subdomain-enum"];
     cmd = "bbot";
     args = [
       "-t",
-      target.value,
+      ...targets.map((t) => t.value),
       "-p",
       ...preset.presets,
       "-y",
@@ -227,11 +293,13 @@ export async function startJob(input: StartInput): Promise<JobView> {
       "-n",
       `lattice_${Date.now().toString(36)}`,
     ];
+    if (blacklist.size) args.push("-b", ...blacklist);
   }
   if (loc.kind === "local" && input.engine !== "builtin" && !viaDistro) {
     // Local tools may live outside PATH (pipx, Homebrew); use the path detection found.
     cmd = (await findLocalTool(cmd)) ?? cmd;
   }
+  const timeLimit = input.timeLimitMs ?? TIMEOUT[input.engine];
 
   const id = `scan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const job: Job = {
@@ -239,7 +307,7 @@ export async function startJob(input: StartInput): Promise<JobView> {
     location: loc.id,
     locationLabel: loc.label,
     engine: input.engine,
-    target: target.value,
+    target: targets.map((t) => t.value).join(", "),
     profile:
       input.engine === "nmap"
         ? (input.nmapProfile ?? "quick")
@@ -259,7 +327,7 @@ export async function startJob(input: StartInput): Promise<JobView> {
     job,
     `Starting ${ENGINE_NAME[input.engine]} on ${loc.label}${
       viaDistro ? ` (via ${viaDistro}, WSL)` : ""
-    } against ${target.value}`,
+    } against ${targets.map((t) => t.value).join(", ")}`,
   );
 
   // Route a This-PC Linux tool through its WSL distro; everything else runs where it is.
@@ -280,7 +348,7 @@ export async function startJob(input: StartInput): Promise<JobView> {
   job.timer = setTimeout(() => {
     logLine(job, "Time limit reached; stopping.");
     job.stop?.();
-  }, TIMEOUT[input.engine]);
+  }, timeLimit);
 
   let awaitingPid = proc.pidFirst;
   proc.child.stdout?.on(

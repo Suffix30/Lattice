@@ -1,0 +1,60 @@
+/**
+ * The one description of what a scan may be asked to do, used by the page's request, by the
+ * watch settings in config.json, and again inside the runner before anything starts.
+ */
+import { z } from "zod";
+import { BBOT_PRESETS, NMAP_PROFILES, type BbotPreset, type NmapProfile } from "@/lib/scan/types";
+
+export const LOCATION_ID = /^(local|wsl:[\w.-]{1,64}|vbox:[0-9a-f-]{36})$/i;
+export const SSH_USER = /^[a-z_][a-z0-9_.-]{0,31}$/i;
+/** A WSL distro's name, as `wsl -l` prints it. */
+export const DISTRO = /^[\w.-]{1,64}$/;
+/** A network interface's name on Linux, Windows or macOS (no spaces, no shell characters). */
+export const INTERFACE = /^[\w.:@-]{1,64}$/;
+
+export const locationId = z.string().regex(LOCATION_ID);
+export const sshUser = z.string().regex(SSH_USER);
+export const engine = z.enum(["builtin", "nmap", "bbot"]);
+export const nmapProfile = z.enum(Object.keys(NMAP_PROFILES) as [NmapProfile, ...NmapProfile[]]);
+export const bbotPreset = z.enum(Object.keys(BBOT_PRESETS) as [BbotPreset, ...BbotPreset[]]);
+/** A target as typed; parseTarget decides whether it is one. */
+export const targetText = z.string().min(1).max(260);
+
+export const startSchema = z.object({
+  location: locationId,
+  sshUser: sshUser.optional(),
+  engine,
+  target: targetText,
+  authorized: z.boolean(),
+  nmapProfile: nmapProfile.optional(),
+  bbotPreset: bbotPreset.optional(),
+});
+
+/** What the runner's internal launch takes: a request's fields, plus what only watches set. */
+export const launchSchema = z.object({
+  location: locationId,
+  sshUser: sshUser.optional(),
+  engine,
+  /** One or more seeds. The built-in scanner takes one. */
+  targets: z.array(targetText).min(1).max(32),
+  nmapProfile: nmapProfile.optional(),
+  bbotPreset: bbotPreset.optional(),
+  /** Names BBOT must not touch. */
+  blacklist: z
+    .array(z.string().regex(/^(?!-)[a-z0-9_.*-]{1,253}$/i))
+    .max(200)
+    .optional(),
+  /** Milliseconds; the runner's default for the engine when absent. */
+  timeLimitMs: z
+    .number()
+    .int()
+    .min(60_000)
+    .max(24 * 3600_000)
+    .optional(),
+  /** For This PC on Windows: the WSL distro a Linux-only tool runs through. */
+  via: z.string().regex(DISTRO).optional(),
+  /** Network interface nmap must send from (`-e`). */
+  iface: z.string().regex(INTERFACE).optional(),
+});
+
+export type LaunchInput = z.infer<typeof launchSchema>;

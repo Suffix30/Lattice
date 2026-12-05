@@ -8,6 +8,9 @@
  */
 import { createCsrfMiddleware, createMiddleware, createStart } from "@tanstack/react-start";
 import { getKey, KEY_HEADER } from "@/lib/auth/key";
+import { SCAN_OFF, scanOff } from "@/lib/scan/switches";
+
+export { SCAN_OFF };
 
 export const csrf = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
@@ -46,15 +49,13 @@ export const SCAN_FUNCTIONS = new Set([
   "tailFile",
 ]);
 
-export const SCAN_OFF = "Scanning was turned off with LATTICE_SCAN=off.";
-
 export const sendKey = createMiddleware({ type: "function" })
   .client(({ next }) => {
     const key = getKey();
     return next(key ? { headers: { [KEY_HEADER]: key } } : undefined);
   })
   .server(({ next, serverFnMeta }) => {
-    if (process.env.LATTICE_SCAN === "off" && SCAN_FUNCTIONS.has(serverFnMeta.name)) {
+    if (scanOff() && SCAN_FUNCTIONS.has(serverFnMeta.name)) {
       throw new Error(SCAN_OFF);
     }
     return next();

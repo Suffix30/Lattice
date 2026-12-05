@@ -1,8 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { locationId, sshUser as sshUserPattern, startSchema } from "@/lib/scan/schema";
 import {
-  BBOT_PRESETS,
-  NMAP_PROFILES,
   type FileTail,
   type JobView,
   type LocationDetail,
@@ -12,11 +11,7 @@ import {
 
 // Each handler imports the runner lazily so node:child_process never reaches the browser bundle.
 
-const locationId = z.string().regex(/^(local|wsl:[\w.-]{1,64}|vbox:[0-9a-f-]{36})$/i);
-const sshUser = z
-  .string()
-  .regex(/^[a-z_][a-z0-9_.-]{0,31}$/i)
-  .optional();
+const sshUser = sshUserPattern.optional();
 
 export const getRunnerInfo = createServerFn({ method: "POST" })
   .validator(z.object({ recheck: z.boolean().optional() }))
@@ -46,16 +41,6 @@ export const getSshKey = createServerFn({ method: "POST" })
     const { sshKey } = await import("@/lib/scan/runner.server");
     return sshKey(Boolean(data.create));
   });
-
-const startSchema = z.object({
-  location: locationId,
-  sshUser,
-  engine: z.enum(["builtin", "nmap", "bbot"]),
-  target: z.string().min(1).max(260),
-  authorized: z.boolean(),
-  nmapProfile: z.enum(Object.keys(NMAP_PROFILES) as [keyof typeof NMAP_PROFILES]).optional(),
-  bbotPreset: z.enum(Object.keys(BBOT_PRESETS) as [keyof typeof BBOT_PRESETS]).optional(),
-});
 
 export const startScan = createServerFn({ method: "POST" })
   .validator(startSchema)

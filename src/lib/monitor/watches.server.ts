@@ -8,7 +8,6 @@
  * Watches and the webhook address come from the environment or a file the owner edits by
  * hand (`config.json` in the data folder). Nothing in the web app can write them.
  */
-import { createHash } from "node:crypto";
 import {
   appendLine,
   configPath,
@@ -42,27 +41,26 @@ import {
 } from "@/lib/monitor/webhook";
 import { bbotLineDrawn } from "@/lib/graph/bbot";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
+import { parseWatches, watchId, type FolderWatch, type ScanWatch } from "@/lib/monitor/config";
+import { checkScope } from "@/lib/scan/scopefile";
+import { loadScope } from "@/lib/scan/scopefile.server";
+import { parseTarget } from "@/lib/scan/target";
 
 // ---------------------------------------------------------------- configuration
 
-export type WatchDef = { id: string; name: string; location: string; folder: string };
+export type WatchDef = FolderWatch;
 
 export type Config = {
-  watches: WatchDef[];
+  /** Folder watches. */
+  watches: FolderWatch[];
+  /** Scan watches: Lattice runs these scans itself. */
+  scans: ScanWatch[];
   webhook: WebhookConfig | null;
   /** Things in the settings that were left out, said plainly. */
   problems: string[];
 };
 
-const LOCATION = /^(local|wsl:[\w.-]{1,64})$/i;
-
-/** A watch's id: made here from where it looks, so a settings file can never name a path. */
-export function watchId(location: string, folder: string): string {
-  return createHash("sha256")
-    .update(`${location.toLowerCase()}\n${folder}`)
-    .digest("hex")
-    .slice(0, 16);
-}
+export { watchId };
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
@@ -79,30 +77,10 @@ export function parseConfig(raw: unknown, env: Record<string, string | undefined
       problems.push("LATTICE_WATCHES is not valid JSON, so it was ignored.");
     }
   }
-  const watches: WatchDef[] = [];
-  for (const [i, item] of (Array.isArray(list) ? list : []).entries()) {
-    const at = `Watch ${i + 1}`;
-    if (!isObject(item) || typeof item.folder !== "string" || !item.folder.trim()) {
-      problems.push(`${at} has no folder, so it was left out.`);
-      continue;
-    }
-    const location = typeof item.location === "string" ? item.location.trim() : "local";
-    if (!LOCATION.test(location)) {
-      problems.push(`${at}: the location must be "local" or "wsl:<distro>".`);
-      continue;
-    }
-    const folder = item.folder.trim().slice(0, 1024);
-    const id = watchId(location, folder);
-    if (watches.some((w) => w.id === id)) continue;
-    const leaf =
-      folder
-        .replace(/[\\/]+$/, "")
-        .split(/[\\/]/)
-        .pop() || folder;
-    const name =
-      typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 80) : leaf;
-    watches.push({ id, name, location, folder });
-  }
+  const parsed = parseWatches(list);
+  problems.push(...parsed.problems);
+  const watches = parsed.folders;
+  const scans = parsed.scans;
 
   const hook = isObject(file.webhook) ? file.webhook : {};
   const url = (env.LATTICE_WEBHOOK_URL ?? (typeof hook.url === "string" ? hook.url : "")).trim();
@@ -130,7 +108,7 @@ export function parseConfig(raw: unknown, env: Record<string, string | undefined
       webhook = { url, kind, names };
     }
   }
-  return { watches, webhook, problems };
+  return { watches, scans, webhook, problems };
 }
 
 export async function loadConfig(): Promise<Config> {
@@ -151,6 +129,21 @@ export async function loadConfig(): Promise<Config> {
   }
   const cfg = parseConfig(raw, process.env);
   cfg.problems.unshift(...extra);
+  // A scan watch on a public target must be wholly inside the scope file named at launch.
+  const scope = cfg.scans.length ? await loadScope() : null;
+  cfg.scans = cfg.scans.filter((w) => {
+    for (const text of w.targets) {
+      const parsed = parseTarget(text);
+      const verdict = parsed.ok
+        ? checkScope(parsed.target, w.engine, scope)
+        : { ok: false as const, reason: parsed.error };
+      if (!verdict.ok) {
+        cfg.problems.push(`${w.name} was left out: ${verdict.reason}`);
+        return false;
+      }
+    }
+    return true;
+  });
   return cfg;
 }
 
@@ -249,7 +242,7 @@ type Live = {
 const g = globalThis as { __latticeWatches?: Live };
 const live = (): Live =>
   (g.__latticeWatches ??= {
-    config: { watches: [], webhook: null, problems: [] },
+    config: { watches: [], scans: [], webhook: null, problems: [] },
     files: new Map(),
     status: new Map(),
     unfinished: new Map(),

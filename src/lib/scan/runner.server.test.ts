@@ -1,0 +1,166 @@
+import { EventEmitter } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+/** Every command the runner would have started. */
+const launched: { cmd: string; args: string[]; child: EventEmitter }[] = [];
+
+vi.mock("@/lib/scan/locations.server", () => {
+  const loc = { id: "local", kind: "local", name: "pc", label: "This PC", state: "running" };
+  const tool = { available: true };
+  return {
+    HOST_OS: "linux",
+    findLocation: async (id: string) => {
+      if (id !== "local") throw new Error("That location is no longer available. Look again.");
+      return loc;
+    },
+    listLocations: async () => [loc],
+    locationDetail: async () => ({
+      ok: true,
+      os: "linux",
+      tools: { builtin: tool, nmap: tool, bbot: tool },
+      networks: [],
+    }),
+    findLocalTool: async (name: string) => name,
+    startLocation: async () => undefined,
+    sshKeyInfo: async () => ({ exists: false, path: "" }),
+    launchAt: (_loc: unknown, cmd: string, args: string[]) => {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      // Each fake scan ends as soon as the test has looked at it.
+      setTimeout(() => child.emit("close", 0), 0);
+      launched.push({ cmd, args, child });
+      return { child, pidFirst: false, setPid: () => undefined, kill: () => undefined };
+    },
+  };
+});
+
+const { launch, startJob } = await import("@/lib/scan/runner.server");
+
+let dir: string;
+const WATCH = "0123456789abcdef";
+
+beforeAll(async () => {
+  dir = await mkdtemp(join(tmpdir(), "lattice-runner-"));
+  await writeFile(join(dir, "scope.txt"), "example.com\n*.example.com\n!dev.example.com\n");
+});
+afterAll(() => rm(dir, { recursive: true, force: true }));
+
+beforeEach(async () => {
+  // Let fake scans from the last test end before the next one starts on the same location.
+  await new Promise((r) => setTimeout(r, 5));
+  launched.length = 0;
+  delete process.env.LATTICE_SCAN;
+  delete process.env.LATTICE_MONITOR;
+  delete process.env.LATTICE_SCOPE;
+});
+
+const base = { location: "local", engine: "nmap" as const, targets: ["127.0.0.1"] };
+
+describe("launch re-checks everything a request would", () => {
+  it("never launches a stored target that begins with a dash", async () => {
+    for (const target of ["-oX /tmp/x", "--script=evil", " -iL /etc/passwd", "-"]) {
+      await expect(
+        launch({ ...base, targets: [target] }, { origin: "watch", watchId: WATCH }),
+      ).rejects.toThrow();
+      await expect(
+        launch({ ...base, targets: ["127.0.0.1", target] }, { origin: "watch", watchId: WATCH }),
+      ).rejects.toThrow();
+    }
+    expect(launched).toEqual([]);
+  });
+
+  it("refuses an engine, profile, location or login name outside the lists", async () => {
+    const cases = [
+      { ...base, engine: "masscan" },
+      { ...base, nmapProfile: "-sS" },
+      { ...base, bbotPreset: "everything" },
+      { ...base, location: "local; rm -rf /" },
+      { ...base, location: "wsl:../x" },
+      { ...base, sshUser: "root -oProxyCommand=x" },
+      { ...base, blacklist: ["a b"] },
+      { ...base, blacklist: ["-x"] },
+      { ...base, targets: [] },
+    ];
+    for (const input of cases) {
+      await expect(launch(input as never, { origin: "watch", watchId: WATCH })).rejects.toThrow(
+        /not valid/,
+      );
+    }
+    expect(launched).toEqual([]);
+  });
+
+  it("keeps each engine's range limit", async () => {
+    await expect(
+      launch({ ...base, engine: "builtin", targets: ["10.0.0.0/16"] }, { origin: "hand" }),
+    ).rejects.toThrow(/too wide/);
+    await expect(
+      launch({ ...base, targets: ["10.0.0.0/8"] }, { origin: "watch", watchId: WATCH }),
+    ).rejects.toThrow(/too wide/);
+    expect(launched).toEqual([]);
+  });
+
+  it("honours LATTICE_SCAN=off for everyone and LATTICE_MONITOR=off for watches", async () => {
+    process.env.LATTICE_SCAN = "off";
+    await expect(launch(base, { origin: "hand" })).rejects.toThrow(/LATTICE_SCAN=off/);
+    await expect(launch(base, { origin: "watch", watchId: WATCH })).rejects.toThrow(
+      /LATTICE_SCAN=off/,
+    );
+    delete process.env.LATTICE_SCAN;
+    process.env.LATTICE_MONITOR = "off";
+    await expect(launch(base, { origin: "watch", watchId: WATCH })).rejects.toThrow(
+      /LATTICE_MONITOR=off/,
+    );
+    expect(launched).toEqual([]);
+  });
+
+  it("refuses a public watch target outside the scope file, quoting the rule", async () => {
+    const watch = { origin: "watch" as const, watchId: WATCH };
+    await expect(launch({ ...base, targets: ["example.com"] }, watch)).rejects.toThrow(
+      /LATTICE_SCOPE/,
+    );
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    await expect(launch({ ...base, targets: ["dev.example.com"] }, watch)).rejects.toThrow(
+      /"!dev\.example\.com"/,
+    );
+    await expect(launch({ ...base, targets: ["example.org"] }, watch)).rejects.toThrow(/No rule/);
+    expect(launched).toEqual([]);
+  });
+
+  it("passes the scope file's exclusions to BBOT as its blacklist", async () => {
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    await launch(
+      {
+        ...base,
+        location: "local",
+        engine: "bbot",
+        targets: ["example.com"],
+        blacklist: ["old.example.com"],
+      },
+      { origin: "watch", watchId: WATCH },
+    );
+    const run = launched.at(-1)!;
+    expect(run.cmd).toBe("bbot");
+    const b = run.args.indexOf("-b");
+    expect(run.args.slice(b + 1)).toEqual(["old.example.com", "dev.example.com"]);
+  });
+
+  it("ends nmap's options before the targets", async () => {
+    await launch(
+      { ...base, location: "local", targets: ["127.0.0.1", "127.0.0.2"] },
+      { origin: "watch", watchId: WATCH },
+    );
+    const run = launched.at(-1)!;
+    expect(run.args.slice(-3)).toEqual(["--", "127.0.0.1", "127.0.0.2"]);
+  });
+
+  it("still asks a person to confirm permission", async () => {
+    await expect(
+      startJob({ location: "local", engine: "nmap", target: "127.0.0.1", authorized: false }),
+    ).rejects.toThrow(/permission/);
+  });
+});
