@@ -29,7 +29,16 @@ export type InvRecord = {
   scoped: boolean;
   /** What a host name resolved to in the latest run that had it: a detail of the name. */
   ips?: string[];
+  /**
+   * Each time the record was declared gone: the run time it was declared at, and the run
+   * time it came back at (missing while it is still gone). The time slider reads these to
+   * ghost a record for exactly the runs it was gone, even after it has returned. Absent on
+   * records kept before the slider existed and on records that were never gone.
+   */
+  goneSpans?: GoneSpan[];
 };
+
+export type GoneSpan = { from: number; to?: number };
 
 export type Inventory = {
   /** Complete runs counted so far. */
@@ -313,6 +322,10 @@ export function applyRun(
       return;
     }
     const wasGone = rec.gone;
+    if (wasGone) {
+      const open = rec.goneSpans?.at(-1);
+      if (open && open.to === undefined) open.to = at;
+    }
     const joined = inScope && !rec.scoped;
     rec.last = at;
     rec.misses = 0;
@@ -334,6 +347,7 @@ export function applyRun(
     rec.misses += 1;
     if (rec.misses >= 2 && !rec.gone) {
       rec.gone = true;
+      (rec.goneSpans ??= []).push({ from: at });
       if (rec.inScope && alerting(rec.kind)) {
         changes.push({
           type: "gone",
