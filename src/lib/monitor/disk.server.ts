@@ -82,7 +82,7 @@ export async function readJson<T = unknown>(path: string): Promise<Read<T>> {
     return { state: "unreadable", error: e instanceof Error ? e.message : String(e) };
   }
   try {
-    return { state: "ok", value: JSON.parse(text.replace(/^﻿/, "")) as T };
+    return { state: "ok", value: JSON.parse(text.replace(/^\uFEFF/, "")) as T };
   } catch (e) {
     return { state: "unreadable", error: e instanceof Error ? e.message : String(e) };
   }
