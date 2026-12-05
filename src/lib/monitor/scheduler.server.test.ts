@@ -27,6 +27,8 @@ let released: string[];
 let prepared: (string | undefined)[];
 let alerts: string[];
 let strays: Stray[];
+let dns: Record<string, string[]>;
+let lookups: string[];
 
 function watch(source: Record<string, unknown>, name = "W"): ScanWatch {
   const out = parseWatches([
@@ -67,6 +69,11 @@ function deps(over: Partial<Deps> = {}): Deps {
     now: () => clock,
     random: () => 0,
     settle: async () => settled,
+    resolve: async (name) => {
+      lookups.push(name);
+      if (!dns[name]) throw new Error("not found");
+      return dns[name];
+    },
     stopStray: async (s) => {
       strays.push(s);
       return 1;
@@ -108,6 +115,8 @@ beforeEach(async () => {
   prepared = [];
   alerts = [];
   strays = [];
+  dns = {};
+  lookups = [];
 });
 
 afterEach(async () => {
@@ -117,12 +126,18 @@ afterEach(async () => {
 
 describe("scan watch scheduler", () => {
   it("runs a new watch at once, then times the next run from the end of the last", async () => {
-    const w = watch({ targets: ["127.0.0.1", "127.0.0.2"], every: "10m", timeLimit: "3m" });
+    const w = watch({
+      targets: ["127.0.0.1", "127.0.0.2"],
+      every: "10m",
+      timeLimit: "3m",
+      interface: "eth9",
+    });
     await scheduleScans([w], deps());
     expect(calls).toHaveLength(1);
     expect(calls[0].input).toMatchObject({
       targets: ["127.0.0.1", "127.0.0.2"],
       timeLimitMs: 3 * MIN,
+      iface: "eth9",
     });
     expect(calls[0].opts).toMatchObject({ origin: "watch", watchId: w.id });
 
@@ -321,6 +336,59 @@ describe("scan watch scheduler", () => {
     resetScheduler();
     await reconcileScans([w], deps());
     expect(strays).toHaveLength(1);
+  });
+
+  it("does not look up addresses or ranges", async () => {
+    await scheduleScans([watch({ targets: ["127.0.0.1", "192.0.2.0/28"] })], deps());
+    expect(lookups).toEqual([]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("records what a name resolved to when accepted, and skips once it points elsewhere", async () => {
+    dns["host.example"] = ["192.0.2.10", "192.0.2.11"];
+    const w = watch({ targets: ["host.example"], engine: "nmap" });
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+    expect((await loadState(w.id)).resolved?.names).toEqual({
+      "host.example": ["192.0.2.10", "192.0.2.11"],
+    });
+    end(0);
+    await flush();
+
+    // Fewer addresses is fine; a new one is not.
+    dns["host.example"] = ["192.0.2.11"];
+    clock += 11 * MIN;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(2);
+    end(1);
+    await flush();
+
+    dns["host.example"] = ["192.0.2.11", "198.51.100.7"];
+    clock += 11 * MIN;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(2);
+    let state = await loadState(w.id);
+    expect(state.last).toMatchObject({ outcome: "skipped" });
+    expect(state.last?.reason).toMatch(/host\.example now resolves to 198\.51\.100\.7/);
+    expect(state.failStreak).toBe(0);
+    expect(state.nextDue).toBe(clock + 10 * MIN);
+    expect(alerts).toHaveLength(1);
+
+    // The same skip again is not news.
+    clock += 11 * MIN;
+    await scheduleScans([w], deps());
+    state = await loadState(w.id);
+    expect(state.last?.outcome).toBe("skipped");
+    expect(alerts).toHaveLength(1);
+  });
+
+  it("does not accept a name that cannot be resolved", async () => {
+    const w = watch({ targets: ["host.example"] });
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(0);
+    const state = await loadState(w.id);
+    expect(state.last).toMatchObject({ outcome: "skipped" });
+    expect(state.resolved).toBeUndefined();
   });
 
   it("keeps a watch run's output on disk and lets the runner forget it", async () => {

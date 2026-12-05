@@ -9,6 +9,7 @@
  * Everything a scan needs is checked again by the runner's `launch` at every run: the
  * settings come from a file on disk and get no lighter treatment than a request.
  */
+import { driftReason, hostNames, type Resolved } from "@/lib/monitor/drift";
 import {
   appendLine,
   idsWith,
@@ -27,7 +28,15 @@ import type { LaunchInput } from "@/lib/scan/schema";
 import { monitorOff, scanOff } from "@/lib/scan/switches";
 import type { JobView } from "@/lib/scan/types";
 
-export type Outcome = "complete" | "empty" | "timed-out" | "interrupted" | "preempted" | "failed";
+export type Outcome =
+  | "complete"
+  | "empty"
+  | "timed-out"
+  | "interrupted"
+  | "preempted"
+  | "failed"
+  /** Not started: something changed since the watch was accepted (a name now resolves elsewhere). */
+  | "skipped";
 
 export type LastRun = {
   runId: string;
@@ -71,6 +80,8 @@ export type ScanState = {
   via?: string;
   /** Scanners to make sure are stopped. */
   strays?: Stray[];
+  /** What the watch's hostnames resolved to when it was accepted (its first run). */
+  resolved?: Resolved;
 };
 
 export type Deps = {
@@ -87,6 +98,8 @@ export type Deps = {
    * runs through), or a stopped VM when the watch allows it. Returns that distro, if any.
    */
   prepare: (w: ScanWatch, via: string | undefined) => Promise<{ via?: string }>;
+  /** The addresses a hostname resolves to now. */
+  resolve: (name: string) => Promise<string[]>;
   now: () => number;
   random: () => number;
   /** Decide whether an ended run is complete, and keep what it found. */
@@ -179,6 +192,7 @@ function inputFor(w: ScanWatch, via: string | undefined): LaunchInput {
     bbotPreset: w.engine === "bbot" ? (w.profile as LaunchInput["bbotPreset"]) : undefined,
     blacklist: w.blacklist.length ? w.blacklist : undefined,
     timeLimitMs: w.timeLimitMs,
+    iface: w.iface,
   };
 }
 
@@ -205,8 +219,18 @@ async function conclude(
       pid: r.pid,
     });
   }
+  const before = state.last;
   state.last = last;
   state.running = undefined;
+  // A skipped run is news once, not every interval.
+  if (
+    last.outcome === "skipped" &&
+    !(before?.outcome === "skipped" && before.reason === last.reason)
+  ) {
+    await deps
+      .alert(w, `${w.name} skipped a run: ${last.reason ?? "no reason given"}`)
+      .catch((e) => logEvent({ watch: w.name, event: "alert-failed", message: message(e) }));
+  }
   if (last.outcome === "failed") state.failStreak += 1;
   else if (last.outcome === "complete" || last.outcome === "empty") state.failStreak = 0;
   // One alert when a watch starts failing, not one per failure.
@@ -291,10 +315,57 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
   );
 }
 
+/**
+ * Whether a hostname the watch scans now resolves to an address it did not resolve to when
+ * the watch was accepted. The first run records what they resolve to; a name that cannot be
+ * resolved then is not accepted. Returns the reason to skip, or null to go ahead.
+ */
+async function drifted(w: ScanWatch, state: ScanState, deps: Deps): Promise<string | null> {
+  const names = hostNames(w.targets);
+  if (!names.length) return null;
+  const now: Record<string, string[]> = {};
+  for (const name of names) {
+    try {
+      now[name] = [...new Set(await deps.resolve(name))].sort();
+    } catch (e) {
+      return `${name} could not be resolved (${message(e)}).`;
+    }
+  }
+  if (!state.resolved) {
+    const empty = names.find((n) => !now[n].length);
+    if (empty) return `${empty} does not resolve to any address.`;
+    state.resolved = { at: deps.now(), names: now };
+    await saveState(w.id, state);
+    await record(w, { event: "accepted", resolved: now });
+    return null;
+  }
+  for (const name of names) {
+    const reason = driftReason(name, state.resolved.names[name] ?? [], now[name]);
+    if (reason) return `${reason} Lattice did not scan it. ${ACCEPT_HINT(w)}`;
+  }
+  return null;
+}
+
+const ACCEPT_HINT = (w: ScanWatch) =>
+  `If the change is expected, remove "resolved" from scanstate/${w.id}.json in Lattice's data folder to accept it.`;
+
 async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> {
   const l = live();
   const runId = newId();
   const now = deps.now();
+  const skip = await drifted(w, state, deps).catch(
+    (e) => `The check before the run failed: ${message(e)}`,
+  );
+  if (skip) {
+    await logEvent({ watch: w.name, event: "skipped", reason: skip });
+    await conclude(
+      w,
+      state,
+      { runId, outcome: "skipped", startedAt: now, endedAt: now, reason: skip },
+      deps,
+    );
+    return;
+  }
   const marker = newId();
   state.running = { runId, marker, location: w.location, sshUser: w.sshUser, startedAt: now };
   await saveState(w.id, state);
@@ -565,6 +636,10 @@ async function realDeps(): Promise<Deps> {
     random: Math.random,
     settle,
     stopStray,
+    resolve: async (name) => {
+      const { lookup } = await import("node:dns/promises");
+      return (await lookup(name, { all: true, verbatim: true })).map((a) => a.address);
+    },
     alert: async (w, text) => {
       const { sendNotice } = await import("@/lib/monitor/watches.server");
       await sendNotice(w, text);

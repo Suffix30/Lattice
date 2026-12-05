@@ -349,6 +349,12 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   // "This PC" with a Linux-only tool runs it through the WSL distro that has it: the one a
   // watch names, or the first running one that has the tool.
   let viaDistro: string | undefined;
+  // Where the scanner's packets leave from: the location, or the distro a This PC tool uses.
+  let sendsFrom: { id: string; sshUser?: string; label: string } = {
+    id: loc.id,
+    sshUser: input.sshUser,
+    label: loc.label,
+  };
   if (loc.kind === "local" && input.via && input.engine !== "builtin") {
     const distro = await findLocation(`wsl:${input.via}`);
     const detail = await locationDetail(distro.id, undefined, false);
@@ -365,6 +371,16 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
         tool.missing ?? `${ENGINE_NAME[input.engine]} isn't available on ${loc.label}.`,
       );
     viaDistro = loc.kind === "local" ? tool.via : undefined;
+  }
+  if (viaDistro) sendsFrom = { id: `wsl:${viaDistro}`, label: viaDistro };
+  // A required network interface must be there, with an address, when the run starts.
+  if (input.iface) {
+    const now = await locationDetail(sendsFrom.id, sendsFrom.sshUser, true);
+    if (!now.ok) throw new Error(now.reason);
+    if (!now.networks.some((n) => n.name === input.iface))
+      throw new Error(
+        `The network interface ${input.iface} isn't up on ${sendsFrom.label}, so the scan did not start.`,
+      );
   }
 
   // What to run, as an argv array; nothing goes through a shell string on this side.
@@ -389,6 +405,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     cmd = "nmap";
     args = [...profile.args, "--stats-every", "3s", "-oX", "-"];
     if (targets.every((t) => t.kind !== "cidr")) args.push("-Pn");
+    if (input.iface) args.push("-e", input.iface);
     // "--" ends nmap's options: nothing after it is read as a flag.
     args.push("--", ...targets.map((t) => t.value));
   } else {

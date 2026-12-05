@@ -24,7 +24,7 @@ vi.mock("@/lib/scan/locations.server", () => {
       ok: true,
       os: "linux",
       tools: { builtin: tool, nmap: tool, bbot: tool },
-      networks: [],
+      networks: [{ name: "eth9", address: "192.0.2.5", cidr: "192.0.2.0/24", kind: "lan" }],
     }),
     findLocalTool: async (name: string) => name,
     startLocation: async () => undefined,
@@ -245,5 +245,21 @@ describe("shutdown", () => {
     } finally {
       hold.on = false;
     }
+  });
+});
+
+describe("required network interface", () => {
+  it("refuses to start when the interface is not there", async () => {
+    await expect(
+      launch({ ...base, iface: "eth0" }, { origin: "watch", watchId: WATCH }),
+    ).rejects.toThrow(/eth0 isn't up/);
+    expect(launched).toEqual([]);
+  });
+
+  it("sends nmap's packets from it when it is", async () => {
+    await launch({ ...base, iface: "eth9" }, { origin: "watch", watchId: WATCH });
+    const args = launched[0].args;
+    expect(args.slice(args.indexOf("-e"), args.indexOf("-e") + 2)).toEqual(["-e", "eth9"]);
+    expect(args.indexOf("-e")).toBeLessThan(args.indexOf("--"));
   });
 });
