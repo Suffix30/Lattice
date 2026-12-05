@@ -5,7 +5,10 @@ export type FixtureEvent = Record<string, unknown>;
 let counter = 0;
 const nextId = (type: string) => `${type}:${(++counter).toString(16).padStart(40, "0")}`;
 
-export function dns(name: string, opts: { distance?: number; resolved?: string[] } = {}): FixtureEvent {
+export function dns(
+  name: string,
+  opts: { distance?: number; resolved?: string[] } = {},
+): FixtureEvent {
   return {
     type: "DNS_NAME",
     id: nextId("DNS_NAME"),
@@ -30,7 +33,11 @@ export function ip(address: string, opts: { distance?: number } = {}): FixtureEv
   };
 }
 
-export function port(host: string, number: number, opts: { distance?: number; udp?: boolean } = {}): FixtureEvent {
+export function port(
+  host: string,
+  number: number,
+  opts: { distance?: number; udp?: boolean } = {},
+): FixtureEvent {
   return {
     type: opts.udp ? "OPEN_UDP_PORT" : "OPEN_TCP_PORT",
     id: nextId("PORT"),

@@ -56,16 +56,16 @@ const LOCATION = /^(local|wsl:[\w.-]{1,64})$/i;
 
 /** A watch's id: made here from where it looks, so a settings file can never name a path. */
 export function watchId(location: string, folder: string): string {
-  return createHash("sha256").update(`${location.toLowerCase()}\n${folder}`).digest("hex").slice(0, 16);
+  return createHash("sha256")
+    .update(`${location.toLowerCase()}\n${folder}`)
+    .digest("hex")
+    .slice(0, 16);
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
-export function parseConfig(
-  raw: unknown,
-  env: Record<string, string | undefined>,
-): Config {
+export function parseConfig(raw: unknown, env: Record<string, string | undefined>): Config {
   const problems: string[] = [];
   const file = isObject(raw) ? raw : {};
 
@@ -92,8 +92,13 @@ export function parseConfig(
     const folder = item.folder.trim().slice(0, 1024);
     const id = watchId(location, folder);
     if (watches.some((w) => w.id === id)) continue;
-    const leaf = folder.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || folder;
-    const name = typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 80) : leaf;
+    const leaf =
+      folder
+        .replace(/[\\/]+$/, "")
+        .split(/[\\/]/)
+        .pop() || folder;
+    const name =
+      typeof item.name === "string" && item.name.trim() ? item.name.trim().slice(0, 80) : leaf;
     watches.push({ id, name, location, folder });
   }
 
@@ -108,10 +113,14 @@ export function parseConfig(
     } catch {
       /* not an address */
     }
-    if (!ok) problems.push("The webhook address is not a web address, so no messages will be sent.");
+    if (!ok)
+      problems.push("The webhook address is not a web address, so no messages will be sent.");
     else {
-      const asked = (env.LATTICE_WEBHOOK_KIND ?? (typeof hook.kind === "string" ? hook.kind : "")).toLowerCase();
-      const kind = asked === "discord" || asked === "ntfy" || asked === "json" ? asked : guessKind(url);
+      const asked = (
+        env.LATTICE_WEBHOOK_KIND ?? (typeof hook.kind === "string" ? hook.kind : "")
+      ).toLowerCase();
+      const kind =
+        asked === "discord" || asked === "ntfy" || asked === "json" ? asked : guessKind(url);
       const names =
         env.LATTICE_WEBHOOK_NAMES != null
           ? /^(1|true|yes|on)$/i.test(env.LATTICE_WEBHOOK_NAMES.trim())
@@ -213,7 +222,12 @@ export type MonitorView = {
   watches: WatchView[];
 };
 
-type Status = { state: WatchView["state"]; error?: string; checkedAt?: number; loggedError?: string };
+type Status = {
+  state: WatchView["state"];
+  error?: string;
+  checkedAt?: number;
+  loggedError?: string;
+};
 
 type Live = {
   config: Config;
@@ -251,7 +265,10 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 function withLock<T>(id: string, job: () => Promise<T>): Promise<T> {
   const l = live();
   const run = (l.locks.get(id) ?? Promise.resolve()).then(job, job);
-  l.locks.set(id, run.catch(() => undefined));
+  l.locks.set(
+    id,
+    run.catch(() => undefined),
+  );
   return run;
 }
 
@@ -271,7 +288,12 @@ async function loadFile(id: string): Promise<WatchFile> {
       started: false,
       outbox: [],
     };
-  } else if (read.state === "ok" && isObject(read.value) && read.value.v === 1 && isObject(read.value.inv)) {
+  } else if (
+    read.state === "ok" &&
+    isObject(read.value) &&
+    read.value.v === 1 &&
+    isObject(read.value.inv)
+  ) {
     file = read.value;
   } else {
     throw new Error("This watch's saved history can't be read. Lattice left it alone.");
@@ -326,11 +348,26 @@ function takeRun(
   webhook: WebhookConfig | null,
 ): RunRecord {
   const baseline = file.inv.seq === 0 && !flags.quiet && !flags.seed;
-  const applied = applyRun(file.inv, facts, { at, quiet: flags.quiet || baseline || Boolean(flags.seed) });
-  const record = recordFor(rf, facts, key, at, applied, { baseline: baseline || Boolean(flags.seed), quiet: flags.quiet, seed: flags.seed });
+  const applied = applyRun(file.inv, facts, {
+    at,
+    quiet: flags.quiet || baseline || Boolean(flags.seed),
+  });
+  const record = recordFor(rf, facts, key, at, applied, {
+    baseline: baseline || Boolean(flags.seed),
+    quiet: flags.quiet,
+    seed: flags.seed,
+  });
   file.processed[key] = at;
   if (rf.dir) file.seen[rf.dir] = rf.size;
-  file.last = { at, key, scan: record.scan, hosts: applied.hosts, ports: applied.ports, tally: record.tally, baseline: record.baseline };
+  file.last = {
+    at,
+    key,
+    scan: record.scan,
+    hosts: applied.hosts,
+    ports: applied.ports,
+    tally: record.tally,
+    baseline: record.baseline,
+  };
   if (webhook && !flags.quiet && !flags.seed) {
     const note: RunNote = {
       watch: w.name,
@@ -351,7 +388,11 @@ function takeRun(
   return record;
 }
 
-async function flushOutbox(w: WatchDef, file: WatchFile, webhook: WebhookConfig | null): Promise<void> {
+async function flushOutbox(
+  w: WatchDef,
+  file: WatchFile,
+  webhook: WebhookConfig | null,
+): Promise<void> {
   const l = live();
   if (!webhook || !file.outbox.length) {
     if (webhook) l.webhookError = undefined;
@@ -578,7 +619,10 @@ export async function watchRuns(id: string, limit = 100): Promise<RunRecord[]> {
   await ensureConfig();
   known(id);
   const all = await readLines<RunRecord>(pathFor("runs", id));
-  return all.filter((r) => r && typeof r.key === "string").reverse().slice(0, limit);
+  return all
+    .filter((r) => r && typeof r.key === "string")
+    .reverse()
+    .slice(0, limit);
 }
 
 export type RunText = { text: string; truncated: boolean };
@@ -618,7 +662,10 @@ export async function runText(id: string, key: string, maxChars = 32_000_000): P
  * Start a watch's history from a scan that already exists, so the next new run has
  * something to be compared with. Only a watch with no history can be seeded.
  */
-export async function seedWatch(id: string, path: string): Promise<{ hosts: number; ports: number }> {
+export async function seedWatch(
+  id: string,
+  path: string,
+): Promise<{ hosts: number; ports: number }> {
   await ensureConfig();
   const w = known(id);
   return withLock(id, async () => {
@@ -632,7 +679,16 @@ export async function seedWatch(id: string, path: string): Promise<{ hosts: numb
       throw new Error("That scan didn't finish, so it can't be used as a starting point.");
     }
     const key = facts.scan.id || `seed@${Date.now()}`;
-    const record = takeRun(w, file, rf, facts, key, facts.scan.at ?? Date.now(), { quiet: true, seed: true }, null);
+    const record = takeRun(
+      w,
+      file,
+      rf,
+      facts,
+      key,
+      facts.scan.at ?? Date.now(),
+      { quiet: true, seed: true },
+      null,
+    );
     await saveFile(id, file);
     await appendLine(pathFor("runs", id), record);
     return { hosts: record.hosts, ports: record.ports };

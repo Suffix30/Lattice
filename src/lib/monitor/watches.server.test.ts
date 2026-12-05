@@ -67,7 +67,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const k of ["LATTICE_HOME", "LATTICE_WATCHES", "LATTICE_WEBHOOK_URL", "LATTICE_WEBHOOK_KIND", "LATTICE_WEBHOOK_NAMES"]) {
+  for (const k of [
+    "LATTICE_HOME",
+    "LATTICE_WATCHES",
+    "LATTICE_WEBHOOK_URL",
+    "LATTICE_WEBHOOK_KIND",
+    "LATTICE_WEBHOOK_NAMES",
+  ]) {
     delete process.env[k];
   }
   await new Promise((done) => server.close(done));
@@ -105,8 +111,14 @@ describe("a folder watch", () => {
     await runWatches();
     await drop("one", run(names("a.example.com"), { id: "SCAN:one" }));
     await runWatches();
-    const file = await drop("two", run(names("a.example.com", "b.example.com"), { id: "SCAN:two", status: null }));
-    await drop("three", run(names("a.example.com", "c.example.com"), { id: "SCAN:three", status: "ABORTED" }));
+    const file = await drop(
+      "two",
+      run(names("a.example.com", "b.example.com"), { id: "SCAN:two", status: null }),
+    );
+    await drop(
+      "three",
+      run(names("a.example.com", "c.example.com"), { id: "SCAN:three", status: "ABORTED" }),
+    );
     await runWatches();
     expect(posts).toHaveLength(1);
     // The scan finishes: its closing event arrives, and only then is it compared.
@@ -134,7 +146,10 @@ describe("a folder watch", () => {
     await drop("old2", run(names("a.example.com", "b.example.com"), { id: "SCAN:old2" }));
     await runWatches();
     expect(posts).toHaveLength(0);
-    await drop("fresh", run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:fresh" }));
+    await drop(
+      "fresh",
+      run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:fresh" }),
+    );
     await runWatches();
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ baseline: false, counts: { newHosts: 1 } });
@@ -149,7 +164,10 @@ describe("a folder watch", () => {
     restart();
     await runWatches();
     expect(posts).toHaveLength(2);
-    await drop("three", run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:three" }));
+    await drop(
+      "three",
+      run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:three" }),
+    );
     await runWatches();
     expect(posts).toHaveLength(3);
   });
@@ -170,7 +188,10 @@ describe("a folder watch", () => {
 
   it("keeps a list of runs and can read one back to draw", async () => {
     await runWatches();
-    await drop("one", run([...names("a.example.com"), port("a.example.com", 443)], { id: "SCAN:one" }));
+    await drop(
+      "one",
+      run([...names("a.example.com"), port("a.example.com", 443)], { id: "SCAN:one" }),
+    );
     await runWatches();
     await drop("two", run(names("a.example.com", "b.example.com"), { id: "SCAN:two" }));
     await runWatches();
@@ -192,7 +213,10 @@ describe("a folder watch", () => {
     expect(await seedWatch(id, file)).toEqual({ hosts: 2, ports: 0 });
     await expect(seedWatch(id, file)).rejects.toThrow(/already has history/);
     // The very first new run is compared and alerts: there was something to compare with.
-    await drop("next", run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:next" }));
+    await drop(
+      "next",
+      run(names("a.example.com", "b.example.com", "c.example.com"), { id: "SCAN:next" }),
+    );
     await runWatches();
     expect(posts).toHaveLength(1);
     expect(posts[0]).toMatchObject({ baseline: false, counts: { newHosts: 1 } });
@@ -221,7 +245,10 @@ describe("settings", () => {
   });
   it("leaves out what it can't use and says so", () => {
     const cfg = parseConfig(
-      { watches: [{ folder: "" }, { folder: "/x", location: "vbox:abc" }], webhook: { url: "ftp://x" } },
+      {
+        watches: [{ folder: "" }, { folder: "/x", location: "vbox:abc" }],
+        webhook: { url: "ftp://x" },
+      },
       {},
     );
     expect(cfg.watches).toEqual([]);

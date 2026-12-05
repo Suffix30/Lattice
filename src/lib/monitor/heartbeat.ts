@@ -15,7 +15,11 @@ export function heartbeat(watch: WatchView, time: (ms: number) => string): strin
   }
   const hosts = `${last.hosts} ${last.hosts === 1 ? "host" : "hosts"}`;
   const parts = summaryParts(last.tally);
-  const changes = last.baseline ? "baseline recorded" : parts.length ? parts.join(", ") : "no changes";
+  const changes = last.baseline
+    ? "baseline recorded"
+    : parts.length
+      ? parts.join(", ")
+      : "no changes";
   const waiting = watch.pending
     ? `, ${watch.pending} ${watch.pending === 1 ? "message" : "messages"} waiting to send`
     : "";

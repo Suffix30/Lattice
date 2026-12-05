@@ -1,8 +1,32 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
+
+/**
+ * `vite dev` has no start-up hook the built server's Nitro plugin could use, so the
+ * background monitor starts on the first page request instead. Starting it again is harmless.
+ */
+function monitorOnFirstPage(): Plugin {
+  return {
+    name: "lattice-monitor-on-first-page",
+    apply: "serve",
+    configureServer(server) {
+      let started = false;
+      server.middlewares.use((req, _res, next) => {
+        if (!started && req.headers.accept?.includes("text/html")) {
+          started = true;
+          server
+            .ssrLoadModule("/src/lib/monitor/boot.server.ts")
+            .then((boot) => (boot as { startMonitor: () => void }).startMonitor())
+            .catch((e) => server.config.logger.error(`Lattice monitor did not start: ${e}`));
+        }
+        next();
+      });
+    },
+  };
+}
 
 // Lattice serves on this computer only (localhost). Scans can only be started from
 // a browser on the same machine, so there is no reason to listen on the network.
@@ -19,6 +43,7 @@ export default defineConfig(({ command, isPreview }) => ({
   plugins: [
     tailwindcss(),
     tanstackStart(),
+    monitorOnFirstPage(),
     // `npm run build` produces a plain Node server in .output/ that `npm start` runs.
     // A start-up plugin runs the folder-watch monitor with no page open.
     ...(command === "build" || isPreview

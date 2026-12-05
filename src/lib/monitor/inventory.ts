@@ -184,7 +184,8 @@ export class RunReader {
   private notePort(event: Record<string, unknown>, type: string): void {
     const data = text(event.data);
     const host = (text(event.host) || data.split(":")[0] || "").toLowerCase();
-    const raw = typeof event.port === "number" ? event.port : Number(data.match(/:(\d{1,5})$/)?.[1]);
+    const raw =
+      typeof event.port === "number" ? event.port : Number(data.match(/:(\d{1,5})$/)?.[1]);
     if (!host || !isPortNumber(raw)) return;
     const distance = scopeDistance(event);
     if (distance > 1) return;
@@ -297,7 +298,17 @@ export function applyRun(
     const rec = inv.records[key];
     const what = kind === "port" ? "port" : "host";
     if (!rec) {
-      inv.records[key] = { kind, label, first: at, last: at, misses: 0, gone: false, inScope, scoped: inScope, ...(ips?.length ? { ips } : {}) };
+      inv.records[key] = {
+        kind,
+        label,
+        first: at,
+        last: at,
+        misses: 0,
+        gone: false,
+        inScope,
+        scoped: inScope,
+        ...(ips?.length ? { ips } : {}),
+      };
       if (inScope && alerting(kind)) changes.push({ type: "new", kind: what, key, label });
       return;
     }

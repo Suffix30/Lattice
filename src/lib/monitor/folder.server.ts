@@ -66,7 +66,11 @@ async function listLocal(folder: string): Promise<RunFile[]> {
 }
 
 async function listWsl(distro: string, folder: string): Promise<RunFile[]> {
-  const res = await capture("wsl", ["-d", distro, "-e", "bash", "-c", LIST_WSL, "bash", folder], 30_000);
+  const res = await capture(
+    "wsl",
+    ["-d", distro, "-e", "bash", "-c", LIST_WSL, "bash", folder],
+    30_000,
+  );
   if (res.code !== 0) {
     throw new Error(
       /missing/.test(res.err)
@@ -79,7 +83,12 @@ async function listWsl(distro: string, folder: string): Promise<RunFile[]> {
   for (const line of res.out.split("\n")) {
     const m = line.trim().match(/^(\d+) (\d+) (.+)\/output\.json$/);
     if (!m) continue;
-    out.push({ dir: m[3], path: `${base}/${m[3]}/output.json`, size: Number(m[1]), mtime: Number(m[2]) * 1000 });
+    out.push({
+      dir: m[3],
+      path: `${base}/${m[3]}/output.json`,
+      size: Number(m[1]),
+      mtime: Number(m[2]) * 1000,
+    });
     if (out.length >= MAX_DIRS) break;
   }
   return out;
@@ -99,7 +108,8 @@ export async function probeRun(
       const event = JSON.parse(line) as { id?: unknown; data?: { id?: unknown; status?: unknown } };
       const data = event.data && typeof event.data === "object" ? event.data : {};
       const status = typeof data.status === "string" ? data.status.trim().toUpperCase() : undefined;
-      const id = typeof data.id === "string" ? data.id : typeof event.id === "string" ? event.id : undefined;
+      const id =
+        typeof data.id === "string" ? data.id : typeof event.id === "string" ? event.id : undefined;
       found = { status, id: id ?? found.id };
     } catch {
       /* a line cut off by the window */

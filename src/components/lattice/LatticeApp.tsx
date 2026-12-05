@@ -83,6 +83,11 @@ import {
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
+import { getRunText } from "@/lib/monitor/api";
+import { diffFromRun } from "@/lib/monitor/rundiff";
+import { sampleRuns } from "@/lib/monitor/sample";
+import { WatchesPanel } from "@/components/lattice/WatchesPanel";
+import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
 import { buildReportHtml } from "@/lib/report";
 import { isPrivate } from "@/lib/scan/target";
@@ -1279,6 +1284,58 @@ export function LatticeApp() {
     return true;
   }
 
+  /** Draw a run the background monitor compared, and show what it found in Changes. */
+  async function drawWatchRun(
+    watch: WatchView,
+    run: RunRecord,
+    before: RunRecord | undefined,
+  ): Promise<string | null> {
+    let res;
+    try {
+      res = await getRunText({ data: { watch: watch.id, key: run.key } });
+    } catch (e) {
+      return e instanceof Error ? e.message : "Couldn't read that run.";
+    }
+    const when = new Date(run.at).toLocaleString([], {
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    // The watch keeps its own history on the server; it is not added to this browser's.
+    const drawn = mapText(
+      res.text,
+      { title: watch.name, kicker: `Watch · ${when}` },
+      { partial: "This run belongs to a watch" },
+    );
+    if (!drawn) return "There was nothing to draw in that run.";
+    const d = diffFromRun(run);
+    const truncated = res.truncated ? " The file was too large to draw whole." : "";
+    if (d) {
+      setDiff(d);
+      setDiffTarget(watch.name);
+      setDiffKey(null);
+      setDiffSince(before?.at ?? null);
+      setChangesNote(truncated.trim() || null);
+    } else {
+      clearChanges(
+        run.baseline || run.seed
+          ? `Baseline: Lattice recorded ${run.hosts} hosts and ${run.ports} open ports as what already exists. Changes show from the next run.${truncated}`
+          : `This run was already in the folder when the watch began, so it is history, not news.${truncated}`,
+      );
+    }
+    return null;
+  }
+
+  /** A made-up target with three runs, saved to this browser's history, to show Changes. */
+  function loadSample() {
+    const [one, two, three] = sampleRuns();
+    mapText(one, undefined, { saveOnly: true });
+    mapText(two, undefined, { saveOnly: true });
+    mapText(three);
+    setSection("changes");
+  }
+
   /** Click a side-bar icon to open its section; click it again to close the panel. */
   function toggleSection(next: Section) {
     setSection((cur) => (cur === next ? null : next));
@@ -1430,18 +1487,25 @@ export function LatticeApp() {
                 />
               ))}
             {section === "changes" && (
-              <ChangesSection
-                diff={diff}
-                target={diffTarget}
-                since={diffSince}
-                note={changesNote}
-                labels={labels}
-                onSelect={selectByAddress}
-                onClear={() => {
-                  if (diffKey) clearSnapshots(diffKey);
-                  clearChanges();
-                }}
-              />
+              <div className="grid gap-4">
+                <WatchesPanel active={section === "changes"} onDraw={drawWatchRun} />
+                <ChangesSection
+                  diff={diff}
+                  target={diffTarget}
+                  since={diffSince}
+                  note={changesNote}
+                  labels={labels}
+                  onSelect={selectByAddress}
+                  onClear={
+                    diffKey
+                      ? () => {
+                          clearSnapshots(diffKey);
+                          clearChanges();
+                        }
+                      : undefined
+                  }
+                />
+              </div>
             )}
             {section === "map" && <MapSection graph={graph} forces={forces} onForces={tune} />}
           </div>
@@ -1683,6 +1747,13 @@ export function LatticeApp() {
                       <Radar className="size-4" /> Run a scan
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={loadSample}
+                    className="inline-flex min-h-11 items-center gap-2 rounded-full px-3 text-sm text-muted underline-offset-4 hover:text-fg hover:underline"
+                  >
+                    <Activity className="size-4" /> Try a sample: a made-up target, three runs
+                  </button>
                 </div>
               </div>
             )}
@@ -2349,7 +2420,8 @@ function ChangesSection({
   note: string | null;
   labels: Labels;
   onSelect: (addr: string) => void;
-  onClear: () => void;
+  /** Forget this history. Missing for a watch run, whose history the server keeps. */
+  onClear?: () => void;
 }) {
   const display = (h: HostChange) => labels[h.address] ?? h.label;
   if (!diff || !target) {
@@ -2418,13 +2490,15 @@ function ChangesSection({
           />
         </>
       )}
-      <button
-        type="button"
-        onClick={onClear}
-        className="mt-1 inline-flex h-9 items-center gap-2 justify-self-start rounded-full border border-line px-3 text-muted hover:border-accent hover:text-fg"
-      >
-        <Trash2 className="size-3.5" /> Clear history for this target
-      </button>
+      {onClear && (
+        <button
+          type="button"
+          onClick={onClear}
+          className="mt-1 inline-flex h-9 items-center gap-2 justify-self-start rounded-full border border-line px-3 text-muted hover:border-accent hover:text-fg"
+        >
+          <Trash2 className="size-3.5" /> Clear history for this target
+        </button>
+      )}
     </div>
   );
 }

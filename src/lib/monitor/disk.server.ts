@@ -69,9 +69,7 @@ export async function renameWithRetry(from: string, to: string): Promise<void> {
 }
 
 export type Read<T> =
-  | { state: "missing" }
-  | { state: "ok"; value: T }
-  | { state: "unreadable"; error: string };
+  { state: "missing" } | { state: "ok"; value: T } | { state: "unreadable"; error: string };
 
 export async function readJson<T = unknown>(path: string): Promise<Read<T>> {
   let text: string;

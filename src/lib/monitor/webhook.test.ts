@@ -26,7 +26,21 @@ const note = (over: Partial<RunNote> = {}): RunNote => ({
 
 describe("cleanText", () => {
   it("strips control and direction-changing characters", () => {
-    expect(cleanText("a\u0007b‮c⁦d​e\nf")).toBe("a b c d e f");
+    const code = (n: number) => String.fromCodePoint(n);
+    const dirty = [
+      "a",
+      code(7),
+      "b",
+      code(0x202e),
+      "c",
+      code(0x2066),
+      "d",
+      code(0x200b),
+      "e",
+      code(10),
+      "f",
+    ].join("");
+    expect(cleanText(dirty)).toBe("a b c d e f");
   });
   it("cuts long text", () => {
     expect(cleanText("x".repeat(500), 20)).toHaveLength(20);
@@ -34,7 +48,11 @@ describe("cleanText", () => {
 });
 
 describe("messages", () => {
-  const cfg = (kind: "discord" | "ntfy" | "json", names = false) => ({ url: "http://x.example/h", kind, names });
+  const cfg = (kind: "discord" | "ntfy" | "json", names = false) => ({
+    url: "http://x.example/h",
+    kind,
+    names,
+  });
 
   it("carries counts only by default", () => {
     for (const kind of ["discord", "ntfy", "json"] as const) {
@@ -62,7 +80,18 @@ describe("messages", () => {
   });
 
   it("keeps a header-safe title for ntfy", () => {
-    const { headers } = buildRequest(note({ watch: "café\r\nX-Evil: 1" }), cfg("ntfy"));
+    const { headers } = buildRequest(
+      note({
+        watch: [
+          "caf",
+          String.fromCodePoint(0xe9),
+          String.fromCodePoint(13),
+          String.fromCodePoint(10),
+          "X-Evil: 1",
+        ].join(""),
+      }),
+      cfg("ntfy"),
+    );
     expect(headers.title).not.toMatch(/[\r\n]/);
   });
 

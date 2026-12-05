@@ -36,7 +36,9 @@ describe("reading a run", () => {
 
   it("does not call a run finished until its closing event says so", () => {
     expect(isFinished(readRun(run(names("a.example.com"), { status: null })).scan)).toBe(false);
-    expect(isFinished(readRun(run(names("a.example.com"), { status: "ABORTED" })).scan)).toBe(false);
+    expect(isFinished(readRun(run(names("a.example.com"), { status: "ABORTED" })).scan)).toBe(
+      false,
+    );
   });
 
   it("adds a host for an address that only appears as the host of open ports", () => {
@@ -108,14 +110,23 @@ describe("alert rules", () => {
       run([dns("a.example.com"), port("a.example.com", 80), port("a.example.com", 8443)]),
     ]);
     expect(raised[1]).toEqual([
-      { type: "new", kind: "port", key: "port:a.example.com:8443/tcp", label: "a.example.com:8443/tcp" },
+      {
+        type: "new",
+        kind: "port",
+        key: "port:a.example.com:8443/tcp",
+        label: "a.example.com:8443/tcp",
+      },
     ]);
   });
 
   it("alerts only on in-scope keys, and a neighbour that joins the scope is new", () => {
     const { raised } = replay([
       run([dns("a.example.com"), dns("cdn.example.net", { distance: 1 })]),
-      run([dns("a.example.com"), dns("cdn.example.net", { distance: 1 }), dns("z.example.net", { distance: 1 })]),
+      run([
+        dns("a.example.com"),
+        dns("cdn.example.net", { distance: 1 }),
+        dns("z.example.net", { distance: 1 }),
+      ]),
       run([dns("a.example.com"), dns("cdn.example.net", { distance: 0 })]),
     ]);
     expect(raised[0].map((c) => c.key)).toEqual(["dns:a.example.com"]);
@@ -163,7 +174,13 @@ describe("alert rules", () => {
     const inv = emptyInventory();
     const done = applyRun(
       inv,
-      readRun(run([dns("a.example.com"), dns("n.example.net", { distance: 1 }), port("a.example.com", 80)])),
+      readRun(
+        run([
+          dns("a.example.com"),
+          dns("n.example.net", { distance: 1 }),
+          port("a.example.com", 80),
+        ]),
+      ),
       { at: 1 },
     );
     expect(done).toMatchObject({ hosts: 1, ports: 1 });
@@ -172,8 +189,15 @@ describe("alert rules", () => {
 
 describe("tally", () => {
   it("counts changes by kind", () => {
-    const c = (type: Change["type"], kind: Change["kind"]): Change => ({ type, kind, key: "k", label: "l" });
-    expect(tally([c("new", "host"), c("new", "host"), c("gone", "port"), c("back", "host")])).toEqual({
+    const c = (type: Change["type"], kind: Change["kind"]): Change => ({
+      type,
+      kind,
+      key: "k",
+      label: "l",
+    });
+    expect(
+      tally([c("new", "host"), c("new", "host"), c("gone", "port"), c("back", "host")]),
+    ).toEqual({
       newHosts: 2,
       newPorts: 0,
       backHosts: 1,

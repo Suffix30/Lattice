@@ -25,8 +25,9 @@ const RUN_2: Host[] = [
 
 // Run 3: the FTP host is gone, staging closes 8080, and a build server shows up.
 const RUN_3: Host[] = [
-  ...RUN_2.filter((h) => !h.name.startsWith("ftp."))
-    .map((h) => (h.name.startsWith("staging.") ? { ...h, ports: [443] } : h)),
+  ...RUN_2.filter((h) => !h.name.startsWith("ftp.")).map((h) =>
+    h.name.startsWith("staging.") ? { ...h, ports: [443] } : h,
+  ),
   { name: "jenkins.northwind.example", ip: "192.0.2.41", ports: [8080] },
 ];
 

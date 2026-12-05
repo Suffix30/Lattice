@@ -82,7 +82,9 @@ function compose(note: RunNote, cfg: WebhookConfig): Text {
     note.baseline
       ? `Baseline recorded: ${plural(note.hosts, "host")} and ${plural(note.ports, "open port")} in scope.`
       : parts.join(" · "),
-    note.baseline ? "" : `${plural(note.hosts, "host")} and ${plural(note.ports, "open port")} in scope.`,
+    note.baseline
+      ? ""
+      : `${plural(note.hosts, "host")} and ${plural(note.ports, "open port")} in scope.`,
   ].filter(Boolean);
   return { title: `Lattice: ${watch}`, lines, names };
 }
@@ -102,7 +104,9 @@ export function buildRequest(note: RunNote, cfg: WebhookConfig): Request {
     const content = [
       `**Lattice** · ${tick(cleanText(note.watch, 80))}`,
       ...text.lines,
-      ...(text.names.length ? [text.names.map(tick).join(", ") + (extra.length ? `, ${extra[0]}` : "")] : []),
+      ...(text.names.length
+        ? [text.names.map(tick).join(", ") + (extra.length ? `, ${extra[0]}` : "")]
+        : []),
       scan ? `Run ${tick(scan)}` : "",
     ]
       .filter(Boolean)
