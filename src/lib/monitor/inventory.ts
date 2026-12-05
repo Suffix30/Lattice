@@ -9,10 +9,19 @@
  *
  * A key missing from one run that returns in the next raises nothing: BBOT's passive
  * sources vary from run to run, and re-alerting known names gets a monitor muted.
+ *
+ * Besides hosts and ports the inventory keeps findings (BBOT FINDING and VULNERABILITY events,
+ * nmap script results), web origins (URL events, and an open port 80 or 443) and technology
+ * (TECHNOLOGY events), under exactly the same rules.
  */
 import { isPortNumber } from "@/lib/graph/bbot";
 
-export type RecordKind = "dns" | "ip" | "port";
+export type RecordKind = "dns" | "ip" | "port" | "finding" | "web" | "tech";
+
+/** The kinds that are not hosts or ports. The time slider leaves them out. */
+export type ExtraKind = "finding" | "web" | "tech";
+export const isExtraKind = (kind: RecordKind): kind is ExtraKind =>
+  kind === "finding" || kind === "web" || kind === "tech";
 
 export type InvRecord = {
   kind: RecordKind;
@@ -29,6 +38,10 @@ export type InvRecord = {
   scoped: boolean;
   /** What a host name resolved to in the latest run that had it: a detail of the name. */
   ips?: string[];
+  /** A finding's severity (INFO, LOW, MEDIUM, HIGH, CRITICAL) as the latest run that had it said. */
+  severity?: string;
+  /** A finding's description, cut short. */
+  detail?: string;
   /**
    * Each time the record was declared gone: the run time it was declared at, and the run
    * time it came back at (missing while it is still gone). The time slider reads these to
@@ -44,6 +57,12 @@ export type Inventory = {
   /** Complete runs counted so far. */
   seq: number;
   records: Record<string, InvRecord>;
+  /**
+   * Set once a run has been folded in by a version that keeps findings, web origins and
+   * technology. An older inventory has history without them, so the first run after the
+   * upgrade records them quietly instead of announcing everything as new.
+   */
+  rich?: boolean;
 };
 
 export const emptyInventory = (): Inventory => ({ seq: 0, records: {} });
@@ -60,12 +79,21 @@ export type ScanFacts = {
 
 type HostFact = { kind: "dns" | "ip"; label: string; distance: number; ips: string[] };
 type PortFact = { label: string; distance: number };
+export type ExtraFact = {
+  kind: ExtraKind;
+  label: string;
+  distance: number;
+  severity?: string;
+  detail?: string;
+};
 
 export type RunFacts = {
   scan: ScanFacts;
   events: number;
   hosts: Map<string, HostFact>;
   ports: Map<string, PortFact>;
+  /** Findings, web origins and technology, by key. */
+  extras: Map<string, ExtraFact>;
 };
 
 /** The type a BBOT JSON line starts with, read without parsing the line. */
@@ -77,16 +105,65 @@ const hostKey = (name: string) =>
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 
+const SEVERITIES = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"];
+
+const clip = (value: string, max: number): string => {
+  const flat = value.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+/** `https://WWW.Example.com:443/a?b` → `https://www.example.com`, or "" for anything else. */
+export function originOf(url: string): string {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+    return `${u.protocol}//${u.host}`.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/** The host part of an origin (`https://www.example.com:8443` → `www.example.com`). */
+export const hostOfOrigin = (origin: string): string => {
+  try {
+    return new URL(origin).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    return "";
+  }
+};
+
+/** An nmap script result that says something is wrong, and not that it checked and found nothing. */
+export function isFindingScript(id: string, output: string): boolean {
+  if (!output.trim() || /\bNOT VULNERABLE\b/i.test(output) || /^\s*ERROR\b/i.test(output)) {
+    return false;
+  }
+  return /^vuln|vulners|-vuln-/i.test(id) || /\bVULNERABLE\b/.test(output);
+}
+
+const READ_TYPES = new Set([
+  "SCAN",
+  "DNS_NAME",
+  "IP_ADDRESS",
+  "OPEN_TCP_PORT",
+  "OPEN_UDP_PORT",
+  "FINDING",
+  "VULNERABILITY",
+  "URL",
+  "TECHNOLOGY",
+]);
+
 /**
  * Reads a scan's events a piece at a time, so a very large output.json never has to fit in
- * memory. Only hosts, open ports and the scan's own status events are parsed; everything
- * else (HTTP responses, findings, URLs) is counted and skipped unread.
+ * memory. Only hosts, open ports, findings, web origins, technology and the scan's own
+ * status events are parsed; everything else (HTTP responses and the like) is counted and
+ * skipped unread.
  */
 export class RunReader {
   events = 0;
   private scan: ScanFacts = { seeds: [] };
   private hosts = new Map<string, HostFact>();
   private ports = new Map<string, PortFact>();
+  private extras = new Map<string, ExtraFact>();
   private partial = "";
 
   push(chunk: string): void {
@@ -121,7 +198,13 @@ export class RunReader {
         });
       }
     }
-    return { scan: this.scan, events: this.events, hosts: this.hosts, ports: this.ports };
+    return {
+      scan: this.scan,
+      events: this.events,
+      hosts: this.hosts,
+      ports: this.ports,
+      extras: this.extras,
+    };
   }
 
   private line(raw: string): void {
@@ -129,15 +212,7 @@ export class RunReader {
     if (!line || line[0] !== "{") return;
     this.events += 1;
     const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
-    if (
-      lead !== "SCAN" &&
-      lead !== "DNS_NAME" &&
-      lead !== "IP_ADDRESS" &&
-      lead !== "OPEN_TCP_PORT" &&
-      lead !== "OPEN_UDP_PORT"
-    ) {
-      return;
-    }
+    if (!lead || !READ_TYPES.has(lead)) return;
     let event: Record<string, unknown>;
     try {
       const value = JSON.parse(line) as unknown;
@@ -148,6 +223,9 @@ export class RunReader {
     }
     if (lead === "SCAN") this.noteScan(event);
     else if (lead === "DNS_NAME" || lead === "IP_ADDRESS") this.noteHost(event, lead);
+    else if (lead === "FINDING" || lead === "VULNERABILITY") this.noteFinding(event, lead);
+    else if (lead === "URL") this.noteUrl(event);
+    else if (lead === "TECHNOLOGY") this.noteTech(event);
     else this.notePort(event, lead);
   }
 
@@ -203,6 +281,90 @@ export class RunReader {
     const prev = this.ports.get(key);
     if (prev) prev.distance = Math.min(prev.distance, distance);
     else this.ports.set(key, { label: `${host}:${raw}/${proto}`, distance });
+    // An open web port is a web origin even before a URL event says so.
+    if (proto === "tcp" && (raw === 80 || raw === 443)) {
+      const bare = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+      this.addExtra(`web:${raw === 443 ? "https" : "http"}://${bare}`, {
+        kind: "web",
+        label: `${raw === 443 ? "https" : "http"}://${bare}`,
+        distance,
+      });
+    }
+  }
+
+  private addExtra(key: string, fact: ExtraFact): void {
+    const prev = this.extras.get(key);
+    if (!prev) {
+      this.extras.set(key, fact);
+      return;
+    }
+    prev.distance = Math.min(prev.distance, fact.distance);
+    if (fact.severity && !prev.severity) prev.severity = fact.severity;
+    if (fact.detail && !prev.detail) prev.detail = fact.detail;
+  }
+
+  private noteUrl(event: Record<string, unknown>): void {
+    const distance = scopeDistance(event);
+    if (distance > 1) return;
+    const data = event.data_json ?? event.data;
+    const url =
+      typeof data === "string"
+        ? data.trim()
+        : data && typeof data === "object" && !Array.isArray(data)
+          ? text((data as Record<string, unknown>).url)
+          : "";
+    const origin = originOf(url);
+    if (origin) this.addExtra(`web:${origin}`, { kind: "web", label: origin, distance });
+  }
+
+  private noteTech(event: Record<string, unknown>): void {
+    const distance = scopeDistance(event);
+    if (distance > 1) return;
+    const data = event.data_json ?? event.data;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return;
+    const d = data as Record<string, unknown>;
+    const tech = text(d.technology).toLowerCase();
+    const host = (text(d.host) || text(event.host)).toLowerCase();
+    if (!tech || !host) return;
+    const at = typeof event.port === "number" && isPortNumber(event.port) ? `:${event.port}` : "";
+    this.addExtra(`tech:${host}${at}|${clip(tech, 80)}`, {
+      kind: "tech",
+      label: `${clip(tech, 80)} on ${host}${at}`,
+      distance,
+    });
+  }
+
+  private noteFinding(event: Record<string, unknown>, type: string): void {
+    const distance = scopeDistance(event);
+    if (distance > 1) return;
+    const data = event.data_json ?? event.data;
+    const d =
+      data && typeof data === "object" && !Array.isArray(data)
+        ? (data as Record<string, unknown>)
+        : { description: typeof data === "string" ? data : "" };
+    const host = (text(d.host) || text(event.host)).toLowerCase();
+    const description = text(d.description);
+    const name = text(d.name);
+    const about = name || description;
+    if (!about) return;
+    const sev = text(d.severity).toUpperCase();
+    const severity = SEVERITIES.includes(sev) ? sev : undefined;
+    let path = "";
+    try {
+      const u = new URL(text(d.url));
+      path = u.pathname;
+    } catch {
+      /* no URL, or not one */
+    }
+    // The same finding is the same finding when its severity or wording is tweaked later.
+    const key = `finding:${type.toLowerCase()}:${host}${path}|${clip(about.toLowerCase(), 160)}`;
+    this.addExtra(key.slice(0, 400), {
+      kind: "finding",
+      label: clip(host ? `${about} on ${host}` : about, 140),
+      distance,
+      severity,
+      detail: clip(description || about, 300),
+    });
   }
 }
 
@@ -238,12 +400,19 @@ function isDomainSeed(seed: string): boolean {
 /** A watch on domains alerts on names; the addresses they resolve to are a detail. */
 export const isDomainWatch = (seeds: string[]) => seeds.length > 0 && seeds.every(isDomainSeed);
 
+export type ChangeKind = "host" | "port" | "finding" | "web" | "tech";
+
 export type Change = {
   type: "new" | "back" | "gone";
-  kind: "host" | "port";
+  kind: ChangeKind;
   key: string;
   label: string;
+  /** A finding's severity, when it said one. */
+  severity?: string;
 };
+
+const changeKind = (kind: RecordKind): ChangeKind =>
+  kind === "port" || isExtraKind(kind) ? kind : "host";
 
 export type Tally = {
   newHosts: number;
@@ -252,6 +421,19 @@ export type Tally = {
   backPorts: number;
   goneHosts: number;
   gonePorts: number;
+  // Added with findings, web origins and technology. A tally kept before that has none of
+  // these, so a reader treats a missing one as zero.
+  newFindings?: number;
+  newWeb?: number;
+  newTech?: number;
+  backFindings?: number;
+  backWeb?: number;
+  backTech?: number;
+  goneFindings?: number;
+  goneWeb?: number;
+  goneTech?: number;
+  /** New findings rated high or critical. */
+  highFindings?: number;
 };
 
 export const emptyTally = (): Tally => ({
@@ -261,13 +443,36 @@ export const emptyTally = (): Tally => ({
   backPorts: 0,
   goneHosts: 0,
   gonePorts: 0,
+  newFindings: 0,
+  newWeb: 0,
+  newTech: 0,
+  backFindings: 0,
+  backWeb: 0,
+  backTech: 0,
+  goneFindings: 0,
+  goneWeb: 0,
+  goneTech: 0,
+  highFindings: 0,
 });
+
+const TALLY_WORD: Record<ChangeKind, string> = {
+  host: "Hosts",
+  port: "Ports",
+  finding: "Findings",
+  web: "Web",
+  tech: "Tech",
+};
+
+export const isHighSeverity = (severity?: string) => severity === "HIGH" || severity === "CRITICAL";
 
 export function tally(changes: Change[]): Tally {
   const t = emptyTally();
   for (const c of changes) {
-    const name = `${c.type}${c.kind === "host" ? "Hosts" : "Ports"}` as keyof Tally;
-    t[name] += 1;
+    const name = `${c.type}${TALLY_WORD[c.kind]}` as keyof Tally;
+    t[name] = (t[name] ?? 0) + 1;
+    if (c.type === "new" && c.kind === "finding" && isHighSeverity(c.severity)) {
+      t.highFindings = (t.highFindings ?? 0) + 1;
+    }
   }
   return t;
 }
@@ -277,6 +482,10 @@ export type Applied = {
   /** In-scope hosts and open ports in this run. */
   hosts: number;
   ports: number;
+  /** In-scope findings, web origins and technology in this run. */
+  findings: number;
+  web: number;
+  tech: number;
 };
 
 /**
@@ -292,20 +501,43 @@ export function applyRun(
   const { at, quiet = false } = opts;
   const domain = isDomainWatch(facts.scan.seeds);
   const changes: Change[] = [];
+  // An inventory kept before findings, web origins and technology were recorded learns them
+  // quietly on its first run after the upgrade, so nothing already there is announced as new.
+  const learning = inv.seq > 0 && !inv.rich;
   inv.seq += 1;
+  inv.rich = true;
 
-  const alerting = (kind: RecordKind) => !quiet && (kind === "port" || !domain || kind === "dns");
+  const alerting = (kind: RecordKind) =>
+    !quiet && (isExtraKind(kind) ? !learning : kind === "port" || !domain || kind === "dns");
   const present = new Set<string>();
-  let hosts = 0;
-  let ports = 0;
+  const count = { hosts: 0, ports: 0, findings: 0, web: 0, tech: 0 };
 
-  const see = (key: string, kind: RecordKind, label: string, distance: number, ips?: string[]) => {
+  const see = (
+    key: string,
+    kind: RecordKind,
+    label: string,
+    distance: number,
+    more: { ips?: string[]; severity?: string; detail?: string } = {},
+  ) => {
     present.add(key);
     const inScope = distance === 0;
-    if (inScope && kind === "port") ports++;
-    else if (inScope) hosts++;
+    if (inScope) {
+      if (kind === "port") count.ports++;
+      else if (kind === "finding") count.findings++;
+      else if (kind === "web") count.web++;
+      else if (kind === "tech") count.tech++;
+      else count.hosts++;
+    }
+    const { ips, severity, detail } = more;
+    const what = changeKind(kind);
+    const change = (type: Change["type"]): Change => ({
+      type,
+      kind: what,
+      key,
+      label,
+      ...(severity ? { severity } : {}),
+    });
     const rec = inv.records[key];
-    const what = kind === "port" ? "port" : "host";
     if (!rec) {
       inv.records[key] = {
         kind,
@@ -317,8 +549,10 @@ export function applyRun(
         inScope,
         scoped: inScope,
         ...(ips?.length ? { ips } : {}),
+        ...(severity ? { severity } : {}),
+        ...(detail ? { detail } : {}),
       };
-      if (inScope && alerting(kind)) changes.push({ type: "new", kind: what, key, label });
+      if (inScope && alerting(kind)) changes.push(change("new"));
       return;
     }
     const wasGone = rec.gone;
@@ -334,13 +568,18 @@ export function applyRun(
     rec.inScope = inScope;
     if (inScope) rec.scoped = true;
     if (ips?.length) rec.ips = ips;
+    if (severity) rec.severity = severity;
+    if (detail) rec.detail = detail;
     if (!alerting(kind)) return;
-    if (joined) changes.push({ type: "new", kind: what, key, label });
-    else if (wasGone && inScope) changes.push({ type: "back", kind: what, key, label });
+    if (joined) changes.push(change("new"));
+    else if (wasGone && inScope) changes.push(change("back"));
   };
 
-  for (const [key, h] of facts.hosts) see(key, h.kind, h.label, h.distance, h.ips);
+  for (const [key, h] of facts.hosts) see(key, h.kind, h.label, h.distance, { ips: h.ips });
   for (const [key, p] of facts.ports) see(key, "port", p.label, p.distance);
+  for (const [key, x] of facts.extras ?? []) {
+    see(key, x.kind, x.label, x.distance, { severity: x.severity, detail: x.detail });
+  }
 
   for (const [key, rec] of Object.entries(inv.records)) {
     if (present.has(key)) continue;
@@ -351,12 +590,13 @@ export function applyRun(
       if (rec.inScope && alerting(rec.kind)) {
         changes.push({
           type: "gone",
-          kind: rec.kind === "port" ? "port" : "host",
+          kind: changeKind(rec.kind),
           key,
           label: rec.label,
+          ...(rec.severity ? { severity: rec.severity } : {}),
         });
       }
     }
   }
-  return { changes, hosts, ports };
+  return { changes, ...count };
 }

@@ -10,7 +10,7 @@ import {
   type Change,
   type Inventory,
 } from "@/lib/monitor/inventory";
-import { dns, ip, port, run } from "@/test/bbot-fixtures";
+import { dns, finding, ip, port, run, tech, url } from "@/test/bbot-fixtures";
 
 const names = (...list: string[]) => list.map((n) => dns(n));
 const rec = (inv: Inventory, key: string) => inv.records[key];
@@ -197,7 +197,7 @@ describe("tally", () => {
     });
     expect(
       tally([c("new", "host"), c("new", "host"), c("gone", "port"), c("back", "host")]),
-    ).toEqual({
+    ).toMatchObject({
       newHosts: 2,
       newPorts: 0,
       backHosts: 1,
@@ -238,5 +238,192 @@ describe("a very large run", () => {
       "dns:other-new.example.com",
     ]);
     expect(Object.keys(inv.records)).toHaveLength(60_000);
+  });
+});
+
+describe("findings, web origins and technology", () => {
+  const base = [dns("www.example.com"), dns("app.example.com")];
+
+  it("reads findings, vulnerabilities, web origins and technology from the events", () => {
+    const facts = readRun(
+      run([
+        ...base,
+        finding("app.example.com", "Exposed admin panel", { severity: "HIGH" }),
+        finding("app.example.com", "SQL injection", { vuln: true, severity: "critical" }),
+        url("https://App.Example.com:443/login?next=%2F"),
+        url("http://app.example.com:8080/"),
+        port("www.example.com", 443),
+        tech("app.example.com", "nginx"),
+      ]),
+    );
+    const byKind = (kind: string) =>
+      [...facts.extras.values()].filter((x) => x.kind === kind).map((x) => x.label);
+    expect(byKind("finding")).toHaveLength(2);
+    expect(
+      [...facts.extras.values()].find((x) => x.label.startsWith("SQL injection"))?.severity,
+    ).toBe("CRITICAL");
+    // A URL is folded to its origin (default port dropped); an open 443 is a web origin too.
+    expect(byKind("web").sort()).toEqual([
+      "http://app.example.com:8080",
+      "https://app.example.com",
+      "https://www.example.com",
+    ]);
+    expect(byKind("tech")).toEqual(["nginx on app.example.com"]);
+  });
+
+  it("does not take a finding that says nothing, or one far outside the scope", () => {
+    const facts = readRun(
+      run([
+        finding("app.example.com", ""),
+        finding("far.example.net", "Something", { distance: 2 }),
+        url("ftp://app.example.com/"),
+        tech("far.example.net", "apache", { distance: 3 }),
+      ]),
+    );
+    expect(facts.extras.size).toBe(0);
+  });
+
+  it("alerts on a new finding once, and not again while it stays", () => {
+    const quiet = run(base);
+    const loud = run([
+      ...base,
+      finding("app.example.com", "Exposed admin panel", { severity: "HIGH" }),
+    ]);
+    const { raised } = replay([quiet, loud, loud]);
+    expect(raised[1]).toEqual([
+      expect.objectContaining({ type: "new", kind: "finding", severity: "HIGH" }),
+    ]);
+    expect(raised[2]).toEqual([]);
+  });
+
+  it("treats a changed severity as the same finding", () => {
+    const a = run([
+      ...base,
+      finding("app.example.com", "Exposed admin panel", { severity: "LOW" }),
+    ]);
+    const b = run([
+      ...base,
+      finding("app.example.com", "Exposed admin panel", { severity: "HIGH" }),
+    ]);
+    const { inv, raised } = replay([run(base), a, b]);
+    expect(raised[2]).toEqual([]);
+    const rec = Object.values(inv.records).find((r) => r.kind === "finding");
+    expect(rec?.severity).toBe("HIGH");
+  });
+
+  it("applies the host rules: one miss raises nothing, two are gone, then back", () => {
+    const f = finding("app.example.com", "Exposed admin panel");
+    const withIt = run([...base, f]);
+    const without = run(base);
+    const { inv, raised } = replay([without, withIt, without, withIt, without, without, withIt]);
+    // Seen, missing once, seen again: nothing.
+    expect(raised[3]).toEqual([]);
+    // Missing twice in a row: gone. Then back.
+    expect(raised[5]).toEqual([expect.objectContaining({ type: "gone", kind: "finding" })]);
+    expect(raised[6]).toEqual([expect.objectContaining({ type: "back", kind: "finding" })]);
+    const rec = Object.values(inv.records).find((r) => r.kind === "finding");
+    expect(rec).toMatchObject({ gone: false, misses: 0 });
+    expect(rec?.first).toBe(2000);
+    expect(rec?.last).toBe(7000);
+    expect(rec?.goneSpans).toEqual([{ from: 6000, to: 7000 }]);
+  });
+
+  it("alerts on findings in a domain watch, where addresses are only details", () => {
+    const { raised } = replay([
+      run(base),
+      run([
+        ...base,
+        finding("app.example.com", "Exposed admin panel"),
+        url("https://app.example.com/"),
+      ]),
+    ]);
+    expect(raised[1].map((c) => c.kind).sort()).toEqual(["finding", "web"]);
+  });
+
+  it("alerts on new technology, and leaves a neighbour out until it is in scope", () => {
+    const { raised } = replay([
+      run(base),
+      run([
+        ...base,
+        tech("app.example.com", "nginx"),
+        tech("cdn.example.net", "varnish", { distance: 1 }),
+      ]),
+      run([...base, tech("app.example.com", "nginx"), tech("cdn.example.net", "varnish")]),
+    ]);
+    expect(raised[1]).toEqual([expect.objectContaining({ type: "new", kind: "tech" })]);
+    // The neighbour joins the scope: new then.
+    expect(raised[2]).toEqual([expect.objectContaining({ type: "new", kind: "tech" })]);
+  });
+
+  it("counts the in-scope ones in the run's totals", () => {
+    const facts = readRun(
+      run([
+        ...base,
+        finding("app.example.com", "x"),
+        url("https://app.example.com"),
+        tech("app.example.com", "nginx"),
+      ]),
+    );
+    const applied = applyRun(emptyInventory(), facts, { at: 1 });
+    expect(applied).toMatchObject({ hosts: 2, findings: 1, web: 1, tech: 1 });
+  });
+
+  it("loads an inventory kept before they existed and learns them quietly", () => {
+    // The shape written by releases 1 to 3: no `rich`, no severity or detail.
+    const old = JSON.parse(
+      JSON.stringify({
+        seq: 3,
+        records: {
+          "dns:www.example.com": {
+            kind: "dns",
+            label: "www.example.com",
+            first: 1000,
+            last: 3000,
+            misses: 0,
+            gone: false,
+            inScope: true,
+            scoped: true,
+          },
+        },
+      }),
+    ) as Inventory;
+    const todays = run([
+      dns("www.example.com"),
+      finding("www.example.com", "Exposed admin panel", { severity: "HIGH" }),
+      url("https://www.example.com/"),
+      tech("www.example.com", "nginx"),
+      dns("fresh.example.com"),
+    ]);
+    const first = applyRun(old, readRun(todays), { at: 4000 });
+    // Only the new host is news; everything it already had is simply recorded.
+    expect(first.changes).toEqual([expect.objectContaining({ type: "new", kind: "host" })]);
+    expect(old.rich).toBe(true);
+    expect(Object.values(old.records).filter((r) => r.kind === "finding")).toHaveLength(1);
+    // From then on a new finding is alerted as usual.
+    const next = applyRun(
+      old,
+      readRun(
+        run([
+          dns("www.example.com"),
+          dns("fresh.example.com"),
+          finding("www.example.com", "Exposed admin panel"),
+          finding("www.example.com", "Open redirect"),
+          url("https://www.example.com/"),
+          tech("www.example.com", "nginx"),
+        ]),
+      ),
+      { at: 5000 },
+    );
+    expect(next.changes).toEqual([expect.objectContaining({ type: "new", kind: "finding" })]);
+  });
+
+  it("tallies the new kinds, with high findings counted apart", () => {
+    const t = tally([
+      { type: "new", kind: "finding", key: "a", label: "a", severity: "CRITICAL" },
+      { type: "new", kind: "finding", key: "b", label: "b", severity: "LOW" },
+      { type: "new", kind: "web", key: "c", label: "c" },
+      { type: "gone", kind: "tech", key: "d", label: "d" },
+    ]);
+    expect(t).toMatchObject({ newFindings: 2, highFindings: 1, newWeb: 1, goneTech: 1 });
   });
 });

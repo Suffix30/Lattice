@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<!-- Nmap 7.95 scan initiated as: nmap -sV --script vuln -oX - -- 192.0.2.10 -->
+<nmaprun scanner="nmap" args="nmap -sV --script vuln -oX - -- 192.0.2.10" start="1767225600" version="7.95" xmloutputversion="1.05">
+<host starttime="1767225600" endtime="1767225610"><status state="up" reason="user-set" reason_ttl="0"/>
+<address addr="192.0.2.10" addrtype="ipv4"/>
+<hostnames></hostnames>
+<ports>
+<port protocol="tcp" portid="80"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="http" product="nginx" method="probed" conf="10"/>
+<script id="http-title" output="Welcome"/>
+<script id="http-vuln-cve2017-1001000" output="&#xa;  VULNERABLE:&#xa;  Example flaw&#xa;    State: VULNERABLE"/>
+<script id="http-vuln-cve2014-3704" output="&#xa;  NOT VULNERABLE: Drupal SQL injection&#xa;    State: NOT VULNERABLE"/>
+<script id="vulners" output="ERROR: Script execution failed (use -d to debug)"/>
+</port>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack" reason_ttl="0"/><service name="ssh" method="probed" conf="10"/>
+<script id="ssh-vuln-example" output="Something is weak here"/>
+</port>
+</ports>
+<hostscript><script id="smb-vuln-example" output="State: VULNERABLE (host-wide)"/></hostscript>
+</host>
+<runstats><finished time="1767225660" exit="success"/><hosts up="1" down="0" total="1"/>
+</runstats>
+</nmaprun>

@@ -4,6 +4,7 @@
  * inventory's records and the run log, so the same code answers for a real watch (on the
  * server) and for the sample history (in the browser).
  */
+import { isExtraKind } from "@/lib/monitor/inventory";
 import type { GoneSpan, Inventory, InvRecord, RecordKind } from "@/lib/monitor/inventory";
 
 /** What the slider needs from an inventory record. */
@@ -124,6 +125,8 @@ export function stateAt(
 export function modelFrom(inv: Inventory, runs: number[]): Record<string, TimeRecord> {
   const out: Record<string, TimeRecord> = {};
   for (const [key, r] of Object.entries(inv.records) as Array<[string, InvRecord]>) {
+    // The slider shows hosts and ports; findings, web origins and technology are not on it.
+    if (isExtraKind(r.kind)) continue;
     const rec: TimeRecord = { kind: r.kind, first: r.first, scoped: r.scoped };
     if (r.goneSpans?.length) rec.goneSpans = r.goneSpans;
     else if (r.gone) {
@@ -318,6 +321,7 @@ export function eventsForRecords(inv: Inventory, only?: (rec: InvRecord) => bool
   const lines: string[] = [];
   for (const [key, r] of Object.entries(inv.records)) {
     if (only && !only(r)) continue;
+    if (isExtraKind(r.kind)) continue;
     const distance = r.inScope ? 0 : 1;
     if (r.kind === "port") {
       const m = key.match(/^port:(.+):(\d{1,5})\/(tcp|udp)$/);

@@ -4,7 +4,7 @@
  * uses, so the server refuses exactly what the page would.
  */
 import { openPorts, readNmapXml, upHosts } from "@/lib/graph/nmap";
-import type { RunFacts } from "@/lib/monitor/inventory";
+import { isFindingScript, type RunFacts } from "@/lib/monitor/inventory";
 
 export type NmapFacts =
   | {
@@ -23,7 +23,20 @@ export function nmapFacts(xml: string, seeds: string[]): NmapFacts {
   const { run } = read;
   const hosts: RunFacts["hosts"] = new Map();
   const ports: RunFacts["ports"] = new Map();
+  const extras: RunFacts["extras"] = new Map();
   let events = 0;
+  const finding = (where: string, script: El) => {
+    const id = (script.getAttribute("id") ?? "").trim();
+    const output = (script.getAttribute("output") ?? "").trim();
+    if (!id || !isFindingScript(id, output)) return;
+    const flat = output.replace(/\s+/g, " ");
+    extras.set(`finding:nse:${where}|${id.toLowerCase()}`, {
+      kind: "finding",
+      label: `${id} on ${where}`,
+      distance: 0,
+      detail: flat.length > 300 ? `${flat.slice(0, 299)}…` : flat,
+    });
+  };
   for (const { host, ip, names } of upHosts(run)) {
     events += 1;
     const addr = ip.toLowerCase();
@@ -37,12 +50,15 @@ export function nmapFacts(xml: string, seeds: string[]): NmapFacts {
         if (!prev.ips.includes(addr)) prev.ips.push(addr);
       } else hosts.set(`dns:${name}`, { kind: "dns", label: name, distance: 0, ips: [addr] });
     }
-    for (const { portId, proto } of openPorts(host)) {
+    for (const script of childrenOf(firstChild(host, "hostscript"), "script"))
+      finding(addr, script);
+    for (const { port, portId, proto } of openPorts(host)) {
       const n = Number(portId);
       if (!Number.isInteger(n) || n < 1 || n > 65535) continue;
       events += 1;
       const p = proto === "udp" ? "udp" : "tcp";
       ports.set(`port:${addr}:${n}/${p}`, { label: `${addr}:${n}/${p}`, distance: 0 });
+      for (const script of childrenOf(port, "script")) finding(`${addr}:${n}/${p}`, script);
     }
   }
   const finished = firstChild(firstChild(run, "runstats"), "finished");
@@ -65,6 +81,7 @@ export function nmapFacts(xml: string, seeds: string[]): NmapFacts {
       events,
       hosts,
       ports,
+      extras,
     },
   };
 }
@@ -73,6 +90,10 @@ type El = ReturnType<typeof upHosts>[number]["host"];
 
 function firstChild(el: El | undefined, name: string): El | undefined {
   return el?.childNodes.find((c): c is El => c.nodeType === 1 && c.nodeName === name);
+}
+
+function childrenOf(el: El | undefined, name: string): El[] {
+  return (el?.childNodes ?? []).filter((c): c is El => c.nodeType === 1 && c.nodeName === name);
 }
 
 function hostnameEls(host: El): El[] {

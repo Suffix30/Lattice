@@ -50,6 +50,57 @@ export function port(
   };
 }
 
+/** A BBOT FINDING (or VULNERABILITY, with a severity) on a host. */
+export function finding(
+  host: string,
+  description: string,
+  opts: { distance?: number; severity?: string; vuln?: boolean; url?: string } = {},
+): FixtureEvent {
+  const type = opts.vuln ? "VULNERABILITY" : "FINDING";
+  return {
+    type,
+    id: nextId(type),
+    data: {
+      host,
+      description,
+      ...(opts.severity ? { severity: opts.severity } : {}),
+      ...(opts.url ? { url: opts.url } : {}),
+    },
+    host,
+    scope_distance: opts.distance ?? 0,
+    module: "fixture",
+    tags: [],
+  };
+}
+
+export function url(address: string, opts: { distance?: number } = {}): FixtureEvent {
+  return {
+    type: "URL",
+    id: nextId("URL"),
+    data: address,
+    host: new URL(address).hostname,
+    scope_distance: opts.distance ?? 0,
+    module: "fixture",
+    tags: [],
+  };
+}
+
+export function tech(
+  host: string,
+  technology: string,
+  opts: { distance?: number } = {},
+): FixtureEvent {
+  return {
+    type: "TECHNOLOGY",
+    id: nextId("TECHNOLOGY"),
+    data: { host, technology, url: `https://${host}/` },
+    host,
+    scope_distance: opts.distance ?? 0,
+    module: "fixture",
+    tags: [],
+  };
+}
+
 export function scan(
   status: string,
   opts: { id?: string; seeds?: string[]; name?: string } = {},

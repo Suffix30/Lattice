@@ -93,3 +93,20 @@ describe("nmap run facts for the inventory", () => {
     });
   });
 });
+
+describe("nmap script results as findings for the inventory", () => {
+  it("keeps scripts that report a problem, and drops the ones that checked and found nothing", () => {
+    const res = nmapFacts(fixture("nmap-scripts.xml"), ["192.0.2.10"]);
+    if (!res.ok) throw new Error(res.error);
+    const found = [...res.facts.extras.entries()].map(([key, f]) => ({ key, ...f }));
+    expect(found.map((f) => f.kind)).toEqual(["finding", "finding", "finding"]);
+    expect(found.map((f) => f.key).sort()).toEqual([
+      "finding:nse:192.0.2.10:22/tcp|ssh-vuln-example",
+      "finding:nse:192.0.2.10:80/tcp|http-vuln-cve2017-1001000",
+      "finding:nse:192.0.2.10|smb-vuln-example",
+    ]);
+    // Neither the "NOT VULNERABLE" result nor the script that errored is a finding.
+    expect(found.some((f) => /cve2014-3704|vulners/.test(f.key))).toBe(false);
+    expect(found.find((f) => f.key.includes("cve2017"))?.detail).toContain("VULNERABLE");
+  });
+});
