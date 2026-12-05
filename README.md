@@ -353,7 +353,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `scripts/start.mjs` | Runs the production build on localhost |
 | `scripts/launch-key.mjs` | Makes and reads the launch key |
 
-Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest; CI runs the type check, lint, tests and build).
+Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest; CI runs the type check, lint, tests and build on Linux, Windows and macOS).
 
 ## Two views, picked for you
 
