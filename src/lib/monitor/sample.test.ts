@@ -15,7 +15,7 @@ describe("sample history", () => {
 
   it("has three finished runs of one made-up target", () => {
     expect(sampleRuns()).toHaveLength(3);
-    const ips = sampleRuns().join("").match(/d{1,3}(.d{1,3}){3}/g) ?? [];
+    const ips = sampleRuns().join("").match(/[0-9]{1,3}([.][0-9]{1,3}){3}/g) ?? [];
     expect(ips.length).toBeGreaterThan(0);
     // Only addresses reserved for documentation.
     expect(ips.every((ip) => ip.startsWith("192.0.2.") || ip.startsWith("198.51.100."))).toBe(true);
