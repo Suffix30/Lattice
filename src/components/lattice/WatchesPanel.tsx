@@ -5,6 +5,7 @@ import { heartbeat } from "@/lib/monitor/heartbeat";
 import { summaryParts } from "@/lib/monitor/webhook";
 import type { MonitorView, RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
+import { ScanWatches } from "@/components/lattice/ScanWatches";
 import { isKeyRefusal } from "@/lib/auth/key";
 
 const clock = (ms: number) =>
@@ -41,7 +42,7 @@ export function WatchesPanel({
   active: boolean;
   /** Draw a run on the map; says why not when it can't. */
   onDraw: (
-    watch: WatchView,
+    watch: Pick<WatchView, "id" | "name">,
     run: RunRecord,
     before: RunRecord | undefined,
   ) => Promise<string | null>;
@@ -142,12 +143,16 @@ export function WatchesPanel({
           {p}
         </p>
       ))}
+      <ScanWatches scans={view.scans} onDraw={onDraw} />
       {view.watches.length === 0 ? (
-        <p className="text-pretty text-muted">
-          Nothing is being watched. Point Lattice at a folder where your BBOT scans are written and
-          it compares each finished run with everything it has seen, even with this page closed. See
-          “Watching a folder” in the README.
-        </p>
+        view.scans.length ? null : (
+          <p className="text-pretty text-muted">
+            Nothing is being watched. Point Lattice at a folder where your BBOT scans are written,
+            or have it run a scan on a timer, and it compares each finished run with everything it
+            has seen, even with this page closed. See “Watching a folder” and “Scan watches” in the
+            README.
+          </p>
+        )
       ) : (
         <ul className="grid gap-2">
           {view.watches.map((w) => (

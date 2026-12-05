@@ -1,0 +1,125 @@
+import { useState } from "react";
+import { getWatchRuns } from "@/lib/monitor/api";
+import { scanLine, scanTrouble, scanWhat } from "@/lib/monitor/scanline";
+import { summaryParts } from "@/lib/monitor/webhook";
+import type { RunRecord, ScanWatchView } from "@/lib/monitor/watches.server";
+
+const clock = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const stamp = (ms: number) =>
+  new Date(ms).toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+
+function runLine(run: RunRecord): string {
+  if (run.baseline) return "Baseline";
+  const parts = summaryParts(run.tally);
+  return parts.length ? parts.join(" · ") : "No changes";
+}
+
+const DOT = { running: "#7aa7ff", queued: "#f5c26b", ok: "#5ee6a0", trouble: "#ff6b6b" };
+
+/**
+ * The scan watches: scans Lattice starts on its own, each with its state, how its last run
+ * ended and when it runs next. Read-only, like the folder watches: they are set up by hand
+ * in config.json (see the README). Clicking a complete run draws it on the map.
+ */
+export function ScanWatches({
+  scans,
+  onDraw,
+}: {
+  scans: ScanWatchView[];
+  onDraw: (
+    watch: { id: string; name: string },
+    run: RunRecord,
+    before: RunRecord | undefined,
+  ) => Promise<string | null>;
+}) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [runs, setRuns] = useState<RunRecord[]>([]);
+  const [note, setNote] = useState<string | null>(null);
+
+  function toggle(id: string) {
+    setNote(null);
+    if (open === id) {
+      setOpen(null);
+      return;
+    }
+    setOpen(id);
+    setRuns([]);
+    void getWatchRuns({ data: { watch: id } })
+      .then(setRuns)
+      .catch(() => setRuns([]));
+  }
+
+  if (!scans.length) return null;
+  return (
+    <ul className="grid gap-2" aria-label="Scan watches">
+      {scans.map((w) => {
+        const dot =
+          w.status.state === "running"
+            ? DOT.running
+            : w.status.state === "queued"
+              ? DOT.queued
+              : scanTrouble(w)
+                ? DOT.trouble
+                : DOT.ok;
+        return (
+          <li key={w.id} className="rounded-xl border border-line">
+            <button
+              type="button"
+              onClick={() => toggle(w.id)}
+              aria-expanded={open === w.id}
+              className="grid w-full gap-0.5 rounded-xl px-3 py-2 text-left hover:bg-surface-2"
+            >
+              <span className="flex items-center gap-2 text-sm text-fg">
+                <span
+                  aria-hidden
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ background: dot }}
+                />
+                <span className="truncate">{w.name}</span>
+              </span>
+              <span className="text-pretty text-muted">{scanLine(w, clock)}</span>
+              <span className="truncate text-muted">{scanWhat(w)}</span>
+            </button>
+            {open === w.id && (
+              <div className="grid gap-2 border-t border-line px-3 py-2">
+                {runs.length === 0 ? (
+                  <p className="text-pretty text-muted">No complete runs yet.</p>
+                ) : (
+                  <ul className="grid">
+                    {runs.map((r, i) => (
+                      <li key={r.key}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNote(null);
+                            void onDraw(w, r, runs[i + 1]).then((why) => setNote(why));
+                          }}
+                          className="flex min-h-9 w-full flex-col justify-center rounded-lg px-2 py-1.5 text-left hover:bg-surface-2"
+                        >
+                          <span className="truncate text-sm text-fg">
+                            {stamp(r.at)} · {r.hosts} hosts
+                          </span>
+                          <span className="truncate text-muted">
+                            {runLine(r)}
+                            {r.more ? ` (+${r.more} more)` : ""}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {note && <p className="text-pretty text-fg">{note}</p>}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}

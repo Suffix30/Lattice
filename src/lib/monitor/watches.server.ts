@@ -44,6 +44,7 @@ import { bbotLineDrawn } from "@/lib/graph/bbot";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 import { readFile } from "node:fs/promises";
 import { parseWatches, watchId, type FolderWatch, type ScanWatch } from "@/lib/monitor/config";
+import type { ScanStatus } from "@/lib/monitor/scheduler.server";
 import { checkScope } from "@/lib/scan/scopefile";
 import { loadScope } from "@/lib/scan/scopefile.server";
 import { parseTarget } from "@/lib/scan/target";
@@ -214,11 +215,28 @@ export type WatchView = {
   last?: LastRun;
 };
 
+/** A scan watch as the Watches panel shows it: its state, last outcome and next run. */
+export type ScanWatchView = {
+  id: string;
+  name: string;
+  location: string;
+  engine: ScanWatch["engine"];
+  targets: string[];
+  everyMs: number;
+  status: ScanStatus;
+  /** Complete runs in its history, and what the latest one found. */
+  runs: number;
+  hosts: number;
+  ports: number;
+  pending: number;
+};
+
 export type MonitorView = {
   ticking: boolean;
   webhook: string | null;
   problems: string[];
   watches: WatchView[];
+  scans: ScanWatchView[];
 };
 
 type Status = {
@@ -595,6 +613,27 @@ export async function monitorView(ticking: boolean): Promise<MonitorView> {
       last: file?.last,
     });
   }
+  const scans: ScanWatchView[] = [];
+  if (config.scans.length) {
+    const { scanStatus } = await import("@/lib/monitor/scheduler.server");
+    for (const w of config.scans) {
+      let file = l.files.get(w.id);
+      if (!file) file = await loadFile(w.id).catch(() => undefined);
+      scans.push({
+        id: w.id,
+        name: w.name,
+        location: w.location,
+        engine: w.engine,
+        targets: w.targets,
+        everyMs: w.everyMs,
+        status: await scanStatus(w),
+        runs: file ? Object.keys(file.processed).length : 0,
+        hosts: file?.last?.hosts ?? 0,
+        ports: file?.last?.ports ?? 0,
+        pending: file?.outbox.length ?? 0,
+      });
+    }
+  }
   const problems = [...config.problems];
   if (l.webhookError) problems.push(`The last webhook message failed: ${l.webhookError}`);
   return {
@@ -602,6 +641,7 @@ export async function monitorView(ticking: boolean): Promise<MonitorView> {
     webhook: config.webhook ? describeWebhook(config.webhook) : null,
     problems,
     watches,
+    scans,
   };
 }
 

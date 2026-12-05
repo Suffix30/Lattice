@@ -15,7 +15,7 @@ npm install
 npm run dev
 ```
 
-Open **http://localhost:8080** on the same computer.
+Open the address it prints, on the same computer. It looks like `http://localhost:8080/#k=…`: the part after `#k=` is Lattice's **launch key** (see below).
 
 To run the optimized build instead:
 
@@ -24,9 +24,17 @@ npm run build
 npm start
 ```
 
-`npm start` also serves on `http://localhost:8080`. The built server also starts the [background monitor](#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open. To use another port, set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`).
+`npm start` also serves on `http://localhost:8080` and prints the same kind of address. The built server also starts the [background monitor](#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open. To use another port, set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`).
 
 On Linux, run Lattice as your normal user, not as root.
+
+### The launch key
+
+Everything that starts, stops or reads a scan, and everything that reads the background monitor, needs Lattice's launch key. The key is made the first time Lattice starts (32 random bytes), kept in `launch.key` in Lattice's data folder, readable only by you, and reused after restarts. To use your own, set `LATTICE_KEY` (16 to 256 letters, digits, `-` or `_`).
+
+Open the address Lattice prints and the page keeps the key in this browser and takes it out of the address bar. Without it, the page still works as a viewer: Import, the sample and the map all work, and **Run scan**, **Follow** and the watches say how to open the keyed address, with a box to paste the key (or the whole address) instead. A browser that loses the key (cleared site data, another browser) needs it again the same way.
+
+Every request to Lattice's server must come from this computer (`localhost`, `127.0.0.1` or `[::1]`), from Lattice's own page, carry the key, and send JSON. Anything else is refused, so another website, or another program on your network, can't start a scan even if it can reach the port.
 
 ## Getting data in
 
@@ -129,7 +137,7 @@ Turn on **Monitor** in the Run tab to re-run the current scan automatically, eve
 
 ## Watching a folder: the background monitor
 
-Lattice can watch the folder where your own BBOT runs write their results, and tell you through a webhook when something new shows up, with the browser closed. It does **not** start scans: you keep running BBOT the way you already do (from cron, a Docker container, a terminal), and Lattice reads what lands in the folder.
+Lattice can watch the folder where your own BBOT runs write their results, and tell you through a webhook when something new shows up, with the browser closed. A folder watch does **not** start scans: you keep running BBOT the way you already do (from cron, a Docker container, a terminal), and Lattice reads what lands in the folder. To have Lattice run the scans itself, on a timer, use a [scan watch](#scan-watches-lattice-runs-the-scans).
 
 A watch names a place and a folder laid out the way BBOT writes scans:
 
@@ -146,8 +154,8 @@ Watches and the webhook address are **not editable in the web app**: no part of 
 ```json
 {
   "watches": [
-    { "name": "example.com", "location": "local", "folder": "~/.bbot/scans" },
-    { "name": "lab", "location": "wsl:Ubuntu", "folder": "~/.bbot/scans" }
+    { "name": "example.com", "source": { "kind": "files", "location": "local", "folder": "~/.bbot/scans" } },
+    { "name": "lab", "source": { "kind": "files", "location": "wsl:lab-distro", "folder": "~/.bbot/scans" } }
   ],
   "webhook": {
     "url": "https://ntfy.sh/your-private-topic",
@@ -156,6 +164,8 @@ Watches and the webhook address are **not editable in the web app**: no part of 
   }
 }
 ```
+
+Each watch has a `source`: `files` for a folder watch, `scan` for a [scan watch](#scan-watches-lattice-runs-the-scans). A folder watch written the older way, with `location` and `folder` at the top and no `source`, still works. The whole list is checked on every read; a watch that doesn't pass is left out and named at the top of the watches list, and never runs.
 
 The file is read on every tick, so edits apply within 30 seconds. Lattice keeps `config.json.bak` beside it; if the file ever can't be read, the backup is used and the file is left alone. The same settings can be given as environment variables, which win over the file: `LATTICE_WATCHES` (the `watches` list as JSON), `LATTICE_WEBHOOK_URL`, `LATTICE_WEBHOOK_KIND` (`discord`, `ntfy` or `json`; guessed from the address if left out) and `LATTICE_WEBHOOK_NAMES=1`. `LATTICE_MONITOR=off` stops the monitor altogether.
 
@@ -198,24 +208,95 @@ When a watch (or the sample) is on the map, a bar under the map holds a slider o
 
 The slider reads the first-seen and gone times the inventory keeps. Watches that were being kept before the slider existed have no record of a name that went and came back earlier, so such a name is shown as present throughout; names still gone are faded from the second run after the last one that had them. The slider covers a watch's latest 366 runs, and draws at most the 6,000 nodes the map always does.
 
+## Scan watches: Lattice runs the scans
+
+A scan watch has Lattice start a scan on a timer, with no page and no terminal open, and compare each complete run with everything before it, exactly like a folder watch: the same inventory, the same alert rules, the same webhook messages, the same history in **Changes** and the same time slider. It goes in the same `watches` list in `config.json`:
+
+```json
+{
+  "watches": [
+    {
+      "name": "lab gateway",
+      "source": { "kind": "scan", "location": "local", "engine": "nmap", "targets": ["127.0.0.1"], "every": "30m" }
+    },
+    {
+      "name": "example.com",
+      "source": {
+        "kind": "scan",
+        "location": "wsl:lab-distro",
+        "engine": "bbot",
+        "profile": "subdomain-enum",
+        "targets": ["example.com"],
+        "blacklist": ["dev.example.com"],
+        "every": "1d",
+        "timeLimit": "3h"
+      }
+    }
+  ]
+}
+```
+
+| Field | What it is |
+|---|---|
+| `location` | Where the scan runs: `local` (this computer), `wsl:<distro>`, or `vbox:<VM id>` as the Run panel shows them |
+| `engine` | `builtin`, `nmap` or `bbot` |
+| `targets` | One or more addresses, ranges or names (up to 32; the built-in scanner takes one). The same limits as Run scan: ranges up to /24 for the built-in scanner, /16 for nmap |
+| `profile` | nmap: `quick` or `services`. BBOT: `subdomain-enum`, `web-basic` or `both` |
+| `every` | How often: `"30m"`, `"6h"`, `"1d"`. At least 5 minutes (60 for BBOT), at most a month |
+| `timeLimit` | Optional. The run is stopped after this long. Default 20 minutes (built-in), 30 (nmap), 2 hours (BBOT); at most 24 hours |
+| `blacklist` | BBOT only: names BBOT must leave alone |
+| `interface` | Optional: a network interface (such as `tun0`) that must be up at the location when the run starts. nmap sends from it (`-e`). If it is down, the run doesn't start |
+| `via` | `local` watches on Windows: the WSL distro an nmap or BBOT watch runs through. Left out, Lattice uses the first distro that has the tool and remembers it |
+| `sshUser`, `startVm` | VM watches: the login name in the VM, and whether Lattice may start the VM when it is off (it never does otherwise) |
+
+The next run is timed from the end of the last one, plus a little random jitter (up to a tenth of the interval, at most 10 minutes). After the computer sleeps, a watch runs once when it wakes, not once for every run it missed. Each location runs one scan at a time; a watch whose location is busy waits its turn. A stopped WSL distro is started for a watch. On Windows, the distro a **This PC** nmap or BBOT watch runs through is started too.
+
+**How a run ends.** Each run is recorded as one of:
+
+- **complete**, or **complete, nothing found**: the scanner said it finished (nmap's closing `exit="success"`, BBOT's `FINISHED`). Only these are compared and can declare anything gone.
+- **timed out**: it hit its time limit.
+- **interrupted**: Lattice stopped while it was running. It runs again as soon as it can.
+- **stopped for a scan started by hand**: you started a scan on that location from **Run scan**, which always comes first. The watch run stops and runs again once the location is free.
+- **failed**: the scanner failed, or its output didn't say it finished. Three failures in a row double the interval (up to a day) and send one webhook message; the first run that succeeds goes back to the normal interval.
+- **skipped**: a name in `targets` now resolves to an address it didn't resolve to when the watch was accepted (its first run), so Lattice didn't scan it. You get one message. If the change is expected, delete `resolved` from the watch's file in `scanstate/` in the data folder to accept it.
+
+**In the app.** **Changes** lists scan watches above the folder watches, each with its state (scanning, waiting for its location, or when it runs next), how its last run ended and why, and where and how often it runs. Expand one for its complete runs; clicking one draws it. While a watch is scanning a location, the Run panel says so when you pick that location, and never draws, saves or restores the watch's run as your own.
+
+**Public targets need a scope file.** A watch on a private or local address (`127.0.0.1`, `192.168.x`, `10.x` and the like) runs as it is. A watch on anything public runs only if every target is wholly inside a scope file you name when you start Lattice: `LATTICE_SCOPE=/path/to/scope.txt`. The page can't set or change it. One rule per line:
+
+```
+# The program's scope
+example.com
+*.example.com
+198.51.100.0/24
+192.0.2.7
+!dev.example.com
+```
+
+`example.com` covers that name only, `*.example.com` covers the names under it (not `example.com` itself), an address or a CIDR range covers those addresses, and a line starting with `!` takes a name, address or range out. A range target must lie wholly inside one rule, with no exclusion overlapping it. A BBOT watch on a domain needs both the name and `*.name`, since BBOT finds names under it; exclusions under it are passed to BBOT as its blacklist. The file is read again before every run, so a target taken out of scope stops at its next run, and a watch refused at load is named at the top of the watches list with the rule that refused it. If the file can't be read, no public target runs.
+
+**When Lattice stops.** On Ctrl+C or a stop request, Lattice stops its running scans and records watch runs as interrupted before it exits. Each scan also carries its time limit at the location itself (`timeout`), so it can't run on for long if Lattice is killed. Before a scan starts, Lattice writes down where it runs, and the scanner's process id once known; the next time Lattice starts, before anything else, it stops any scanner left behind, found by a random tag it gave that run.
+
 ### The data folder
 
-`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, one `inventory/<id>.json` per watch (the inventory, which runs were used, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over.
+`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, one `inventory/<id>.json` per watch (the inventory, which runs were used, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
 
 ### Limits
 
 - Put one target's scans in one watch folder: Lattice compares every run with everything before it, so scans of different targets in one folder would show each other as gone.
-- It reads BBOT output only; nmap watches aren't part of this release.
-- A watch on a WSL distro starts the distro when it reads it.
+- A folder watch reads BBOT output only. A scan watch can run nmap, BBOT or the built-in scanner.
+- A watch on a WSL distro starts the distro when it reads it or scans from it.
+- Don't run two copies of Lattice on the same data folder.
 - The browser's own history (`lattice.snapshots.v2`), the Run panel's **Monitor** and hand-run scans work exactly as before; watches are an addition to them.
 
 ## Safety and privacy
 
 - **Permission:** every scan needs the permission box ticked, and Lattice warns you when a target is public.
-- **Who can start scans:** only a browser on the computer running Lattice, opened at a `localhost` address, from Lattice's own page. Lattice doesn't listen on your network at all, and requests from other websites are refused.
-- **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours.
-- **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan entirely and keep only Import.
-- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab. It writes files only for the background monitor, in its data folder (see above); with no watches set, it writes none. Text from a scan or an imported file is always shown as text, never run as part of the page. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file or doesn't come from Lattice's own page. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
+- **Who can start scans:** you, from a page on the computer running Lattice that has the [launch key](#the-launch-key); and Lattice itself, for the scan watches you wrote into `config.json`. Lattice doesn't listen on your network at all, and a request without the key, from another website, or to anything but `localhost` is refused. A scan watch on a public target also needs the [scope file](#scan-watches-lattice-runs-the-scans).
+- **Checked again at every run:** a scan watch's target, location, scanner and profile go through the same checks as a scan you start by hand, again each time it runs, so an edited or damaged `config.json` can't slip anything through (a target that starts with `-` never reaches a scanner).
+- **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours, unless a watch sets its own limit. The limit is also enforced at the location.
+- **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan and scan watches entirely and keep only Import. `LATTICE_MONITOR=off` stops the background monitor, folder and scan watches alike.
+- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab. It writes files only for its launch key and the background monitor, in its data folder (see above). Text from a scan or an imported file is always shown as text, never run as part of the page. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file or doesn't come from Lattice's own page. Host names and scan-history snapshots live only in your browser. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
 - **Reaching out:** the flat map asks OpenFreeMap for street tiles only after you **zoom in** past country level yourself (wheel, pinch, double-click, the **+** button, or opening a cluster). Until then it makes no outside request: the world view, like the globe, is drawn from bundled outlines, and picking a host centres on it without zooming in past country level. Once streets are on, the tile server sees which part of the world you are looking at, never your scan data. Two opt-in features send one IP each: a single-IP lookup or **Locate my connection** to a geolocation service for a city-level fix, and **Check exposure** to Shodan's free InternetDB for known CVEs. Bulk geolocation is offline. The background monitor's webhook posts a short message per finished run to the address you set in its settings file (nothing is sent unless you set one). Nothing else is sent anywhere.
 - **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
@@ -244,6 +325,8 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 
 - **"Port 8080 is already in use"**: close the other program, or pick another port with `PORT` (see Quick start).
 - **Run scan says scans can't start:** open Lattice at `http://localhost:…` on the same computer, not through your network address.
+- **"This page doesn't have Lattice's launch key":** open the address Lattice printed when it started (the one with `#k=`), or paste the key from `launch.key` in the data folder into the box.
+- **A scan watch is missing from the list:** it didn't pass the checks; the reason is at the top of the watches list (a public target outside the scope file, a range too wide, an interval too short). **Skipped** means a name now resolves somewhere new; see Scan watches.
 - **A WSL distro shows only its internal network:** that's how WSL's default networking works. Scan your LAN from **This PC** instead.
 - **Follow says there is no file:** a Linux path (`/home/…`, `~/…`) needs the WSL distro picked, not **This PC**. `~` means that distro's default user's home. A file written by a Docker container is followed at the path it has *outside* the container, where the volume is mounted.
 - **A big scan stops growing on the map:** Lattice draws up to 6,000 nodes, for BBOT and nmap alike. Past that, open ports are already shown on their hosts, and the lowest-priority items (BBOT keeps findings first; nmap keeps hosts, then findings) are counted under the map, as lower-priority events or nodes that "did not fit", rather than drawn. If whole hosts had to be left out, that run isn't saved for **Changes**. Opening a scan that big takes a second or two; after that, the layout keeps cooling on screen.
@@ -259,14 +342,16 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
-| `src/lib/graph/` | BBOT and nmap readers, host names, scope, force layout and drawing |
+| `src/lib/graph/` | BBOT and nmap readers (one XML reader for page and server), host names, scope, force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
-| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder watches, inventory and alert rules, webhook, the time function behind the slider |
+| `src/lib/auth/` | The launch key in the page, and the check every server request passes |
+| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, webhook, the time function behind the slider |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
-| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, and safety checks |
+| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, the scope file, and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
+| `scripts/launch-key.mjs` | Makes and reads the launch key |
 
 Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest; CI runs the type check, lint, tests and build).
 

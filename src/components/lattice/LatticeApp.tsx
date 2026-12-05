@@ -1338,7 +1338,7 @@ export function LatticeApp() {
 
   /** Show what a watch run changed in the Changes panel. */
   function showRunDiff(
-    watch: WatchView,
+    watch: Pick<WatchView, "id" | "name">,
     run: RunRecord,
     before: RunRecord | undefined,
     truncated: string,
@@ -1365,7 +1365,7 @@ export function LatticeApp() {
    * that was picked; picking another of its runs then only moves the slider.
    */
   async function drawWatchRun(
-    watch: WatchView,
+    watch: Pick<WatchView, "id" | "name">,
     run: RunRecord,
     before: RunRecord | undefined,
   ): Promise<string | null> {
