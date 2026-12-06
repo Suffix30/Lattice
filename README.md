@@ -65,7 +65,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do |
-| [Development](docs/development.md) | Project layout, scripts, tests and CI, releases |
+| [Development](docs/development.md) | Project layout, scripts, tests and CI, releases, remaking the screenshots |
 
 ## Credits
 

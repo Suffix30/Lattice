@@ -17,7 +17,8 @@
     "test": "vitest run",
     "check:outbound": "node scripts/check-outbound.mjs",
     "check:startup": "node scripts/check-startup.mjs",
-    "release": "node scripts/pack-release.mjs"
+    "release": "node scripts/pack-release.mjs",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.3.0",

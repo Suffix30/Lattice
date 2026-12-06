@@ -27,8 +27,13 @@
 | `scripts/check-startup.mjs` | Starts the build and proves from outside that it listens on loopback only and refuses calls without the key, from another site or to another name |
 | `scripts/check-outbound.mjs` | Checks every outside host named in the built page against the list it may reach |
 | `scripts/pack-release.mjs` | Puts together the release folder that needs only Node |
+| `scripts/screenshots.mjs` | Remakes the screenshots in `docs/images` from a clean copy of Lattice holding only the sample |
 
 Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest), `npm run check:startup` and `npm run check:outbound` (after `npm run build`), and `npm run release` (the release folder, in `release/`). CI runs the type check, lint, tests, build and both checks on Linux, Windows and macOS. The release workflow builds the zip and its checksums for a version tag (`v1.2.3`, matching `package.json`) and attaches them to the GitHub release; run by hand from the Actions tab, it keeps them as a download on the run.
+
+## Screenshots
+
+`npm run screenshots` (after `npm run build`) remakes every picture in `docs/images`. It starts the built Lattice on a spare port with its own empty data folder and the background monitor off, opens it in headless Chrome at 1920x1080, presses **Try a sample** and takes each shot, so only the made-up `northwind.example` hosts are ever on screen. Name shots to remake just those, for example `npm run screenshots -- graph map`. It uses Chrome, Chromium or Edge from the usual place; set `CHROME` to the browser's path if it isn't found. The map shot loads street tiles from OpenFreeMap. After a change to the layout, look at the new pictures before committing them: the script clicks fixed points on the screen.
 
 ---
 
