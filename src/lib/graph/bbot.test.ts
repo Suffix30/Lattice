@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BbotFeed, bbotLineDrawn, parseBbot } from "@/lib/graph/bbot";
-import { dns, ip, port, run, scan } from "@/test/bbot-fixtures";
+import { dns, finding, ip, port, run, scan } from "@/test/bbot-fixtures";
 
 describe("parseBbot", () => {
   it("draws hosts and ports, with a host per DNS name keyed by the name", () => {
@@ -32,6 +32,32 @@ describe("parseBbot", () => {
 
   it("refuses text with no events", () => {
     expect(parseBbot("not json").ok).toBe(false);
+  });
+
+  it("draws a VULNERABILITY as a finding with its severity, like a FINDING", () => {
+    const result = parseBbot(
+      run([
+        dns("shop.example.com"),
+        finding("shop.example.com", "Exposed admin panel", { vuln: true, severity: "CRITICAL" }),
+        finding("far.example.com", "Default credentials", {
+          vuln: true,
+          severity: "HIGH",
+          distance: 3,
+        }),
+        finding("shop.example.com", "Directory listing"),
+      ]),
+    );
+    if (!result.ok) throw new Error("expected ok");
+    const findings = result.graph.nodes.filter((n) => n.kind === "finding");
+    expect(findings.map((n) => n.label).sort()).toEqual([
+      "Default credentials",
+      "Directory listing",
+      "Exposed admin panel",
+    ]);
+    const vuln = findings.find((n) => n.label === "Exposed admin panel")!;
+    expect(vuln.role).toBe("CRITICAL");
+    expect(vuln.summary).toBe("Exposed admin panel");
+    expect(vuln.facts).toContainEqual({ k: "Severity", v: "CRITICAL" });
   });
 });
 

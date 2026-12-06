@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseNmap, readNmapXml } from "@/lib/graph/nmap";
 import { nmapFacts } from "@/lib/monitor/nmapfacts";
+import { nseFinding } from "@/lib/graph/nsefinding";
 
 const fixture = (name: string) =>
   readFileSync(new URL(`./fixtures/${name}`, import.meta.url), "utf8");
@@ -99,14 +100,65 @@ describe("nmap script results as findings for the inventory", () => {
     const res = nmapFacts(fixture("nmap-scripts.xml"), ["192.0.2.10"]);
     if (!res.ok) throw new Error(res.error);
     const found = [...res.facts.extras.entries()].map(([key, f]) => ({ key, ...f }));
-    expect(found.map((f) => f.kind)).toEqual(["finding", "finding", "finding"]);
+    expect(found.map((f) => f.kind)).toEqual(["finding", "finding"]);
     expect(found.map((f) => f.key).sort()).toEqual([
-      "finding:nse:192.0.2.10:22/tcp|ssh-vuln-example",
       "finding:nse:192.0.2.10:80/tcp|http-vuln-cve2017-1001000",
       "finding:nse:192.0.2.10|smb-vuln-example",
     ]);
-    // Neither the "NOT VULNERABLE" result nor the script that errored is a finding.
-    expect(found.some((f) => /cve2014-3704|vulners/.test(f.key))).toBe(false);
+    // Not the "NOT VULNERABLE" result, the script that errored, or a vuln script that
+    // doesn't say anything is vulnerable.
+    expect(found.some((f) => /cve2014-3704|vulners|ssh-vuln/.test(f.key))).toBe(false);
     expect(found.find((f) => f.key.includes("cve2017"))?.detail).toContain("VULNERABLE");
+  });
+
+  it("draws the same findings on the map, each with its host and severity", () => {
+    const res = parseNmap(fixture("nmap-scripts.xml"));
+    if (!res.ok) throw new Error("expected ok");
+    const findings = res.graph.nodes.filter((n) => n.kind === "finding");
+    expect(findings.map((n) => n.label).sort()).toEqual([
+      "http-vuln-cve2017-1001000",
+      "smb-vuln-example",
+    ]);
+    for (const f of findings) {
+      expect(f.facts).toContainEqual({ k: "Host", v: "192.0.2.10" });
+      expect(f.facts).toContainEqual({ k: "Severity", v: "HIGH" });
+      expect(f.role).toBe("Reported vulnerable");
+    }
+    // The scripts that are not findings stay as facts on their port.
+    const port22 = res.graph.nodes.find((n) => n.id.endsWith(":22/tcp"));
+    expect(port22?.facts).toContainEqual({ k: "ssh-vuln-example", v: "Something is weak here" });
+  });
+});
+
+describe("which nmap script results are findings", () => {
+  it("reads what the script says, not its name", () => {
+    expect(nseFinding("smb-vuln-ms10-054", "false")).toBeNull();
+    expect(nseFinding("http-vuln-x", "ERROR: Script execution failed")).toBeNull();
+    expect(nseFinding("http-vuln-x", "State: NOT VULNERABLE")).toBeNull();
+    expect(nseFinding("http-vuln-x", "")).toBeNull();
+    expect(nseFinding("ssl-ccs-injection", "VULNERABLE:\n  State: VULNERABLE")).toEqual({
+      severity: "HIGH",
+      role: "Reported vulnerable",
+    });
+    expect(nseFinding("x", "State: LIKELY VULNERABLE")).toEqual({
+      severity: "MEDIUM",
+      role: "Reported likely vulnerable",
+    });
+    expect(nseFinding("x", "State: VULNERABLE\n  Risk factor: Low")?.severity).toBe("LOW");
+    // One check not vulnerable and another vulnerable is still a finding.
+    expect(nseFinding("x", "A: NOT VULNERABLE\nB: State: VULNERABLE")).not.toBeNull();
+  });
+
+  it("scores vulners by its highest CVE", () => {
+    const out =
+      "cpe:/a:example:web:1.0:\n    \tCVE-2021-0001\t9.8\thttps://vulners.example/a\n    \tCVE-2020-0002\t5.0\thttps://vulners.example/b";
+    expect(nseFinding("vulners", out)).toEqual({
+      severity: "CRITICAL",
+      role: "Known CVEs, highest score 9.8",
+    });
+    expect(
+      nseFinding("vulners", "cpe:/a:example:web:1.0:\n    \tCVE-2020-0002\t5.0")?.severity,
+    ).toBe("MEDIUM");
+    expect(nseFinding("vulners", "No CVEs found")).toBeNull();
   });
 });

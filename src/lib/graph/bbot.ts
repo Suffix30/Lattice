@@ -156,7 +156,7 @@ export class BbotFeed {
     if (type === "SCAN") this.noteScan(event);
     if (!type || SKIP.has(type)) return;
     const distance = typeof event.scope_distance === "number" ? event.scope_distance : 0;
-    if (type !== "FINDING" && distance > 1) {
+    if (!isFinding(type) && distance > 1) {
       this.distant += 1;
       return;
     }
@@ -550,8 +550,15 @@ function nodeIdFor(row: Parsed): string {
   return row.key;
 }
 
+/** BBOT reports problems as FINDING, and the more serious ones (with a severity) as VULNERABILITY. */
+function isFinding(type: string): boolean {
+  return type === "FINDING" || type === "VULNERABILITY";
+}
+
 function priority(type: string): number {
   switch (type) {
+    case "VULNERABILITY":
+      return 9;
     case "FINDING":
       return 8;
     case "OPEN_TCP_PORT":
@@ -634,6 +641,7 @@ function kindFor(type: string): Kind {
     case "TECHNOLOGY":
       return "tech";
     case "FINDING":
+    case "VULNERABILITY":
       return "finding";
     case "EMAIL_ADDRESS":
       return "mail";
@@ -647,7 +655,7 @@ function kindFor(type: string): Kind {
 
 function labelFor(row: Parsed): string {
   const type = row.event.type ?? "";
-  if (type === "FINDING" && row.payload)
+  if (isFinding(type) && row.payload)
     return String(row.payload.name || row.payload.description || "Finding");
   if (type === "TECHNOLOGY" && row.payload) return String(row.payload.technology || "tech");
   if (type === "PROTOCOL" && row.payload) return String(row.payload.protocol || "protocol");
@@ -665,7 +673,7 @@ function labelFor(row: Parsed): string {
 }
 
 function roleFor(type: string, row: Parsed): string {
-  if (type === "FINDING") return String(row.payload?.severity || "Finding");
+  if (isFinding(type)) return String(row.payload?.severity || "Finding");
   switch (type) {
     case "DNS_NAME":
       return "Hostname";
@@ -692,7 +700,7 @@ function roleFor(type: string, row: Parsed): string {
 
 function summaryFor(row: Parsed): string {
   const type = row.event.type ?? "Event";
-  if (type === "FINDING" && row.payload) {
+  if (isFinding(type) && row.payload) {
     return clip(
       String(row.payload.description || row.payload.name || "Finding from the scan."),
       280,

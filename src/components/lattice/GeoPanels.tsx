@@ -5,6 +5,7 @@ import { ScopeControl } from "@/components/lattice/ScopeControl";
 import type { Enrichment } from "@/lib/enrich";
 import type { ScopeState } from "@/lib/graph/scope";
 import { isIp } from "@/lib/geo/geoip";
+import { isPublicIp } from "@/lib/scan/target";
 import { exposureOf, hostColor, type Exposure, type GeoHost } from "@/lib/geo/types";
 
 const LABEL: Record<Exposure, string> = { risky: "Risky", notable: "Notable", info: "Open" };
@@ -48,7 +49,10 @@ export function GeoNodes({
 }) {
   const raw = query.trim();
   const q = raw.toLowerCase();
-  const canLookup = isIp(raw) && !hosts.some((h) => h.ip === raw);
+  const loaded = hosts.some((h) => h.ip === raw);
+  // Only public addresses are ever sent to the lookup service.
+  const canLookup = isIp(raw) && isPublicIp(raw) && !loaded;
+  const notPublic = isIp(raw) && !isPublicIp(raw) && !loaded;
   const matched = q
     ? hosts.filter((h) =>
         [h.ip, h.label, h.city, h.country, h.org, h.ports.join(" "), (h.notes ?? []).join(" ")]
@@ -73,9 +77,10 @@ export function GeoNodes({
           onChange={(e) => onQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
+              // Enter only picks a loaded host. A lookup sends the address out, so it takes
+              // the button.
               e.preventDefault();
-              if (canLookup) onLookup(raw);
-              else if (sorted[0]) onSelect(sorted[0]);
+              if (sorted[0]) onSelect(sorted[0]);
             } else if (e.key === "Escape") {
               e.stopPropagation();
               onQuery("");
@@ -107,6 +112,12 @@ export function GeoNodes({
         >
           <MapPin className="size-4" /> {lookupBusy ? "Locating…" : `Look up ${raw}`}
         </button>
+      )}
+      {notPublic && (
+        <p className="text-pretty text-fg">
+          {raw} is a private or reserved address. No lookup service can place it, so it isn’t sent
+          anywhere.
+        </p>
       )}
       <button
         type="button"
@@ -254,7 +265,7 @@ export function GeoInspector({
         )}
         <ScopeControl state={scopeState} onSet={onScope} />
         <ExposurePanel
-          ip={host.ip}
+          ip={isPublicIp(host.ip) ? host.ip : null}
           enrichment={enrichment}
           busy={enrichBusy}
           onEnrich={onEnrich}

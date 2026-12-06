@@ -1,26 +1,26 @@
 /**
  * In / out of scope, per host, kept in the browser (like names). Lets you mark what a
- * bug-bounty program covers and dim or hide the rest. Keyed by address (IP or hostname).
+ * bug-bounty program covers and dim or hide the rest. Keyed by address (IP or hostname),
+ * inside the set in use (see sets.ts).
  */
 import { addressFromId } from "@/lib/graph/labels";
-
-const KEY = "lattice.scope";
+import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 
 export type ScopeState = "in" | "out";
 export type ScopeMap = Record<string, ScopeState>;
 
-export function loadScope(): ScopeMap {
+export function loadScope(set = DEFAULT_SET): ScopeMap {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "{}") as unknown;
+    const v = JSON.parse(localStorage.getItem(storageKey("scope", set)) ?? "{}") as unknown;
     return v && typeof v === "object" ? (v as ScopeMap) : {};
   } catch {
     return {};
   }
 }
 
-export function saveScope(scope: ScopeMap): void {
+export function saveScope(scope: ScopeMap, set = DEFAULT_SET): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(scope));
+    localStorage.setItem(storageKey("scope", set), JSON.stringify(scope));
   } catch {
     /* storage off — scope just won't persist. */
   }

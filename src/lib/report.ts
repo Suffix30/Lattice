@@ -5,6 +5,7 @@
  */
 import type { Enrichment } from "@/lib/enrich";
 import type { Labels } from "@/lib/graph/labels";
+import type { ScopeMap } from "@/lib/graph/scope";
 import { snapshotFromGraph } from "@/lib/monitor/snapshot";
 import type { GraphData, GraphNode } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
@@ -65,6 +66,8 @@ function collectHosts(
     });
   }
   for (const h of geo) {
+    // Your own connection and addresses you looked up are not part of the scan.
+    if (h.lookup) continue;
     const cur = out.get(h.ip);
     const where = [h.city, h.country].filter(Boolean).join(", ");
     if (cur) {
@@ -115,38 +118,53 @@ export function buildReportHtml(opts: {
   geo: GeoHost[];
   enrichment: Record<string, Enrichment>;
   labels: Labels;
+  /** In/out-of-scope marks. Out-of-scope hosts are left out when `hideOut`, else marked. */
+  scope?: ScopeMap;
+  hideOut?: boolean;
 }): string {
   const { title, graph, geo, enrichment, labels } = opts;
-  const hosts = collectHosts(graph, geo, enrichment, labels);
-  const findings = findingsOf(graph);
+  const scope = opts.scope ?? {};
+  const isOut = (address: string) => scope[address] === "out";
+  // A finding's host is "name (address)" for nmap and the name or address for BBOT.
+  const findingOut = (host: string) =>
+    isOut(host.match(/\(([^)]+)\)$/)?.[1] ?? host) || isOut(host);
+  const marked = !opts.hideOut && Object.values(scope).includes("out");
+  const hosts = collectHosts(graph, geo, enrichment, labels).filter(
+    (h) => !(opts.hideOut && isOut(h.address)),
+  );
+  const findings = findingsOf(graph).filter((f) => !(opts.hideOut && findingOut(f.host)));
   const portCount = hosts.reduce((n, h) => n + h.ports.length, 0);
   const vulnHosts = hosts.filter((h) => h.vulns.length > 0);
   const when = new Date().toLocaleString();
 
-  const card = (n: number, label: string) => `<div class="card"><b>${n}</b><span>${label}</span></div>`;
+  const card = (n: number, label: string) =>
+    `<div class="card"><b>${n}</b><span>${label}</span></div>`;
 
   const findingsTable = findings.length
     ? `<h2>Findings</h2><table><thead><tr><th>Severity</th><th>Host</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${findings
         .map(
           (f) =>
-            `<tr><td class="sev ${esc(f.severity)}">${esc(f.severity)}</td><td class="mono">${esc(f.host)}</td><td>${esc(f.title)}</td><td class="muted">${esc(f.detail)}</td></tr>`,
+            `<tr><td class="sev ${esc(f.severity)}">${esc(f.severity)}</td><td class="mono">${esc(f.host)}${marked && findingOut(f.host) ? ` <span class="muted">(out of scope)</span>` : ""}</td><td>${esc(f.title)}</td><td class="muted">${esc(f.detail)}</td></tr>`,
         )
         .join("")}</tbody></table>`
     : "";
 
   const hostRow = (h: ReportHost) => {
-    const label = h.name ? `${esc(h.name)} <span class="muted mono">${esc(h.address)}</span>` : `<span class="mono">${esc(h.address)}</span>`;
+    const label = h.name
+      ? `${esc(h.name)} <span class="muted mono">${esc(h.address)}</span>`
+      : `<span class="mono">${esc(h.address)}</span>`;
     const services = Object.entries(h.services)
       .map(([p, s]) => `${p} ${esc(s)}`)
       .join(", ");
     const cves = h.vulns.length
       ? `<span class="cve">${h.vulns.length}</span> <span class="muted">${h.vulns.slice(0, 8).map(esc).join(", ")}${h.vulns.length > 8 ? "…" : ""}</span>`
       : `<span class="muted">—</span>`;
-    return `<tr><td>${label}</td><td class="muted">${esc(h.where) || "—"}</td><td class="mono">${h.ports.join(", ") || "—"}</td><td class="muted">${services || "—"}</td><td>${cves}</td></tr>`;
+    const scopeCell = marked ? `<td class="muted">${isOut(h.address) ? "Out" : "In"}</td>` : "";
+    return `<tr><td>${label}</td>${scopeCell}<td class="muted">${esc(h.where) || "—"}</td><td class="mono">${h.ports.join(", ") || "—"}</td><td class="muted">${services || "—"}</td><td>${cves}</td></tr>`;
   };
 
   const hostsTable = hosts.length
-    ? `<h2>Hosts</h2><table><thead><tr><th>Host</th><th>Location</th><th>Ports</th><th>Services</th><th>Known CVEs</th></tr></thead><tbody>${hosts
+    ? `<h2>Hosts</h2><table><thead><tr><th>Host</th>${marked ? "<th>Scope</th>" : ""}<th>Location</th><th>Ports</th><th>Services</th><th>Known CVEs</th></tr></thead><tbody>${hosts
         .map(hostRow)
         .join("")}</tbody></table>`
     : `<p class="muted">No hosts to report.</p>`;

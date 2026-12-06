@@ -2,6 +2,7 @@ import type { Fact, GraphLink, GraphNode } from "@/lib/graph/types";
 import { isPortNumber, type ParseResult } from "@/lib/graph/bbot";
 import { isPrivate } from "@/lib/scan/target";
 import { parseXml, XmlElement, type XmlDocument } from "@/lib/graph/xml";
+import { nseFinding, type NseFinding } from "@/lib/graph/nsefinding";
 
 /**
  * Most nodes drawn, the same as for BBOT. Past this, the open ports that don't fit are
@@ -156,9 +157,37 @@ export function parseNmap(raw: string): ParseResult {
     if (osMatch)
       pushFact(facts, "OS guess", `${attr(osMatch, "name")} (${attr(osMatch, "accuracy")}%)`);
     pushFact(facts, "Reason", attr(child(host, "status"), "reason"));
+    const hostFindings: { id: string; output: string; found: NseFinding }[] = [];
     for (const script of children(child(host, "hostscript"), "script")) {
-      pushFact(facts, scriptLabel(script), clip(attr(script, "output"), 160));
+      const id = attr(script, "id");
+      const output = attr(script, "output");
+      const found = nseFinding(id, output);
+      if (found) hostFindings.push({ id, output, found });
+      else pushFact(facts, scriptLabel(script), clip(output, 160));
     }
+    // A finding says which host it is on and how serious it is, for the report.
+    const findingNode = (
+      nodeId: string,
+      id: string,
+      output: string,
+      found: NseFinding,
+      where?: string,
+    ): GraphNode => ({
+      id: nodeId,
+      label: clip(id, 42),
+      kind: "finding",
+      zone: zoneOf(ip),
+      role: found.role,
+      summary: clip(output, 280),
+      facts: [
+        { k: "Host", v: names[0] ? `${names[0]} (${ip})` : ip },
+        { k: "Severity", v: found.severity },
+        { k: "Script", v: id },
+        ...(where ? [{ k: "Port", v: where }] : []),
+        { k: "Source", v: "nmap NSE output, not verified by Lattice" },
+      ],
+      tags: ["nse", id.toLowerCase(), found.severity.toLowerCase()],
+    });
     const vendor = attr(macEl, "vendor");
     if (vendor) tags.push(vendor.toLowerCase());
     if (isPrivate(ip)) tags.push("private");
@@ -177,6 +206,11 @@ export function parseNmap(raw: string): ParseResult {
       },
       TIER.host,
     );
+    for (const { id, output, found } of hostFindings) {
+      const findingId = `finding:${ip.toLowerCase()}:host:${id}`;
+      add(findingNode(findingId, id, output, found), TIER.finding);
+      link(hostId, findingId, "flags");
+    }
 
     for (const { port, portId, proto, state: portState } of openPorts(host)) {
       portsOpen += 1;
@@ -245,25 +279,10 @@ export function parseNmap(raw: string): ParseResult {
         const id = attr(script, "id");
         const output = attr(script, "output");
         if (id === "http-title") title = output;
-        if (isFindingScript(id, output)) {
+        const found = nseFinding(id, output);
+        if (found) {
           const findingId = `finding:${ip.toLowerCase()}:${portId}/${proto}:${id}`;
-          add(
-            {
-              id: findingId,
-              label: clip(id, 42),
-              kind: "finding",
-              zone: zoneOf(ip),
-              role: /VULNERABLE/.test(output) ? "Reported vulnerable" : "Script result",
-              summary: clip(output, 280),
-              facts: [
-                { k: "Script", v: id },
-                { k: "Port", v: `${portId}/${proto}` },
-                { k: "Source", v: "nmap NSE output, not verified by Lattice" },
-              ],
-              tags: ["nse", id.toLowerCase()],
-            },
-            TIER.finding,
-          );
+          add(findingNode(findingId, id, output, found, `${portId}/${proto}`), TIER.finding);
           link(portNodeId, findingId, "flags");
         } else {
           pushFact(portNode.facts, scriptLabel(script), clip(output, 160));
@@ -478,10 +497,6 @@ function pushFact(facts: Fact[], k: string, v: string | undefined) {
 
 function scriptLabel(script: XmlElement): string {
   return attr(script, "id") || "Script";
-}
-
-function isFindingScript(id: string, output: string): boolean {
-  return /^vuln|vulners|-vuln-/i.test(id) || /\bVULNERABLE\b/.test(output);
 }
 
 function zoneOf(ip: string): string {

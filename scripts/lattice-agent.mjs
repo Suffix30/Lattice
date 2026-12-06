@@ -93,7 +93,8 @@ export async function runBuiltin(target, hooks) {
     addresses = hostsIn(target.base, target.prefix);
   }
   if (signal.aborted) return;
-  // 2. Which addresses are alive. A single address is always checked for ports.
+  // 2. Which addresses are alive. A single address is always checked for ports, but it only
+  //    counts as up if it answers ping or on a port.
   const alive = new Set();
   const macs = new Map();
   if (target.kind === "cidr") {
@@ -117,7 +118,10 @@ export async function runBuiltin(target, hooks) {
     for (const ip of selfIps) if (addrSet.has(ip)) alive.add(ip);
     log(`${alive.size} addresses answered ping or appear in the ARP table`);
   } else {
-    for (const ip of addresses) alive.add(ip);
+    log(`Pinging ${addresses.length === 1 ? addresses[0] : `${addresses.length} addresses`}`);
+    await pool(addresses, 8, signal, async (ip) => {
+      if (selfIps.has(ip) || (await ping(ip))) alive.add(ip);
+    });
   }
   if (signal.aborted) return;
   // 3. Ports. On a range, also try addresses that ignored ping (many PCs block it)
@@ -147,6 +151,9 @@ export async function runBuiltin(target, hooks) {
   log(
     `${hosts.length} hosts up · ${[...open.values()].reduce((n, l) => n + l.length, 0)} open ports`,
   );
+  if (!hosts.length && target.kind !== "cidr") {
+    log("No answer to ping or on any common port, so nothing is marked up.");
+  }
   await pool(hosts, 24, signal, async (ip) => {
     const mac = macs.get(ip);
     const isSelf = selfIps.has(ip);
@@ -154,11 +161,13 @@ export async function runBuiltin(target, hooks) {
     const context = [
       isSelf ? "This machine — the scan ran from here" : "",
       mac ? `MAC ${mac}` : "",
-      target.kind === "cidr"
-        ? ports.length
-          ? "Answered on open ports"
-          : "Answered ping or ARP only"
-        : "",
+      ports.length
+        ? "Answered on open ports"
+        : isSelf
+          ? ""
+          : mac
+            ? "Answered ping or ARP only"
+            : "Answered ping only",
     ]
       .filter(Boolean)
       .join(" · ");

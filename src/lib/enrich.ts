@@ -4,6 +4,8 @@
  * open ports, software (CPEs), hostnames, tags, and known CVEs. Only ever called on an
  * explicit "check" action — never for a whole scan automatically.
  */
+import { isPublicIp } from "@/lib/scan/target";
+
 export type Enrichment = {
   ip: string;
   ports: number[];
@@ -19,6 +21,8 @@ function empty(ip: string): Enrichment {
 }
 
 export async function enrichIp(ip: string): Promise<Enrichment | null> {
+  // Never send a private or reserved address out: there is nothing to learn, only a leak.
+  if (!isPublicIp(ip)) return null;
   try {
     const res = await fetch(`https://internetdb.shodan.io/${encodeURIComponent(ip.trim())}`, {
       signal: AbortSignal.timeout(12_000),

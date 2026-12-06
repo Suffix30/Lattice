@@ -61,20 +61,10 @@ const MiniMap = lazy(() =>
 import { RunTab, type MapMeta, type MapOpts } from "@/components/lattice/RunTab";
 import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
 import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
-import {
-  addressFromId,
-  loadLabels,
-  nameFor,
-  saveLabels,
-  type Labels,
-} from "@/lib/graph/labels";
-import {
-  loadScope,
-  saveScope,
-  scopeFor,
-  type ScopeMap,
-  type ScopeState,
-} from "@/lib/graph/scope";
+import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/lib/graph/labels";
+import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
+import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
+import { MarkSets } from "@/components/lattice/MarkSets";
 import {
   diffSnapshots,
   diffSummary,
@@ -92,7 +82,7 @@ import { WatchesPanel } from "@/components/lattice/WatchesPanel";
 import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
 import { buildReportHtml } from "@/lib/report";
-import { isPrivate } from "@/lib/scan/target";
+import { isPublicIp } from "@/lib/scan/target";
 import {
   ForceSim,
   hitTest,
@@ -230,13 +220,16 @@ export function LatticeApp() {
       return next;
     });
   };
+  // Names and scope marks live in a named set, so one network's names never show on another's.
+  const [markSets, setMarkSets] = useState<SetList>({ current: DEFAULT_SET, names: [DEFAULT_SET] });
+  const markSet = markSets.current;
   /** Mark a host in or out of scope (or clear it with null), stored in the browser. */
   const setScope = (address: string, state: ScopeState | null) => {
     setScopeMap((cur) => {
       const next = { ...cur };
       if (state) next[address] = state;
       else delete next[address];
-      saveScope(next);
+      saveScope(next, markSet);
       return next;
     });
   };
@@ -248,9 +241,36 @@ export function LatticeApp() {
       const trimmed = name.trim();
       if (trimmed) next[address] = trimmed;
       else delete next[address];
-      saveLabels(next);
+      saveLabels(next, markSet);
       return next;
     });
+  };
+  /** Use another set of names and marks (creating it if new). */
+  const switchMarkSet = (name: string) => {
+    const next: SetList = {
+      current: name,
+      names: markSets.names.includes(name) ? markSets.names : [...markSets.names, name],
+    };
+    setMarkSets(next);
+    saveSets(next);
+    setLabels(loadLabels(name));
+    setScopeMap(loadScope(name));
+  };
+  /** Forget every name and mark in the set in use. Default stays; another set is removed. */
+  const clearMarkSet = () => {
+    clearSet(markSet);
+    setLabels({});
+    setScopeMap({});
+    if (markSet !== DEFAULT_SET) {
+      const next: SetList = {
+        current: DEFAULT_SET,
+        names: markSets.names.filter((n) => n !== markSet),
+      };
+      setMarkSets(next);
+      saveSets(next);
+      setLabels(loadLabels(DEFAULT_SET));
+      setScopeMap(loadScope(DEFAULT_SET));
+    }
   };
   const [section, setSection] = useState<Section | null>(null);
   const [panelW, setPanelW] = useState(PANEL.initial);
@@ -349,6 +369,7 @@ export function LatticeApp() {
       if (online) {
         plotHost({
           id: `geo:${ip}`,
+          lookup: true,
           ip,
           lat: online.lat,
           lon: online.lon,
@@ -367,6 +388,7 @@ export function LatticeApp() {
       }
       plotHost({
         id: `geo:${ip}`,
+        lookup: true,
         ip,
         lat: jitter(ip, loc.lat, 0.4),
         lon: jitter(`${ip}x`, loc.lon, 0.4),
@@ -392,6 +414,7 @@ export function LatticeApp() {
       const where = [me.city, me.country].filter(Boolean).join(", ");
       plotHost({
         id: `geo:me`,
+        lookup: true,
         ip: me.ip,
         lat: me.lat,
         lon: me.lon,
@@ -513,8 +536,10 @@ export function LatticeApp() {
     setSection(readPref<Section | null>("lattice.section", null));
     setPanelW(readPref("lattice.panelWidth", PANEL.initial));
     setDetailsW(readPref("lattice.detailsWidth", DETAILS.initial));
-    setLabels(loadLabels());
-    setScopeMap(loadScope());
+    const sets = loadSets();
+    setMarkSets(sets);
+    setLabels(loadLabels(sets.current));
+    setScopeMap(loadScope(sets.current));
     setSavedQueries(readPref<string[]>("lattice.queries", []));
   }, []);
   useEffect(() => writePref("lattice.section", section), [section]);
@@ -1184,7 +1209,7 @@ export function LatticeApp() {
       diffTarget ||
       (graph.nodes.length ? graph.title : geo.length ? "Located hosts" : "Lattice report")
     ).trim();
-    const html = buildReportHtml({ title, graph, geo, enrichment, labels });
+    const html = buildReportHtml({ title, graph, geo, enrichment, labels, scope, hideOut });
     const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     window.open(url, "_blank", "noopener,noreferrer");
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
@@ -1587,6 +1612,15 @@ export function LatticeApp() {
                 follow={follow.state}
                 onFollow={follow.start}
                 onStopFollow={follow.stop}
+              />
+            )}
+            {section === "nodes" && (
+              <MarkSets
+                sets={markSets}
+                names={Object.keys(labels).length}
+                marks={Object.keys(scope).length}
+                onUse={switchMarkSet}
+                onClear={clearMarkSet}
               />
             )}
             {section === "nodes" &&
@@ -2000,6 +2034,8 @@ export function LatticeApp() {
             />
             {worldView && geoSel ? (
               <GeoInspector
+                // A new set of names re-reads the name box.
+                key={markSet}
                 host={geoSel}
                 width={Math.min(detailsW, detailsMax)}
                 name={labels[geoSel.ip] ?? ""}
@@ -2015,6 +2051,7 @@ export function LatticeApp() {
             ) : (
               selected && (
                 <Inspector
+                  key={markSet}
                   width={Math.min(detailsW, detailsMax)}
                   graph={tv.shownGraph}
                   node={selected}
@@ -2691,7 +2728,7 @@ function Inspector({
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
-  const enrichIpAddr = address && isIp(address) && !isPrivate(address) ? address : null;
+  const enrichIpAddr = address && isIp(address) && isPublicIp(address) ? address : null;
   const neighbors = useMemo(() => {
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
     const rows: { id: string; label: string; edge: string; kind: Kind }[] = [];

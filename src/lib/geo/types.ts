@@ -16,6 +16,11 @@ export type GeoHost = {
   flag?: "vuln" | "new" | "changed";
   /** Out of scope: greyed out on the map and globe. */
   dim?: boolean;
+  /**
+   * Placed by hand (a single-IP lookup or "Locate my connection"), not found by a scan. Shown
+   * on the map, never put in a report.
+   */
+  lookup?: boolean;
 };
 
 /** How exposed a host looks, from its open ports. Drives the dot colour on the globe. */

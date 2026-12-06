@@ -76,6 +76,26 @@ const ENGINES: Array<{ id: Engine; label: string; hint: string }> = [
 
 type DetailState = { loading: boolean; detail?: LocationDetail; error?: string };
 
+/** One scan, as sent to the runner. Monitor keeps the one it was turned on with. */
+type ScanPlan = {
+  location: string;
+  locationName: string;
+  sshUser?: string;
+  engine: Engine;
+  target: string;
+  authorized: boolean;
+  nmapProfile?: NmapProfile;
+  bbotPreset?: BbotPreset;
+};
+
+/**
+ * "I have permission" is given for one target from one place. A different target, even one
+ * character off, needs the box ticked again.
+ */
+function authKey(location: string, target: string): string {
+  return `${location} ${target.trim().toLowerCase()}`;
+}
+
 const LS_LOCATION = "lattice.location";
 const LS_USERS = "lattice.sshUsers";
 
@@ -146,7 +166,10 @@ export function RunTab({
   const [key, setKey] = useState<SshKeyInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [now, setNow] = useState(() => Date.now());
-  const [monitorOn, setMonitorOn] = useState(false);
+  // What Monitor re-runs: taken from the form when it was turned on, so editing the form later
+  // never changes what runs on the timer.
+  const [monitorPlan, setMonitorPlan] = useState<ScanPlan | null>(null);
+  const monitorOn = monitorPlan != null;
   const [monitorEvery, setMonitorEvery] = useState(15); // minutes
   const drawnRef = useRef<Set<string>>(new Set());
   // Scans this page has seen, and those that had already finished when it first saw them
@@ -423,21 +446,38 @@ export function RunTab({
     }
   }
 
-  /** `auto`: a Monitor re-run, which draws once at the end instead of live. */
-  async function start(auto = false) {
-    if (!loc) return;
+  /** The scan the form describes now, or null if it can't be built. */
+  function planFromForm(): ScanPlan | null {
+    if (!loc) return null;
+    const t = (targets[loc.id] ?? "").trim();
+    return {
+      location: loc.id,
+      locationName: loc.kind === "local" ? "this PC" : loc.name,
+      sshUser: loc.kind === "vbox" ? (user ?? loc.userHint) : undefined,
+      engine,
+      target: t,
+      authorized: Boolean(authorized[authKey(loc.id, t)]),
+      nmapProfile: engine === "nmap" ? nmapProfile : undefined,
+      bbotPreset: engine === "bbot" ? bbotPreset : undefined,
+    };
+  }
+
+  /** `auto`: a Monitor re-run of a remembered plan, which draws once at the end instead of live. */
+  async function start(auto?: ScanPlan) {
+    const plan = auto ?? planFromForm();
+    if (!plan) return;
     setError(null);
     setStarting(true);
     try {
       const next = await startScan({
         data: {
-          location: loc.id,
-          sshUser: loc.kind === "vbox" ? (user ?? loc.userHint) : undefined,
-          engine,
-          target: (targets[loc.id] ?? "").trim(),
-          authorized: Boolean(authorized[loc.id]),
-          nmapProfile: engine === "nmap" ? nmapProfile : undefined,
-          bbotPreset: engine === "bbot" ? bbotPreset : undefined,
+          location: plan.location,
+          sshUser: plan.sshUser,
+          engine: plan.engine,
+          target: plan.target,
+          authorized: plan.authorized,
+          nmapProfile: plan.nmapProfile,
+          bbotPreset: plan.bbotPreset,
         },
       });
       setNow(Date.now());
@@ -517,13 +557,16 @@ export function RunTab({
     tool?.available &&
     parsed?.ok &&
     !tooWide &&
-    authorized[loc.id] &&
+    authorized[authKey(loc.id, target)] &&
     !running &&
     !starting,
   );
-  // Monitoring: re-run this scan on a timer while Lattice is open. Each run draws and diffs.
+  // Monitoring: re-run the remembered scan on a timer while Lattice is open. Each run draws
+  // and diffs. It waits while its location is still busy.
   tickRef.current = () => {
-    if (monitorOn && canStart) void start(true);
+    if (!monitorPlan || starting) return;
+    if (jobsRef.current[monitorPlan.location]?.state === "running") return;
+    void start(monitorPlan);
   };
 
   if (!visible) return null;
@@ -641,8 +684,8 @@ export function RunTab({
       </div>
       {loc && info.watchRuns?.some((w) => w.location === loc.id) && (
         <p className="text-pretty text-muted" role="status">
-          {info.watchRuns.find((w) => w.location === loc.id)?.watch} is scanning here for its
-          watch. Starting a scan here stops it; it runs again afterwards.
+          {info.watchRuns.find((w) => w.location === loc.id)?.watch} is scanning here for its watch.
+          Starting a scan here stops it; it runs again afterwards.
         </p>
       )}
 
@@ -787,10 +830,13 @@ export function RunTab({
                   <label className="flex min-h-9 items-center gap-2 text-pretty text-muted">
                     <input
                       type="checkbox"
-                      checked={Boolean(authorized[loc.id])}
+                      checked={Boolean(authorized[authKey(loc.id, target)])}
                       disabled={running}
                       onChange={(e) =>
-                        setAuthorized((cur) => ({ ...cur, [loc.id]: e.target.checked }))
+                        setAuthorized((cur) => ({
+                          ...cur,
+                          [authKey(loc.id, target)]: e.target.checked,
+                        }))
                       }
                       className="size-4 shrink-0"
                       style={{ accentColor: "var(--color-accent)" }}
@@ -834,7 +880,7 @@ export function RunTab({
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setMonitorOn((v) => !v)}
+                    onClick={() => setMonitorPlan(monitorOn ? null : planFromForm())}
                     disabled={!monitorOn && !canStart}
                     aria-pressed={monitorOn}
                     title="Re-run this scan on a timer and flag what changed"
@@ -843,7 +889,9 @@ export function RunTab({
                       (monitorOn ? "border-accent text-fg" : "border-line text-muted hover:text-fg")
                     }
                   >
-                    <Activity className={"size-3.5" + (monitorOn ? " animate-pulse text-accent" : "")} />
+                    <Activity
+                      className={"size-3.5" + (monitorOn ? " animate-pulse text-accent" : "")}
+                    />
                     {monitorOn ? "Monitoring" : "Monitor"}
                   </button>
                   <label className="flex items-center gap-1.5 text-xs text-muted">
@@ -859,9 +907,10 @@ export function RunTab({
                       <option value={60}>60 min</option>
                     </select>
                   </label>
-                  {monitorOn && (
+                  {monitorPlan && (
                     <span className="text-xs text-muted">
-                      re-runs while Lattice is open · changes flag in the Changes panel
+                      re-runs {monitorPlan.target} on {monitorPlan.locationName} while Lattice is
+                      open · changes flag in the Changes panel
                     </span>
                   )}
                 </div>

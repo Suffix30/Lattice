@@ -193,6 +193,34 @@ describe("launch re-checks everything a request would", () => {
   });
 });
 
+describe("nmap output", () => {
+  it("keeps what a login shell prints before nmap out of the XML", async () => {
+    hold.on = true;
+    try {
+      let output = "";
+      await launch(base, {
+        origin: "watch",
+        watchId: WATCH,
+        onEnd: (e) => (output = e.output ?? ""),
+      });
+      const { child } = launched[0];
+      const out = child as unknown as { stdout: { emit: (e: string, d: Buffer) => void } };
+      out.stdout.emit(
+        "data",
+        Buffer.from(
+          'Agent pid 4321\n<?xml version="1.0"?>\n<nmaprun scanner="nmap">\n</nmaprun>\n',
+        ),
+      );
+      child.emit("close", 0);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(output.startsWith("<?xml")).toBe(true);
+      expect(output).not.toContain("Agent pid");
+    } finally {
+      hold.on = false;
+    }
+  });
+});
+
 describe("watch runs and scans by hand", () => {
   it("keeps watch runs out of the page's jobs, and a scan by hand makes them give way", async () => {
     hold.on = true;

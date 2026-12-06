@@ -525,6 +525,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     return proc.kill().catch(() => undefined);
   };
   let pidKnown = false;
+  let xmlStarted = false;
   const notePid = (pid: string | null) => {
     if (pidKnown || !pid) return;
     pidKnown = true;
@@ -575,6 +576,15 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
         return;
       }
       if (input.engine === "nmap") {
+        // A login shell on a WSL distro or VM may print something (an ssh-agent line, a
+        // banner) before nmap starts: that goes to the log, not in front of the XML.
+        if (!xmlStarted) {
+          if (!line.trimStart().startsWith("<")) {
+            if (line.trim()) logLine(job, line.trim());
+            return;
+          }
+          xmlStarted = true;
+        }
         append(job, `${line}\n`);
         const pct = line.match(/<taskprogress[^>]*percent="([\d.]+)"/);
         if (pct) job.progress = Math.min(1, Number(pct[1]) / 100);

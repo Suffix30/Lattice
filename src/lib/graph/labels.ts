@@ -1,23 +1,24 @@
 /**
  * Names the person gives to hosts, so "10.0.0.204" can show as "This PC" or "Pi5".
- * Stored per address (IP, or hostname) in the browser, so they stick across scans.
+ * Stored per address (IP, or hostname) in the browser, inside the set in use (see sets.ts), so
+ * they stick across scans without leaking onto another network's hosts.
  */
-const KEY = "lattice.labels";
+import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 
 export type Labels = Record<string, string>;
 
-export function loadLabels(): Labels {
+export function loadLabels(set = DEFAULT_SET): Labels {
   try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "{}") as unknown;
+    const v = JSON.parse(localStorage.getItem(storageKey("labels", set)) ?? "{}") as unknown;
     return v && typeof v === "object" ? (v as Labels) : {};
   } catch {
     return {};
   }
 }
 
-export function saveLabels(labels: Labels): void {
+export function saveLabels(labels: Labels, set = DEFAULT_SET): void {
   try {
-    localStorage.setItem(KEY, JSON.stringify(labels));
+    localStorage.setItem(storageKey("labels", set), JSON.stringify(labels));
   } catch {
     /* storage unavailable (private window, blocked) — names just won't persist. */
   }

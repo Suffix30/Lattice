@@ -4,6 +4,8 @@
  * called from an explicit action (the lookup button, "Locate my connection") — never for
  * bulk scan or import data, which is geolocated offline so it stays on your machine.
  */
+import { isPublicIp } from "@/lib/scan/target";
+
 export type OnlineLoc = {
   ip: string;
   lat: number;
@@ -15,12 +17,19 @@ export type OnlineLoc = {
 };
 
 export async function geolocateOnline(ip?: string): Promise<OnlineLoc | null> {
+  // No IP means "this connection". A private or reserved one is never sent out.
+  if (ip !== undefined && !isPublicIp(ip)) return null;
   try {
     const res = await fetch(`https://ipwho.is/${ip ? encodeURIComponent(ip.trim()) : ""}`, {
       signal: AbortSignal.timeout(12_000),
     });
     const d = (await res.json()) as Record<string, unknown>;
-    if (!d || d.success === false || typeof d.latitude !== "number" || typeof d.longitude !== "number") {
+    if (
+      !d ||
+      d.success === false ||
+      typeof d.latitude !== "number" ||
+      typeof d.longitude !== "number"
+    ) {
       return null;
     }
     const conn = (d.connection as Record<string, unknown>) ?? {};

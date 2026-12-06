@@ -29,6 +29,29 @@ export function isPrivate(ip: string): boolean {
   );
 }
 
+/**
+ * Whether an address is on the public internet, so an online lookup could say anything about
+ * it. Private, loopback, link-local, CGNAT, documentation, multicast and other reserved
+ * addresses are not: a lookup service has nothing on them, and sending them leaks your network.
+ */
+export function isPublicIp(ip: string): boolean {
+  const value = ip.trim().toLowerCase();
+  if (isPrivate(value)) return false;
+  if (IPV4.test(value)) {
+    const [a, b, c] = value.split(".").map(Number);
+    return !(
+      a === 0 ||
+      a >= 224 ||
+      (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+      (a === 198 && (b === 18 || b === 19)) ||
+      (a === 198 && b === 51 && c === 100) ||
+      (a === 203 && b === 0 && c === 113)
+    );
+  }
+  if (!value.includes(":")) return false;
+  return !/^(::$|::ffff:|ff|2001:db8:|2001:0db8:|64:ff9b:)/.test(value);
+}
+
 export function parseTarget(
   input: string,
 ): { ok: true; target: Target } | { ok: false; error: string } {

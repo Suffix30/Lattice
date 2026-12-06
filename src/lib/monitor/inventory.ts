@@ -15,6 +15,7 @@
  * (TECHNOLOGY events), under exactly the same rules.
  */
 import { isPortNumber } from "@/lib/graph/bbot";
+import { nseFinding } from "@/lib/graph/nsefinding";
 
 export type RecordKind = "dns" | "ip" | "port" | "finding" | "web" | "tech";
 
@@ -134,10 +135,7 @@ export const hostOfOrigin = (origin: string): string => {
 
 /** An nmap script result that says something is wrong, and not that it checked and found nothing. */
 export function isFindingScript(id: string, output: string): boolean {
-  if (!output.trim() || /\bNOT VULNERABLE\b/i.test(output) || /^\s*ERROR\b/i.test(output)) {
-    return false;
-  }
-  return /^vuln|vulners|-vuln-/i.test(id) || /\bVULNERABLE\b/.test(output);
+  return nseFinding(id, output) != null;
 }
 
 const READ_TYPES = new Set([
