@@ -91,10 +91,20 @@
 .lattice-map-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
   border-left-color: var(--color-surface);
 }
-.maplibregl-ctrl.maplibregl-ctrl-attrib {
-  background: color-mix(in srgb, var(--color-surface) 80%, transparent);
+/* The map's credit line (required by OpenStreetMap's licence): dark like the rest, not
+   MapLibre's white pill. Selectors beat MapLibre's own compact styles. */
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact,
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib.maplibregl-compact-show {
+  background: color-mix(in srgb, var(--color-surface) 85%, transparent);
+  border: 1px solid var(--color-line);
   color: var(--color-muted);
 }
-.maplibregl-ctrl.maplibregl-ctrl-attrib a {
+.maplibregl-map .maplibregl-ctrl.maplibregl-ctrl-attrib a {
   color: var(--color-muted);
+}
+/* The (i) button that shows and hides it: light on the dark background. */
+.maplibregl-map .maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button {
+  filter: invert(0.8);
+  background-color: transparent;
 }

@@ -219,7 +219,8 @@ export function MapView({
         maxZoom: 19,
         attributionControl: false,
       });
-      map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
+      // Bottom left: the radius filter sits bottom right.
+      map.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-left");
       map.scrollZoom.setWheelZoomRate(1 / 90);
       mapRef.current = map;
 
