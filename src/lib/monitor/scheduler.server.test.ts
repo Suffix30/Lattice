@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseWatches, type ScanWatch } from "@/lib/monitor/config";
 import {
   loadState,
@@ -454,10 +454,13 @@ describe("scan watch scheduler", () => {
     const w = watch({});
     await scheduleScans([w], deps());
     end(0, { output: "<nmaprun></nmaprun>\n" });
-    await flush();
-    const state = await loadState(w.id);
+    // Written to disk: wait for it rather than for a set time, which a busy machine overruns.
+    const state = await vi.waitFor(async () => {
+      const s = await loadState(w.id);
+      expect(s.last?.output).toMatch(/^[a-f0-9]{16}\.xml$/);
+      return s;
+    });
     expect(released).toEqual(["scan-0"]);
-    expect(state.last?.output).toMatch(/^[a-f0-9]{16}\.xml$/);
     const { readFile } = await import("node:fs/promises");
     const text = await readFile(join(home, "output", w.id, state.last!.output!), "utf8");
     expect(text).toBe("<nmaprun></nmaprun>\n");

@@ -4,6 +4,7 @@ node_modules/
 .nitro/
 .tanstack/
 dist/
+release/
 *.tsbuildinfo
 
 # Editor and OS clutter

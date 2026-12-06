@@ -23,3 +23,7 @@ jobs:
       - run: npx eslint .
       - run: npm test
       - run: npm run build
+      - name: Outside hosts in the built page are all accounted for
+        run: node scripts/check-outbound.mjs
+      - name: The built server listens on loopback only and refuses other callers
+        run: node scripts/check-startup.mjs

@@ -52,6 +52,29 @@ const SKIP = new Set([
   "GEOLOCATION",
 ]);
 
+/**
+ * The event types Lattice draws as what they are. Anything else BBOT sends (a new module's
+ * own type, say) is still drawn, as a host-like node, and counted, so the import note and
+ * the diagnostics block can say so.
+ */
+export const KNOWN_BBOT_TYPES = new Set([
+  "DNS_NAME",
+  "IP_ADDRESS",
+  "VIRTUAL_HOST",
+  "OPEN_TCP_PORT",
+  "OPEN_UDP_PORT",
+  "PROTOCOL",
+  "URL",
+  "WAF",
+  "TECHNOLOGY",
+  "FINDING",
+  "VULNERABILITY",
+  "EMAIL_ADDRESS",
+  "IP_RANGE",
+  "ASN",
+  "STORAGE_BUCKET",
+]);
+
 /** What a scan file says about the run it came from, to tell targets and runs apart. */
 export type ScanInfo = {
   /** What was scanned, short enough to show: BBOT's seeds, or nmap's command line. */
@@ -489,6 +512,15 @@ function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence)
   }
   if (distant) noteParts.push("hops beyond the target were left out");
   if (truncated > 0) noteParts.push(`${truncated} lower-priority events did not fit`);
+  const unknown = [...nodes.values()].filter((n) => {
+    const t = typeOf(n);
+    return t && !KNOWN_BBOT_TYPES.has(t);
+  }).length;
+  if (unknown) {
+    noteParts.push(
+      `${unknown} ${unknown === 1 ? "event" : "events"} of a type Lattice doesn't know, drawn as hosts (see Layout, Diagnostics)`,
+    );
+  }
 
   return {
     ok: true,
@@ -695,6 +727,11 @@ function merge(node: GraphNode, row: Parsed): void {
     const value = tag.toLowerCase();
     if (!node.tags.includes(value) && node.tags.length < 12) node.tags.push(value);
   }
+}
+
+/** The BBOT event type a node was drawn from, from its Type fact. */
+export function typeOf(node: { facts: { k: string; v: string }[] }): string {
+  return node.facts.find((f) => f.k === "Type")?.v ?? "";
 }
 
 function kindFor(type: string): Kind {

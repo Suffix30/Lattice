@@ -17,6 +17,7 @@ import {
   Flame,
   Globe,
   ListTree,
+  Copy,
   LocateFixed,
   Map as MapIcon,
   Table2,
@@ -33,8 +34,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { parseScan, type ScanFormat } from "@/lib/graph/import";
-import { BbotFeed, type ParseOk } from "@/lib/graph/bbot";
+import { parseScan } from "@/lib/graph/import";
+import { BbotFeed } from "@/lib/graph/bbot";
 import { geolocateGraph } from "@/lib/geo/from-graph";
 import { looksLikeExposure, parseExposure } from "@/lib/geo/exposure";
 import { geolocateIpList, looksLikeIpList, parseIpList } from "@/lib/geo/iplist";
@@ -115,6 +116,8 @@ import {
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
+import { historyOf, planRun } from "@/lib/monitor/history";
+import { diagnostics, VERSION } from "@/lib/diagnostics";
 import {
   addPending,
   dropHistory,
@@ -1459,34 +1462,9 @@ export function LatticeApp() {
     follow.state?.status === "following";
 
   /**
-   * Which history a drawn run belongs to, or why it is left out of Changes. Only a run known
-   * to be complete is saved: hosts a partial run never reached would read as hosts that went.
-   */
-  function historyOf(
-    result: ParseOk & { format: ScanFormat },
-    meta: MapMeta | undefined,
-    opts: MapOpts | undefined,
-    fromLiveFeed: boolean,
-  ): { history?: { key: string; run: string }; label?: string; why?: string } {
-    if (opts?.partial) return { why: opts.partial };
-    if (result.cut) return { why: "Not every host fitted on the map" };
-    if (opts?.history) return { history: opts.history };
-    if (meta || fromLiveFeed) return {};
-    const scan = result.scan;
-    if (!scan?.subject) return { why: "This file doesn't say what was scanned" };
-    if (scan.finished !== true) return { why: "This file is from a scan that had not finished" };
-    return {
-      history: {
-        key: ["import", result.format, scan.subject, scan.profile ?? ""].join("|"),
-        run: scan.run ?? "",
-      },
-      label: scan.subject,
-    };
-  }
-
-  /**
    * Save a complete run in its history and compare it with the run before it. `show`: it is
-   * the map on screen, so the Changes panel shows this comparison.
+   * the map on screen, so the Changes panel shows this comparison. What is saved and compared
+   * is decided in history.ts.
    */
   function recordRun(
     graph: GraphData,
@@ -1495,21 +1473,17 @@ export function LatticeApp() {
     kicker: string,
     show: boolean,
   ) {
-    const list = loadSnapshots(history.key);
-    // The same run drawn again (a reload, the same file twice) is not a new run: it keeps its
-    // place and is compared with the run before it.
-    const at = history.run ? list.findIndex((s) => s.run === history.run) : -1;
-    const again = at >= 0;
-    const prev = (again ? list[at - 1] : list.at(-1)) ?? null;
-    const snap = snapshotFromGraph(graph, history.key, kicker);
-    if (history.run) snap.run = history.run;
-    if (again) snap.at = list[at].at;
-    const d = diffSnapshots(prev, snap);
+    const {
+      snap,
+      prev,
+      diff: d,
+      summary,
+      again,
+      waiting,
+    } = planRun(loadSnapshots(history.key), graph, history, kicker);
     const saved = addSnapshot(snap);
-    const summary = diffSummary(d);
     // A run that changed something waits for review, drawn or not, so the next run of a
     // Monitor can't push it off the screen.
-    const waiting = Boolean(summary && !again);
     if (waiting && summary) {
       setPending(
         addPending({
@@ -1606,7 +1580,7 @@ export function LatticeApp() {
     if (opts?.saveOnly || (opts?.restore && (mapInUse || liveRef.current))) {
       const result = parseScan(text);
       if (result.ok) {
-        const { history } = historyOf(result, meta, opts, false);
+        const { history } = historyOf(result, opts, Boolean(meta), false);
         const graph = meta ? { ...result.graph, ...meta } : result.graph;
         if (history && graph.nodes.length) {
           recordRun(graph, history, graph.title, graph.kicker, false);
@@ -1672,7 +1646,7 @@ export function LatticeApp() {
     else applyGraph(graph);
     // Monitoring: save a complete run and compare it with the last one in the same history
     // (same target, scanner and place).
-    const { history, label, why } = historyOf(result, meta, opts, Boolean(fromFeed?.ok));
+    const { history, label, why } = historyOf(result, opts, Boolean(meta), Boolean(fromFeed?.ok));
     if (history && graph.nodes.length) {
       recordRun(graph, history, meta?.title ?? label ?? graph.title, graph.kicker, true);
     } else {
@@ -2037,7 +2011,23 @@ export function LatticeApp() {
                 />
               </div>
             )}
-            {section === "map" && <MapSection graph={graph} forces={forces} onForces={tune} />}
+            {section === "map" && (
+              <MapSection
+                graph={graph}
+                forces={forces}
+                onForces={tune}
+                diag={() =>
+                  diagnostics({
+                    graph,
+                    view,
+                    placed: geo.length,
+                    live: follow.state?.status,
+                    pending: pending.length,
+                    userAgent: navigator.userAgent,
+                  })
+                }
+              />
+            )}
           </div>
         </aside>
         {section && (
@@ -2912,10 +2902,12 @@ function MapSection({
   graph,
   forces,
   onForces,
+  diag,
 }: {
   graph: GraphData;
   forces: Forces;
   onForces: (next: Forces) => void;
+  diag: () => string;
 }) {
   const counts = KINDS.map((kind) => ({
     kind,
@@ -2997,7 +2989,45 @@ function MapSection({
           matches, or through everything with a status.
         </p>
       </section>
+      <DiagnosticsBlock read={diag} />
     </div>
+  );
+}
+
+/** The version, and a block of counts (no target data) to paste into a bug report. */
+function DiagnosticsBlock({ read }: { read: () => string }) {
+  const [text, setText] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  return (
+    <section className="grid gap-2 border-t border-line pt-4">
+      <p className="text-muted">Lattice {VERSION}</p>
+      <details onToggle={(e) => e.currentTarget.open && setText(read())}>
+        <summary className="cursor-pointer text-[11px] tracking-widest text-muted uppercase">
+          Diagnostics
+        </summary>
+        <p className="mt-2 text-pretty text-muted">
+          Counts only, for a bug report: no host, address, name or anything else from your scans.
+        </p>
+        <pre className="mt-2 overflow-x-auto rounded-lg border border-line bg-bg p-2 text-[11px] whitespace-pre-wrap text-fg">
+          {text}
+        </pre>
+        <button
+          type="button"
+          onClick={() => {
+            const now = read();
+            setText(now);
+            navigator.clipboard
+              .writeText(now)
+              .then(() => setCopied("Copied."))
+              .catch(() => setCopied("The browser didn't allow copying: select the text instead."));
+          }}
+          className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-xs text-fg hover:border-accent"
+        >
+          <Copy className="size-3.5" /> Copy diagnostics
+        </button>
+        {copied && <span className="ml-2 text-muted">{copied}</span>}
+      </details>
+    </section>
   );
 }
 
