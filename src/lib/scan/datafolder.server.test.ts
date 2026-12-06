@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   DATA_FOLDER_REFUSAL,
+  driveFromWslShare,
   isInside,
   pointsAtDataFolder,
   refuseDataFolder,
@@ -108,6 +109,27 @@ describe("the data folder as WSL sees it", () => {
     );
     expect(wslDataFolder("D:/data/lattice/", "win32")).toBe("/mnt/d/data/lattice");
   });
+
+  it("reads a Windows drive reached through a distro's share", () => {
+    expect(
+      driveFromWslShare("\\\\wsl.localhost\\lab-distro\\mnt\\c\\Users\\someone\\.lattice"),
+    ).toBe("C:\\Users\\someone\\.lattice");
+    expect(driveFromWslShare("//wsl$/lab-distro/mnt/d/data/webhook.json")).toBe(
+      "D:\\data\\webhook.json",
+    );
+    expect(driveFromWslShare("\\\\wsl.localhost\\lab-distro\\home\\me")).toBeNull();
+    expect(driveFromWslShare("C:\\Users\\someone")).toBeNull();
+  });
+
+  it.skipIf(process.platform !== "win32")(
+    "refuses the data folder reached through a distro's share",
+    async () => {
+      const m = home.match(/^([a-zA-Z]):\\(.*)$/);
+      if (!m) return;
+      const share = `\\\\wsl.localhost\\lab-distro\\mnt\\${m[1].toLowerCase()}\\${m[2]}\\webhook.json`;
+      await expect(refuseDataFolder(share)).rejects.toThrow(DATA_FOLDER_REFUSAL);
+    },
+  );
 
   it("has none off Windows", () => {
     expect(wslDataFolder("/home/me/.lattice", "linux")).toBeNull();

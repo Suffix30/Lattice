@@ -7,7 +7,7 @@
  */
 import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { dataDir } from "@/lib/monitor/disk.server";
 
 export const DATA_FOLDER_REFUSAL =
@@ -30,19 +30,50 @@ function expandHome(path: string): string {
   return path;
 }
 
+/**
+ * The real path: links followed and, on Windows, short names (`RUNNER~1`) made long. For a
+ * path that isn't there yet, the nearest folder that is gets this, and the rest is added.
+ */
 async function real(path: string): Promise<string> {
-  try {
-    return await realpath(path);
-  } catch {
-    // A file or folder that isn't there yet has no links to follow.
-    return resolve(path);
+  const full = resolve(path);
+  const rest: string[] = [];
+  let at = full;
+  for (;;) {
+    try {
+      return join(await realpath(at), ...rest);
+    } catch {
+      const up = dirname(at);
+      if (up === at) return full;
+      rest.unshift(basename(at));
+      at = up;
+    }
   }
+}
+
+/**
+ * A Windows path into a WSL distro's view of a Windows drive
+ * (`\\wsl.localhost\Ubuntu\mnt\c\Users\me` or `\\wsl$\...`) as the drive path it shows
+ * (`C:\Users\me`), or null for any other path.
+ */
+export function driveFromWslShare(path: string): string | null {
+  const m = path.match(
+    /^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/][^\\/]+[\\/]mnt[\\/]([a-zA-Z])(?:[\\/](.*))?$/i,
+  );
+  return m ? `${m[1].toUpperCase()}:\\${(m[2] ?? "").replace(/\//g, "\\")}` : null;
 }
 
 /** Throws when a path on this computer is the data folder or anything inside it. */
 export async function refuseDataFolder(path: string): Promise<void> {
-  const [file, data] = await Promise.all([real(expandHome(path)), real(dataDir())]);
-  if (isInside(file, data)) throw new Error(DATA_FOLDER_REFUSAL);
+  const given = expandHome(path);
+  const viaWsl = process.platform === "win32" ? driveFromWslShare(given) : null;
+  const [file, data, drive] = await Promise.all([
+    real(given),
+    real(dataDir()),
+    viaWsl ? real(viaWsl) : Promise.resolve(null),
+  ]);
+  if (isInside(file, data) || (drive && isInside(drive, data))) {
+    throw new Error(DATA_FOLDER_REFUSAL);
+  }
 }
 
 /**
@@ -51,7 +82,7 @@ export async function refuseDataFolder(path: string): Promise<void> {
  */
 export function wslDataFolder(win: string = dataDir(), platform = process.platform): string | null {
   if (platform !== "win32") return null;
-  const m = resolve(win).match(/^([a-zA-Z]):[\\/](.*)$/);
+  const m = win32.resolve(win).match(/^([a-zA-Z]):[\\/](.*)$/);
   if (!m) return null;
   const rest = m[2].replace(/\\/g, "/").replace(/\/+$/, "");
   return `/mnt/${m[1].toLowerCase()}${rest ? `/${rest}` : ""}`;
