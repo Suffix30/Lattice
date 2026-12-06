@@ -1,10 +1,11 @@
 /**
- * A plain list of IP addresses → located hosts for the globe/map, geolocated offline.
- * No API key, no external service, no limits: every address is placed with the bundled
- * country database, so the list never leaves this machine. Bring IPs from anywhere
- * (a scan, a free lookup service, a scope file) and map them.
+ * A plain list of IP addresses → located hosts for the globe/map. Bring IPs from anywhere (a
+ * scan, a lookup service, a scope file) and map them. Each is placed to the city where the
+ * city database or an online lookup knows it (see place.ts), and to its country otherwise.
  */
-import { geolocate, isIp, jitter } from "@/lib/geo/geoip";
+import { cdnOf } from "@/lib/geo/cdn";
+import { isIp } from "@/lib/geo/geoip";
+import { placeAll, type FinePlacer } from "@/lib/geo/place";
 import type { GeoHost } from "@/lib/geo/types";
 
 const MAX_ENTRIES = 5000;
@@ -89,27 +90,38 @@ export function looksLikeIpList(text: string): boolean {
 
 export type IpListResult = { hosts: GeoHost[]; unplaceable: number; total: number };
 
-/** Geolocate a list of IPs offline and turn them into hosts for the map. */
-export async function geolocateIpList(entries: IpEntry[]): Promise<IpListResult> {
+/** Place a list of IPs and turn them into hosts for the map. */
+export async function geolocateIpList(
+  entries: IpEntry[],
+  fine?: FinePlacer,
+): Promise<IpListResult> {
+  const places = await placeAll(
+    entries.map((e) => e.ip),
+    fine,
+  );
   const hosts: GeoHost[] = [];
   let unplaceable = 0;
-  await Promise.all(
-    entries.map(async (e) => {
-      const loc = await geolocate(e.ip);
-      if (!loc) {
-        unplaceable += 1;
-        return;
-      }
-      hosts.push({
-        id: `geo:${e.ip}`,
-        ip: e.ip,
-        lat: jitter(e.ip, loc.lat),
-        lon: jitter(`${e.ip}x`, loc.lon),
-        label: e.label ?? e.ip,
-        country: loc.cc,
-        ports: e.ports.sort((a, b) => a - b),
-      });
-    }),
-  );
+  for (const e of entries) {
+    const p = places.get(e.ip);
+    if (!p) {
+      unplaceable += 1;
+      continue;
+    }
+    const cdn = cdnOf(e.ip, { ports: e.ports, org: p.org }) ?? undefined;
+    hosts.push({
+      id: `geo:${e.ip}`,
+      ip: e.ip,
+      lat: p.lat,
+      lon: p.lon,
+      label: e.label ?? e.ip,
+      ...(p.city ? { city: p.city } : {}),
+      ...(p.region ? { region: p.region } : {}),
+      country: p.cc,
+      ...(p.org ? { org: p.org } : {}),
+      precision: p.source === "country" ? "country" : "city",
+      ...(cdn ? { cdn } : {}),
+      ports: e.ports.sort((a, b) => a - b),
+    });
+  }
   return { hosts, unplaceable, total: entries.length };
 }

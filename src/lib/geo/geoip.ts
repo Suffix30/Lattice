@@ -4,8 +4,9 @@ import metaRaw from "@/lib/geo/ip-country-meta.json";
 import { isPrivate } from "@/lib/scan/target";
 
 /**
- * Offline IP → country-centroid lookup for IPv4 and IPv6. Country-level: a host lands at
- * its country's centre. Data: DB-IP IP-to-Country Lite (CC BY 4.0, https://db-ip.com).
+ * Offline IP → country-centroid lookup for IPv4 and IPv6, bundled with the page: the fallback
+ * for addresses the city database and online lookups don't place (see place.ts). A host lands
+ * at its country's centre. Data: DB-IP IP-to-Country Lite (CC BY 4.0, https://db-ip.com).
  * Each table loads on demand. IPv6 is matched on its top 64 bits (enough for country level).
  */
 export type IpLocation = { cc: string; lat: number; lon: number };

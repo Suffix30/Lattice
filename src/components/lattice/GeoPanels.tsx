@@ -181,6 +181,7 @@ export function GeoInspector({
   enrichBusy,
   onClose,
   onFocus,
+  origin,
 }: {
   host: GeoHost;
   width: number;
@@ -195,13 +196,18 @@ export function GeoInspector({
   enrichBusy: boolean;
   onClose: () => void;
   onFocus: () => void;
+  /** For a CDN address: the search for the real servers behind it. */
+  origin?: React.ReactNode;
 }) {
   const exposure = exposureOf(host.ports);
   const rows: Array<[string, string]> = [];
   if (host.ip !== host.label) rows.push(["Address", host.ip]);
   if (host.city) rows.push(["City", host.city]);
+  if (host.region) rows.push(["Region", host.region]);
   if (host.country) rows.push(["Country", host.country]);
   if (host.org) rows.push(["Org", host.org]);
+  if (host.cdn) rows.push(["CDN", host.cdn]);
+  if (host.originOf?.length) rows.push(["Real server of", host.originOf.join(", ")]);
   rows.push(["Ports", host.ports.join(", ") || "—"]);
 
   return (
@@ -217,7 +223,7 @@ export function GeoInspector({
           </p>
           <h2 className="font-display text-2xl leading-tight break-all text-fg">{host.label}</h2>
           <p className="mt-1 text-sm text-muted">
-            {[host.city, host.country].filter(Boolean).join(", ") || "Located"}
+            {[host.city, host.region, host.country].filter(Boolean).join(", ") || "Located"}
           </p>
         </div>
         <button
@@ -280,8 +286,17 @@ export function GeoInspector({
         >
           <Crosshair className="size-4" /> Fly to it
         </button>
+        {host.cdn && (
+          <p className="mt-3 rounded-lg border border-line px-3 py-2 text-xs text-pretty text-muted">
+            This address is on {host.cdn}&apos;s network: it shows where {host.cdn} answers, not
+            where the site runs.
+          </p>
+        )}
+        {host.cdn && origin}
         <p className="mt-2 text-xs text-pretty text-muted">
-          Location is approximate — usually the right city, sometimes off.
+          {host.precision === "country"
+            ? "Placed only to its country: download the city database under Data for the city."
+            : "Location is approximate: usually the right city, sometimes off."}
         </p>
       </div>
     </aside>

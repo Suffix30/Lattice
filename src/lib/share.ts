@@ -355,8 +355,12 @@ function readGeo(v: unknown): GeoHost | null {
     lon: v.lon,
     label: clean(v.label, 200),
     ...(isString(v.city) ? { city: clean(v.city, 100) } : {}),
+    ...(isString(v.region) ? { region: clean(v.region, 100) } : {}),
     ...(isString(v.country) ? { country: clean(v.country, 100) } : {}),
     ...(isString(v.org) ? { org: clean(v.org, 200) } : {}),
+    ...(v.precision === "city" || v.precision === "country" ? { precision: v.precision } : {}),
+    ...(isString(v.cdn) ? { cdn: clean(v.cdn, 60) } : {}),
+    ...(Array.isArray(v.originOf) ? { originOf: texts(v.originOf, 200, 16) } : {}),
     ports: ports(v.ports),
     ...(Array.isArray(v.notes) ? { notes: texts(v.notes, 200, 10) } : {}),
   };

@@ -100,8 +100,13 @@ export function combineGeo(base: GeoHost[], extra: GeoHost[]): GeoHost[] {
       ...(notes ? { notes } : {}),
       lookup,
       city: cur.city ?? h.city,
+      region: cur.region ?? h.region,
       country: cur.country ?? h.country,
       org: cur.org ?? h.org,
+      cdn: cur.cdn ?? h.cdn,
+      ...(cur.originOf || h.originOf
+        ? { originOf: [...new Set([...(cur.originOf ?? []), ...(h.originOf ?? [])])] }
+        : {}),
     });
   }
   return [...out.values()];

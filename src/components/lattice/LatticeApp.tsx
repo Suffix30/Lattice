@@ -34,6 +34,7 @@ import {
   HardDrive,
   CircleHelp,
   ChevronRight,
+  CloudOff,
 } from "lucide-react";
 import { parseScan } from "@/lib/graph/import";
 import { BbotFeed } from "@/lib/graph/bbot";
@@ -46,6 +47,9 @@ import { ExposurePanel } from "@/components/lattice/ExposurePanel";
 import { ScopeControl } from "@/components/lattice/ScopeControl";
 import { geolocate, isIp, jitter } from "@/lib/geo/geoip";
 import { geolocateOnline } from "@/lib/geo/online";
+import { locateAddresses } from "@/lib/geo/api";
+import type { FinePlacer } from "@/lib/geo/place";
+import { geoOnline, hideCdnSaved, setHideCdnSaved } from "@/lib/geo/prefs";
 import type { GeoHost } from "@/lib/geo/types";
 import { ImportSection } from "@/components/lattice/ImportSection";
 import { useFollow, type LiveOpts, type LiveResult } from "@/components/lattice/useFollow";
@@ -135,6 +139,9 @@ import { diagnostics, VERSION } from "@/lib/diagnostics";
 import { Projects } from "@/components/lattice/Projects";
 import { ReportMenu } from "@/components/lattice/ReportMenu";
 import { SavedData } from "@/components/lattice/SavedData";
+import { OriginFinder } from "@/components/lattice/OriginFinder";
+import { originTargets, type OriginReport } from "@/lib/geo/origin";
+import { Locations } from "@/components/lattice/Locations";
 import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
 import type { ProjectInfo } from "@/lib/project/projects.server";
 import {
@@ -420,6 +427,10 @@ export function LatticeApp() {
   const [view, setView] = useState<"graph" | "globe" | "map" | "table">("graph");
   const [geo, setGeo] = useState<GeoHost[]>([]);
   const [geoSelId, setGeoSelId] = useState<string | null>(null);
+  /** CDN and proxy addresses left off the globe and map (see cdn.ts). */
+  const [hideCdn, setHideCdn] = useState(hideCdnSaved);
+  /** The last search for the real servers behind this map's CDN names. */
+  const [originReport, setOriginReport] = useState<OriginReport | null>(null);
   const [spin, setSpin] = useState(true);
   const globeRef = useRef<GlobeHandle>(null);
   const mapViewRef = useRef<MapHandle>(null);
@@ -446,7 +457,8 @@ export function LatticeApp() {
             (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
           )
         : tv.timedGeo;
-    const base = hideOut ? inRadius.filter((h) => own(scope, h.ip) !== "out") : inRadius;
+    const inScope = hideOut ? inRadius.filter((h) => own(scope, h.ip) !== "out") : inRadius;
+    const base = hideCdn ? inScope.filter((h) => !h.cdn) : inScope;
     const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
     const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
     return base.map((h) => {
@@ -470,6 +482,7 @@ export function LatticeApp() {
     labels,
     scope,
     hideOut,
+    hideCdn,
     enrichment,
     diff,
     radiusOn,
@@ -486,6 +499,35 @@ export function LatticeApp() {
     geoSelRaw && own(labels, geoSelRaw.ip)
       ? { ...geoSelRaw, label: own(labels, geoSelRaw.ip)! }
       : geoSelRaw;
+  /** Places addresses to the city on Lattice's server (see city.server.ts). */
+  const finePlace: FinePlacer = async (ips) =>
+    (await locateAddresses({ data: { ips: ips.slice(0, 5000), online: geoOnline() } })).places;
+  /** Put the real servers a search found on the map, each saying which names it serves. */
+  function placeOrigins(report: OriginReport) {
+    setOriginReport(report);
+    const byIp = new Map<string, OriginReport["hits"]>();
+    for (const h of report.hits) byIp.set(h.ip, [...(byIp.get(h.ip) ?? []), h]);
+    if (!byIp.size) return;
+    const entries = [...byIp].map(([ip, hits]) => ({
+      ip,
+      ports: [],
+      label: `Real server of ${hits[0].name}`,
+    }));
+    void geolocateIpList(entries, finePlace).then(({ hosts }) => {
+      const found = hosts.map((h) => {
+        const hits = byIp.get(h.ip) ?? [];
+        return {
+          ...h,
+          originOf: [...new Set(hits.map((x) => x.name))],
+          notes: hits.map(
+            (x) =>
+              `Real server of ${x.name} (${x.score >= 4 ? "confirmed" : "likely"}): ${x.evidence.join(", and ")}.`,
+          ),
+        };
+      });
+      setGeo((cur) => combineGeo(cur, found));
+    });
+  }
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupNote, setLookupNote] = useState<string | null>(null);
   const focusGeo = (host: GeoHost) => {
@@ -515,6 +557,24 @@ export function LatticeApp() {
     setLookupNote(null);
     setLookupBusy(true);
     try {
+      const fine = (await finePlace([ip]).catch(() => null))?.[ip.toLowerCase()];
+      if (fine) {
+        plotHost({
+          id: `geo:${ip}`,
+          lookup: true,
+          ip,
+          lat: fine.lat,
+          lon: fine.lon,
+          label: ip,
+          city: fine.city,
+          region: fine.region,
+          country: fine.cc,
+          org: fine.org,
+          precision: "city",
+          ports: [],
+        });
+        return;
+      }
       const online = await geolocateOnline(ip);
       if (online) {
         plotHost({
@@ -1400,10 +1460,11 @@ export function LatticeApp() {
   /** Place a graph's public hosts on the globe and map, ignoring answers that came too late. */
   function locateGraph(next: GraphData, pickView: boolean) {
     const seq = ++geoSeqRef.current;
-    void geolocateGraph(next).then(({ hosts }) => {
+    void geolocateGraph(next, finePlace).then(({ hosts }) => {
       if (seq !== geoSeqRef.current) return;
       setGeo(hosts);
       if (pickView) {
+        setOriginReport(null);
         setGeoSelId(null);
         setView(hosts.length > 0 ? "map" : "graph");
       }
@@ -1681,7 +1742,7 @@ export function LatticeApp() {
         return false;
       }
       setImportNote(`Adding an IP list · placing ${entries.length} addresses…`);
-      void geolocateIpList(entries).then(({ hosts, total }) => {
+      void geolocateIpList(entries, finePlace).then(({ hosts, total }) => {
         placed(hosts);
         setImportNote(`Added an IP list · ${hosts.length} of ${total} placed`);
       });
@@ -1699,7 +1760,7 @@ export function LatticeApp() {
     setImportNote(
       `Added ${result.format === "nmap" ? "nmap XML" : "BBOT events"} · ${added.nodes} new nodes, ${added.links} new links`,
     );
-    void geolocateGraph(next).then(({ hosts }) => placed(hosts));
+    void geolocateGraph(next, finePlace).then(({ hosts }) => placed(hosts));
     return true;
   }
 
@@ -1858,7 +1919,7 @@ export function LatticeApp() {
       applyGraph(EMPTY_GRAPH);
       clearChanges();
       setImportNote(`IP list · placing ${entries.length} addresses…`);
-      void geolocateIpList(entries).then(({ hosts, unplaceable, total }) => {
+      void geolocateIpList(entries, finePlace).then(({ hosts, unplaceable, total }) => {
         setGeo(hosts);
         setGeoSelId(null);
         setView(hosts.length > 0 ? "map" : "graph");
@@ -2257,6 +2318,11 @@ export function LatticeApp() {
                   onClose={closeProject}
                   onLoadRun={(text) => mapText(text)}
                 />
+                <Locations
+                  onChanged={() => {
+                    if (graph.nodes.length) locateGraph(graph, false);
+                  }}
+                />
                 <SavedData
                   onDeleteHistory={(key) => {
                     clearSnapshots(key);
@@ -2388,6 +2454,23 @@ export function LatticeApp() {
                 onClick={() => setHideOut((v) => !v)}
               >
                 <Filter className="size-4" />
+              </ToolButton>
+            )}
+            {worldView && geo.some((h) => h.cdn) && (
+              <ToolButton
+                label={hideCdn ? "CDN hidden" : "CDN"}
+                title={
+                  hideCdn
+                    ? "Show CDN and proxy addresses again"
+                    : "Hide CDN and proxy addresses: they sit at the provider's edge, not where the site runs"
+                }
+                pressed={hideCdn}
+                onClick={() => {
+                  setHideCdn((v) => !v);
+                  setHideCdnSaved(!hideCdn);
+                }}
+              >
+                <CloudOff className="size-4" />
               </ToolButton>
             )}
             {(graph.nodes.length > 0 || geo.length > 0) && (
@@ -2698,6 +2781,19 @@ export function LatticeApp() {
                 enrichBusy={enrichBusy === geoSel.ip}
                 onClose={() => setGeoSelId(null)}
                 onFocus={() => focusGeo(geoSel)}
+                origin={
+                  geoSel.cdn ? (
+                    <OriginFinder
+                      targets={originTargets(graph)}
+                      report={originReport}
+                      onReport={placeOrigins}
+                      onShow={(ip) => {
+                        const h = geo.find((x) => x.ip === ip);
+                        if (h) focusGeo(h);
+                      }}
+                    />
+                  ) : undefined
+                }
               />
             ) : (
               selected && (

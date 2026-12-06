@@ -1,12 +1,20 @@
 import { hostRows } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 import { isPrivate } from "@/lib/scan/target";
-import { geolocate, jitter } from "@/lib/geo/geoip";
+import { cdnOf } from "@/lib/geo/cdn";
+import { placeAll, type FinePlacer } from "@/lib/geo/place";
 import type { GeoHost } from "@/lib/geo/types";
 
 const IPV4 = /\b(\d{1,3}(?:\.\d{1,3}){3})\b/;
 
-type HostLite = { ip: string; label: string; ports: Set<number> };
+type HostLite = {
+  ip: string;
+  label: string;
+  ports: Set<number>;
+  /** BBOT's tags on the address and the names on it, for telling a CDN's address (see cdn.ts). */
+  tags: Set<string>;
+  cdn?: string;
+};
 
 /** The public IPv4 a node is about, from its Address/Host fact or its label. */
 function ipOf(facts: { k: string; v: string }[], label: string): string | null {
@@ -31,26 +39,29 @@ export function publicHosts(graph: GraphData): HostLite[] {
   const rows = hostRows(graph);
   const byAddress = new Map(rows.map((r) => [r.address, r]));
   const byIp = new Map<string, HostLite>();
-  const add = (ip: string, label: string, ports: number[]) => {
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const add = (ip: string, label: string, ports: number[], tags?: string[]) => {
     if (isPrivate(ip)) return;
-    const cur = byIp.get(ip) ?? byIp.set(ip, { ip, label: ip, ports: new Set() }).get(ip)!;
+    const cur =
+      byIp.get(ip) ?? byIp.set(ip, { ip, label: ip, ports: new Set(), tags: new Set() }).get(ip)!;
     for (const p of ports) cur.ports.add(p);
+    for (const t of tags ?? []) cur.tags.add(t);
     if (cur.label === cur.ip && label && label !== ip) cur.label = label;
   };
-  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  const tagsOf = (id: string) => nodeById.get(id)?.tags;
   for (const r of rows) {
-    if (r.isIp && IPV4.test(r.address)) {
-      add(r.address, r.label, r.ports);
+    if (r.isIp) {
+      add(r.address, r.label, r.ports, tagsOf(r.id));
       for (const name of r.names) {
         const named = byAddress.get(name);
-        if (named) add(r.address, named.label, named.ports);
+        if (named) add(r.address, named.label, named.ports, tagsOf(named.id));
       }
     } else {
       const node = nodeById.get(r.id);
       const ip = node ? ipOf(node.facts, "") : null;
-      if (ip) add(ip, r.label, r.ports);
+      if (ip) add(ip, r.label, r.ports, node?.tags);
       // The addresses BBOT resolved the name to, when it sent no event for them.
-      for (const a of node ? resolvedOf(node.facts) : []) add(a, r.label, r.ports);
+      for (const a of node ? resolvedOf(node.facts) : []) add(a, r.label, r.ports, node?.tags);
     }
   }
   // Anything else that names a public address (a web page on a bare address, say) still puts
@@ -60,7 +71,9 @@ export function publicHosts(graph: GraphData): HostLite[] {
     const ip = ipOf(n.facts, n.label);
     if (ip && !byIp.has(ip)) add(ip, ip, []);
   }
-  return [...byIp.values()];
+  const out = [...byIp.values()];
+  for (const h of out) h.cdn = cdnOf(h.ip, { tags: [...h.tags], ports: h.ports }) ?? undefined;
+  return out;
 }
 
 export type GeoResult = {
@@ -69,28 +82,39 @@ export type GeoResult = {
   unplaceable: number;
 };
 
-/** Turn a scan's graph into located hosts for the globe/map. */
-export async function geolocateGraph(graph: GraphData): Promise<GeoResult> {
+/**
+ * Turn a scan's graph into located hosts for the globe/map: to the city where `fine` (the
+ * server's city database and online lookups) places them, to the country otherwise.
+ */
+export async function geolocateGraph(graph: GraphData, fine?: FinePlacer): Promise<GeoResult> {
   const hosts = publicHosts(graph);
+  const places = await placeAll(
+    hosts.map((h) => h.ip),
+    fine,
+  );
   const out: GeoHost[] = [];
   let unplaceable = 0;
-  await Promise.all(
-    hosts.map(async (h) => {
-      const loc = await geolocate(h.ip);
-      if (!loc) {
-        unplaceable += 1;
-        return;
-      }
-      out.push({
-        id: `geo:${h.ip}`,
-        ip: h.ip,
-        lat: jitter(h.ip, loc.lat),
-        lon: jitter(`${h.ip}x`, loc.lon),
-        label: h.label,
-        country: loc.cc,
-        ports: [...h.ports].sort((a, b) => a - b),
-      });
-    }),
-  );
+  for (const h of hosts) {
+    const p = places.get(h.ip);
+    if (!p) {
+      unplaceable += 1;
+      continue;
+    }
+    const cdn = h.cdn ?? cdnOf(h.ip, { ports: h.ports, org: p.org }) ?? undefined;
+    out.push({
+      id: `geo:${h.ip}`,
+      ip: h.ip,
+      lat: p.lat,
+      lon: p.lon,
+      label: h.label,
+      ...(p.city ? { city: p.city } : {}),
+      ...(p.region ? { region: p.region } : {}),
+      country: p.cc,
+      ...(p.org ? { org: p.org } : {}),
+      precision: p.source === "country" ? "country" : "city",
+      ...(cdn ? { cdn } : {}),
+      ports: [...h.ports].sort((a, b) => a - b),
+    });
+  }
   return { hosts: out, unplaceable };
 }

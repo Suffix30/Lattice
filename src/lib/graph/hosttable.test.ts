@@ -101,7 +101,7 @@ describe("the host table", () => {
 
   it("places an address on the map with the ports of the names that resolve to it", () => {
     expect(publicHosts(bbot())).toEqual([
-      { ip: "203.0.113.5", label: "www.example.com", ports: new Set([22, 443]) },
+      { ip: "203.0.113.5", label: "www.example.com", ports: new Set([22, 443]), tags: new Set() },
     ]);
   });
 

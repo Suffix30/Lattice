@@ -230,12 +230,12 @@ function applyData(world: GlobeInstance, hosts: GeoHost[], clustered: boolean) {
 }
 
 function tooltip(h: GeoHost): string {
-  const where = [h.city, h.country].filter(Boolean).join(", ");
+  const where = [h.city, h.region, h.country].filter(Boolean).join(", ");
   const note = h.notes?.[0] ? `<div style="color:#ff5a6a">${esc(h.notes[0])}</div>` : "";
   return `
     <div style="font:12px 'Outfit Variable',sans-serif;color:#ebe6dc;background:#0c1419;border:1px solid #1a3334;border-radius:10px;padding:8px 10px;max-width:220px">
       <div style="font-weight:600">${esc(h.label)}</div>
-      <div style="color:#8e9288">${esc(where)}${h.org ? " · " + esc(h.org) : ""}</div>
+      <div style="color:#8e9288">${esc(where)}${h.org ? " · " + esc(h.org) : ""}${h.cdn ? " · " + esc(h.cdn) + " edge" : ""}</div>
       <div style="color:#8e9288">Ports: ${h.ports.join(", ") || "—"}</div>
       ${note}
     </div>`;

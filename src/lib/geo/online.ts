@@ -1,8 +1,8 @@
 /**
- * City-level IP geolocation for a single, user-chosen lookup. Uses the free ipwho.is
- * service, so it makes one request to that service with the IP being looked up. Only ever
- * called from an explicit action (the lookup button, "Locate my connection") — never for
- * bulk scan or import data, which is geolocated offline so it stays on your machine.
+ * City-level IP geolocation for a single, user-chosen lookup, from the page: the free ipwho.is
+ * service, with the IP being looked up. Only called from an explicit action (the lookup
+ * button, "Locate my connection"), and for a lookup only after Lattice's own city database and
+ * online lookups (see city.server.ts) couldn't place the address. Scan data is placed there.
  */
 import { isPublicIp } from "@/lib/scan/target";
 

@@ -739,7 +739,7 @@ function toNode(id: string, row: Parsed): GraphNode {
   }
   if (row.event.discovery_context) push("Context", clip(row.event.discovery_context, 180));
   if (type === "DNS_NAME") push("Addresses", addressesOf(row.event.resolved_hosts).join(", "));
-  const tags = (row.event.tags ?? []).map((tag) => tag.toLowerCase()).slice(0, 12);
+  const tags = keptTags([], row.event.tags);
   return {
     id,
     label: clip(label, 42),
@@ -781,10 +781,19 @@ function merge(node: GraphNode, row: Parsed): void {
       else node.facts.push(fact);
     }
   }
-  for (const tag of row.event.tags ?? []) {
-    const value = tag.toLowerCase();
-    if (!node.tags.includes(value) && node.tags.length < 12) node.tags.push(value);
-  }
+  node.tags = keptTags(node.tags, row.event.tags);
+}
+
+/** Most tags kept on one node. */
+const MAX_TAGS = 16;
+/** Tags that decide what Lattice does with a host, kept before any other. */
+const KEY_TAGS = new Set(["in-scope", "target", "affiliate"]);
+
+/** A node's tags with an event's added: lower case, no repeats, the deciding ones first. */
+function keptTags(have: string[], more: string[] | undefined): string[] {
+  const all = [...new Set([...have, ...(more ?? []).map((tag) => tag.toLowerCase())])];
+  const key = all.filter((tag) => KEY_TAGS.has(tag) || /^(cdn|waf)-/.test(tag));
+  return [...new Set([...key, ...all])].slice(0, MAX_TAGS);
 }
 
 /** The BBOT event type a node was drawn from, from its Type fact. */

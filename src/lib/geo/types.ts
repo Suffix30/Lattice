@@ -1,3 +1,14 @@
+/** Where an address is, from the city database or an online lookup (see city.server.ts). */
+export type Place = {
+  lat: number;
+  lon: number;
+  cc?: string;
+  city?: string;
+  region?: string;
+  org?: string;
+  source: "city" | "online";
+};
+
 /** A host placed on the globe. Location comes from the imported data (GeoIP), not from Lattice. */
 export type GeoHost = {
   id: string;
@@ -7,8 +18,18 @@ export type GeoHost = {
   lon: number;
   label: string;
   city?: string;
+  region?: string;
   country?: string;
   org?: string;
+  /** How finely it is placed: to the city, or only to its country (the bundled table). */
+  precision?: "city" | "country";
+  /**
+   * The CDN or proxy the address belongs to (Cloudflare, Akamai…): its place is the provider's
+   * edge, not where the site runs.
+   */
+  cdn?: string;
+  /** For an address found as a CDN site's real server: the names it serves. */
+  originOf?: string[];
   ports: number[];
   /** Short notes shown in the tooltip, e.g. "Open RTSP camera". */
   notes?: string[];
