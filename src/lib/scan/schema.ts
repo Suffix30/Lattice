@@ -3,7 +3,14 @@
  * watch settings in config.json, and again inside the runner before anything starts.
  */
 import { z } from "zod";
-import { BBOT_PRESETS, NMAP_PROFILES, type BbotPreset, type NmapProfile } from "@/lib/scan/types";
+import {
+  BBOT_PRESETS,
+  NMAP_PROFILES,
+  NMAP_TIMING,
+  type BbotPreset,
+  type NmapProfile,
+  type NmapTiming,
+} from "@/lib/scan/types";
 
 export const LOCATION_ID = /^(local|wsl:[\w.-]{1,64}|vbox:[0-9a-f-]{36})$/i;
 export const SSH_USER = /^[a-z_][a-z0-9_.-]{0,31}$/i;
@@ -17,6 +24,11 @@ export const sshUser = z.string().regex(SSH_USER);
 export const engine = z.enum(["builtin", "nmap", "bbot"]);
 export const nmapProfile = z.enum(Object.keys(NMAP_PROFILES) as [NmapProfile, ...NmapProfile[]]);
 export const bbotPreset = z.enum(Object.keys(BBOT_PRESETS) as [BbotPreset, ...BbotPreset[]]);
+export const nmapTiming = z.enum(Object.keys(NMAP_TIMING) as [NmapTiming, ...NmapTiming[]]);
+/** Ports as typed ("22,80,8000-8100"); parsePorts decides whether they are ports. */
+export const portsText = z.string().max(200);
+/** Skip entries as typed, separated by commas or spaces; the runner checks each one. */
+export const skipText = z.string().max(4000);
 /** A target as typed; parseTarget decides whether it is one. */
 export const targetText = z.string().min(1).max(260);
 
@@ -28,6 +40,11 @@ export const startSchema = z.object({
   authorized: z.boolean(),
   nmapProfile: nmapProfile.optional(),
   bbotPreset: bbotPreset.optional(),
+  ports: portsText.optional(),
+  timing: nmapTiming.optional(),
+  skip: skipText.optional(),
+  iface: z.string().regex(INTERFACE).optional(),
+  auto: z.boolean().optional(),
 });
 
 /** What the runner's internal launch takes: a request's fields, plus what only watches set. */
@@ -53,7 +70,10 @@ export const launchSchema = z.object({
     .optional(),
   /** For This PC on Windows: the WSL distro a Linux-only tool runs through. */
   via: z.string().regex(DISTRO).optional(),
-  /** Addresses and ranges nmap leaves out (`--exclude`). */
+  /** nmap: ports to scan instead of the profile's, and a slower timing. */
+  ports: portsText.optional(),
+  timing: nmapTiming.optional(),
+  /** Addresses and ranges nmap and the built-in scanner leave out (nmap's `--exclude`). */
   exclude: z.array(targetText).max(200).optional(),
   /** Network interface nmap must send from (`-e`). */
   iface: z.string().regex(INTERFACE).optional(),

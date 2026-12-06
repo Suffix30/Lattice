@@ -69,6 +69,8 @@ export type RunnerInfo =
       jobs: JobView[];
       /** Watch runs going now: shown as one line, never drawn or saved by the page. */
       watchRuns: WatchRunView[];
+      /** Lattice was started with a scope file (LATTICE_SCOPE): hand scans stay inside it. */
+      scopeLock: boolean;
     };
 
 export type WatchRunView = { location: string; watch: string; startedAt: number };
@@ -83,6 +85,13 @@ export const NMAP_PROFILES = {
   },
 } as const;
 export type NmapProfile = keyof typeof NMAP_PROFILES;
+
+/** Slower than the profiles' own -T4, for a program with a rate limit. */
+export const NMAP_TIMING = {
+  normal: { label: "Normal (T3)", flag: "-T3" },
+  polite: { label: "Polite (T2, slower)", flag: "-T2" },
+} as const;
+export type NmapTiming = keyof typeof NMAP_TIMING;
 
 export const BBOT_PRESETS = {
   "subdomain-enum": { label: "Subdomains", presets: ["subdomain-enum"] },
@@ -100,6 +109,53 @@ export type StartInput = {
   authorized: boolean;
   nmapProfile?: NmapProfile;
   bbotPreset?: BbotPreset;
+  /** nmap: ports to scan instead of the profile's, such as "22,80,8000-8100". */
+  ports?: string;
+  /** nmap: a slower timing than the profile's own. */
+  timing?: NmapTiming;
+  /** Addresses, ranges (nmap, built-in) or names (BBOT) to leave alone, as typed. */
+  skip?: string;
+  /** Only scan through this network interface (a VPN). */
+  iface?: string;
+  /** Started by the Run panel's Monitor timer, not by a click: for the run log. */
+  auto?: boolean;
+};
+
+/** What the Run panel shows under Start: the command, and what the scope file says. */
+export type StartPreview =
+  | {
+      ok: true;
+      /** The command as Lattice will run it, and where. */
+      command: string;
+      where: string;
+      scope: ScopeNote;
+    }
+  | { ok: false; reason: string; scope: ScopeNote };
+
+/** Whether the scope file (LATTICE_SCOPE) decides this target. */
+export type ScopeNote =
+  | { lock: false }
+  | { lock: true; covered: true; rule: string }
+  | { lock: true; covered: false; refused: boolean; reason: string };
+
+/** One scan Lattice started, kept in the run log. */
+export type RunLogEntry = {
+  id: string;
+  startedAt: number;
+  endedAt?: number;
+  /** You, the Run panel's Monitor timer, or a scan watch. */
+  by: "you" | "monitor" | "watch";
+  watch?: string;
+  engine: Engine;
+  command: string;
+  location: string;
+  /** The networks the scan could leave from, and the one it was pinned to, if any. */
+  from: string;
+  target: string;
+  /** "interrupted" is a scan Lattice never saw end (it was stopped or crashed). */
+  result: "running" | "done" | "failed" | "stopped" | "interrupted";
+  reason?: string;
+  events?: number;
 };
 
 export type JobState = "running" | "done" | "failed" | "stopped";

@@ -4,7 +4,7 @@
  * wherever the scan should come from: this PC, a WSL distro, or a VM over SSH.
  * Lattice pipes this file to `node --input-type=module - '<json>'` on that machine.
  *
- * Input (argv[2]): {"target":{"kind":"ip"|"cidr"|"host","value":"...","base"?,"prefix"?,"private":bool}}
+ * Input (argv[2]): {"target":{"kind":"ip"|"cidr"|"host","value":"...","base"?,"prefix"?,"private":bool},"skip"?:["192.0.2.1","192.0.2.0/30"]}
  * Output (stdout, one per line): BBOT-shaped JSON events, "@log <text>", "@progress <0..1>".
  * Needs only Node.js 18+ and the system ping command. SIGINT/SIGTERM stop it early.
  */
@@ -91,6 +91,17 @@ export async function runBuiltin(target, hooks) {
     addresses = [target.value];
   } else {
     addresses = hostsIn(target.base, target.prefix);
+  }
+  // Addresses the person asked to leave alone are never contacted.
+  const skipped = skipRanges(hooks.skip);
+  if (skipped.length) {
+    const before = addresses.length;
+    addresses = addresses.filter(
+      (ip) => !skipped.some((r) => toInt(ip) >= r.first && toInt(ip) <= r.last),
+    );
+    if (before !== addresses.length)
+      log(`Leaving out ${before - addresses.length} addresses you asked to skip`);
+    if (!addresses.length) throw new Error("Every address in that target is on the skip list.");
   }
   if (signal.aborted) return;
   // 2. Which addresses are alive. A single address is always checked for ports, but it only
@@ -511,6 +522,20 @@ function toInt(ip) {
 function fromInt(n) {
   return [24, 16, 8, 0].map((s) => Math.floor(n / 2 ** s) % 256).join(".");
 }
+/** Skip entries (addresses and ranges, IPv4) as first/last numbers. Anything else is ignored. */
+function skipRanges(list) {
+  const out = [];
+  for (const text of Array.isArray(list) ? list : []) {
+    const m = String(text).match(/^(\d{1,3}(?:\.\d{1,3}){3})(?:\/(\d{1,2}))?$/);
+    if (!m) continue;
+    const prefix = m[2] == null ? 32 : Number(m[2]);
+    if (prefix > 32) continue;
+    const size = 2 ** (32 - prefix);
+    const first = Math.floor(toInt(m[1]) / size) * size;
+    out.push({ first, last: first + size - 1 });
+  }
+  return out;
+}
 /** Usable host addresses in a range (skips network and broadcast for /30 and wider). */
 function hostsIn(base, prefix) {
   const start = toInt(base);
@@ -556,6 +581,7 @@ async function main() {
       emit: (event) => write(JSON.stringify(event)),
       log: (text) => write("@log " + text.replace(/\s+/g, " ")),
       progress: (p) => write("@progress " + p.toFixed(3)),
+      skip: input.skip,
     });
   } catch (err) {
     write("@error " + (err instanceof Error ? err.message : String(err)));

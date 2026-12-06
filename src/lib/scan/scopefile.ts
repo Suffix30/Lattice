@@ -102,12 +102,14 @@ export function checkScope(
   target: Target,
   engine: Engine,
   scope: ScopeFile | null,
+  /** What is being checked, for the messages: a watch's run, or a scan started by hand. */
+  what: "watch" | "scan" = "watch",
 ): ScopeVerdict & { blacklist?: string[] } {
   if (target.private) return { ok: true, rule: "private or loopback address" };
   if (!scope) {
     return {
       ok: false,
-      reason: `${target.value} is a public target, and Lattice was started without a scope file (LATTICE_SCOPE). A watch can only scan public targets listed there.`,
+      reason: `${target.value} is a public target, and Lattice was started without a scope file (LATTICE_SCOPE). A ${what} can only scan public targets listed there.`,
     };
   }
   if (scope.problems.length) {
@@ -128,14 +130,14 @@ export function checkScope(
     if (none) {
       return {
         ok: false,
-        reason: `A BBOT watch on ${name} scans the names under it, and those are excluded by ${quote(none)}.`,
+        reason: `A BBOT ${what} on ${name} scans the names under it, and those are excluded by ${quote(none)}.`,
       };
     }
     const below = includes.find((r) => coversBelow(r, name));
     if (!below) {
       return {
         ok: false,
-        reason: `A BBOT watch on ${name} also scans the names under it, and the scope file allows only ${quote(self)}. Add "*.${name}" to allow them.`,
+        reason: `A BBOT ${what} on ${name} also scans the names under it, and the scope file allows only ${quote(self)}. Add "*.${name}" to allow them.`,
       };
     }
     const blacklist = excludes.map((r) => excludedBelow(r, name)).filter((n): n is string => !!n);

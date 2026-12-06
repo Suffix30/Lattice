@@ -21,18 +21,29 @@ import { randomBytes } from "node:crypto";
 import { MIN_PREFIX, parseTarget, type Target } from "@/lib/scan/target";
 import { launchSchema, type LaunchInput } from "@/lib/scan/schema";
 import { checkScope } from "@/lib/scan/scopefile";
-import { loadScope } from "@/lib/scan/scopefile.server";
+import { loadScope, scopePath } from "@/lib/scan/scopefile.server";
+import {
+  bbotArgs,
+  checkSkip,
+  nmapArgs,
+  parsePorts,
+  showCommand,
+  skipCoversTarget,
+} from "@/lib/scan/command";
+import { logEnd, logStart, readRunLog } from "@/lib/scan/runlog.server";
 import { MONITOR_OFF, monitorOff, SCAN_OFF, scanOff } from "@/lib/scan/switches";
 import { z } from "zod";
 import {
-  BBOT_PRESETS,
-  NMAP_PROFILES,
   type Engine,
   type JobView,
   type LocationDetail,
+  type RunLogEntry,
   type RunnerInfo,
+  type ScanLocation,
+  type ScopeNote,
   type SshKeyInfo,
   type StartInput,
+  type StartPreview,
 } from "@/lib/scan/types";
 
 /** Characters of output kept per job. BBOT events Lattice never draws aren't kept at all. */
@@ -80,6 +91,8 @@ export type JobEnd = {
 };
 
 type Job = JobView & {
+  /** The run log's line for this scan; its end is added when the scan ends. */
+  logged?: boolean;
   chunks: string[];
   size: number;
   stop?: () => Promise<void>;
@@ -114,6 +127,7 @@ export async function runnerInfo(force = false): Promise<RunnerInfo> {
         watch: j.watchName ?? "A watch",
         startedAt: j.startedAt,
       })),
+    scopeLock: scopePath() != null,
   };
 }
 
@@ -153,7 +167,8 @@ function outputSince(job: Job, since: number): string {
  * characters, so a running scan can be drawn as it goes without resending everything.
  */
 function view(job: Job, withOutput: boolean, since?: number): JobView {
-  const { chunks, size, stop, timer, ...rest } = job;
+  const { chunks, size, stop, timer, logged, ...rest } = job;
+  void logged;
   void chunks;
   void stop;
   void timer;
@@ -200,6 +215,16 @@ function finish(job: Job, state: "done" | "failed" | "stopped", error?: string) 
   if (error) job.error = error;
   if (job.timer) clearTimeout(job.timer);
   job.stop = undefined;
+  if (job.logged) {
+    void logEnd({
+      id: job.id,
+      endedAt: job.endedAt,
+      result: job.endReason === "interrupted" ? "interrupted" : state,
+      reason:
+        job.error ?? (job.endReason && job.endReason !== "exited" ? job.endReason : undefined),
+      events: job.events,
+    });
+  }
   const onEnd = job.onEnd;
   job.onEnd = undefined;
   if (onEnd) {
@@ -266,6 +291,10 @@ export type LaunchOpts = {
   onEnd?: (end: JobEnd) => void;
   /** The run's marker (see launchAt); one is made when absent. */
   marker?: string;
+  /** A hand scan: whether the person ticked the permission box. A scope-file rule can stand in. */
+  permission?: boolean;
+  /** Who started it, for the run log. Watches are always "watch". */
+  by?: "you" | "monitor";
   /**
    * Called and awaited just before the scanner starts, with where it will really run (a This
    * PC tool runs in a WSL distro): a watch writes this down first, so a scanner orphaned by a
@@ -279,6 +308,127 @@ export type LaunchOpts = {
 /** Extra time the location's own limit allows past Lattice's, so Lattice's stop comes first. */
 const LOCATION_GRACE_SEC = 60;
 
+/** The request from the Run panel. Who may call it was checked in src/start.ts. */
+export async function startJob(input: StartInput): Promise<JobView> {
+  return launch(handInput(input), {
+    origin: "hand",
+    permission: input.authorized,
+    by: input.auto ? "monitor" : "you",
+  });
+}
+
+/** The Run panel's request as the runner's own launch input. */
+function handInput(input: StartInput): LaunchInput {
+  const skip = checkSkip(input.engine, input.skip);
+  if (!skip.ok) throw new Error(skip.error);
+  return {
+    location: input.location,
+    sshUser: input.sshUser,
+    engine: input.engine,
+    targets: [input.target],
+    nmapProfile: input.nmapProfile,
+    bbotPreset: input.bbotPreset,
+    ports: input.ports?.trim() ? input.ports : undefined,
+    timing: input.timing,
+    exclude: skip.exclude.length ? skip.exclude : undefined,
+    blacklist: skip.blacklist.length ? skip.blacklist : undefined,
+    iface: input.iface,
+  };
+}
+
+/**
+ * What the Run panel shows under Start: the command that would run and where, and what the
+ * scope file (LATTICE_SCOPE) says about the target. Nothing is started.
+ */
+export async function previewJob(input: Omit<StartInput, "authorized">): Promise<StartPreview> {
+  let scope: ScopeNote = { lock: false };
+  try {
+    const launchInput = handInput({ ...input, authorized: true });
+    scope = await scopeNote(launchInput);
+    const p = await plan(launchInput, { origin: "hand", cached: true });
+    return {
+      ok: true,
+      command: p.display,
+      where: p.viaDistro ? `${p.loc.label} (via ${p.viaDistro}, WSL)` : p.loc.label,
+      scope,
+    };
+  } catch (e) {
+    return { ok: false, reason: zodMessage(e), scope };
+  }
+}
+
+/** What the scope file says about a hand scan's targets, when Lattice was started with one. */
+async function scopeNote(input: LaunchInput): Promise<ScopeNote> {
+  if (!scopePath()) return { lock: false };
+  const targets = input.targets.map(parseTarget);
+  const bad = targets.find((t) => !t.ok);
+  // A target that isn't one is refused for that reason, not for the scope file.
+  if (bad && !bad.ok) return { lock: true, covered: false, refused: false, reason: bad.error };
+  const verdict = await checkAgainst(
+    targets.flatMap((t) => (t.ok ? [t.target] : [])),
+    input.engine,
+    "scan",
+  );
+  return verdict.ok
+    ? verdict.rule
+      ? { lock: true, covered: true, rule: verdict.rule }
+      : {
+          lock: true,
+          covered: false,
+          refused: false,
+          reason: "Private and local targets are always allowed.",
+        }
+    : { lock: true, covered: false, refused: true, reason: verdict.reason };
+}
+
+type ScopeVerdictAll =
+  { ok: true; rule?: string; blacklist: string[] } | { ok: false; reason: string };
+
+/**
+ * Every target against the scope file. `rule` is set only when the file's own rules cover
+ * every target (a private or local target is allowed whatever the file says, so no rule).
+ */
+async function checkAgainst(
+  targets: Target[],
+  engine: Engine,
+  what: "scan" | "watch",
+): Promise<ScopeVerdictAll> {
+  const scope = await loadScope();
+  const rules: string[] = [];
+  const blacklist: string[] = [];
+  let covered = targets.length > 0;
+  for (const target of targets) {
+    const verdict = checkScope(target, engine, scope, what);
+    if (!verdict.ok) return { ok: false, reason: verdict.reason };
+    blacklist.push(...(verdict.blacklist ?? []));
+    if (target.private) covered = false;
+    else rules.push(verdict.rule);
+  }
+  return { ok: true, rule: covered ? rules.join("; ") : undefined, blacklist };
+}
+
+/** Everything a scan needs, decided and checked, before anything starts. */
+type Plan = {
+  input: LaunchInput;
+  targets: Target[];
+  blacklist: Set<string>;
+  loc: ScanLocation;
+  viaDistro?: string;
+  /** Where the packets leave from. */
+  sendsFrom: { id: string; sshUser?: string; label: string };
+  /** The networks there, for the run log. */
+  networks: string;
+  cmd: string;
+  args: string[];
+  stdin?: string;
+  /** The command as one line to read. */
+  display: string;
+  timeLimit: number;
+  marker: string;
+  /** The scope file's rule that covers the target, when it does (see checkAgainst). */
+  scopeRule?: string;
+};
+
 function zodMessage(e: unknown): string {
   if (e instanceof z.ZodError) {
     const first = e.issues[0];
@@ -287,28 +437,13 @@ function zodMessage(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
-/** The request from the Run panel. Who may call it was checked in src/start.ts. */
-export async function startJob(input: StartInput): Promise<JobView> {
-  if (!input.authorized)
-    throw new Error("Confirm that you own this target or have permission to scan it.");
-  return launch(
-    {
-      location: input.location,
-      sshUser: input.sshUser,
-      engine: input.engine,
-      targets: [input.target],
-      nmapProfile: input.nmapProfile,
-      bbotPreset: input.bbotPreset,
-    },
-    { origin: "hand" },
-  );
-}
-
-/**
- * Start a scan. Everything a request is checked for is checked again here, whoever asks: a
- * watch's settings come from a file on disk and get no lighter treatment than the page.
- */
-export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobView> {
+async function plan(
+  raw: LaunchInput,
+  opts: Pick<LaunchOpts, "origin" | "watchId" | "marker" | "permission"> & {
+    /** For a preview: a network list from a moment ago will do, so typing doesn't probe the location. */
+    cached?: boolean;
+  },
+): Promise<Plan> {
   if (scanOff()) throw new Error(SCAN_OFF);
   if (opts.origin === "watch" && monitorOff()) throw new Error(MONITOR_OFF);
   if (opts.origin === "watch" && !(opts.watchId && /^[a-f0-9]{16}$/.test(opts.watchId)))
@@ -335,26 +470,49 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   }
   if (input.engine === "builtin" && targets.length > 1)
     throw new Error("The built-in scanner takes one target per scan.");
-  // Only nmap takes an exclusion list, and only addresses and ranges.
+  // nmap and the built-in scanner take a list of addresses and ranges to leave out.
   const exclusions: string[] = [];
   for (const text of input.exclude ?? []) {
-    if (input.engine !== "nmap") throw new Error("Only nmap takes an exclusion list.");
+    if (input.engine === "bbot")
+      throw new Error("BBOT takes names to skip, not an exclusion list of addresses.");
     const parsed = parseTarget(text);
     if (!parsed.ok || parsed.target.kind === "host")
       throw new Error(`${text.slice(0, 80)}: leave out an address or a range.`);
     if (!exclusions.includes(parsed.target.value)) exclusions.push(parsed.target.value);
   }
-
-  // A watch on a public target must be wholly inside the scope file, checked at every run.
-  const blacklist = new Set(input.blacklist ?? []);
-  if (opts.origin === "watch") {
-    const scope = await loadScope();
-    for (const target of targets) {
-      const verdict = checkScope(target, input.engine, scope);
-      if (!verdict.ok) throw new Error(verdict.reason);
-      for (const name of verdict.blacklist ?? []) blacklist.add(name);
-    }
+  for (const target of targets) {
+    if (skipCoversTarget(target, exclusions))
+      throw new Error(
+        `Everything in ${target.value} is on the skip list, so there is nothing to scan.`,
+      );
   }
+  // Ports and a slower speed are nmap's.
+  let ports: string | undefined;
+  if (input.ports != null || input.timing != null) {
+    if (input.engine !== "nmap") throw new Error("Ports and speed are only for nmap scans.");
+  }
+  if (input.ports != null) {
+    const checked = parsePorts(input.ports);
+    if (!checked.ok) throw new Error(checked.error);
+    ports = checked.value;
+  }
+
+  // A scan that must stay inside the scope file: every watch, and a scan started by hand
+  // whenever Lattice was started with one. A hand scan the file covers needs no tick.
+  const blacklist = new Set(input.blacklist ?? []);
+  let scopeRule: string | undefined;
+  if (opts.origin === "watch" || scopePath()) {
+    const verdict = await checkAgainst(
+      targets,
+      input.engine,
+      opts.origin === "watch" ? "watch" : "scan",
+    );
+    if (!verdict.ok) throw new Error(verdict.reason);
+    for (const name of verdict.blacklist) blacklist.add(name);
+    scopeRule = verdict.rule;
+  }
+  if (opts.permission === false && !scopeRule)
+    throw new Error("Confirm that you own this target or have permission to scan it.");
 
   const loc = await findLocation(input.location);
   // A watch run gives way to a scan started by hand; anything else holds the location.
@@ -396,20 +554,32 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     viaDistro = loc.kind === "local" ? tool.via : undefined;
   }
   if (viaDistro) sendsFrom = { id: `wsl:${viaDistro}`, label: viaDistro };
-  // A required network interface must be there, with an address, when the run starts.
+  // A required network interface must be there, with an address, when the run starts. The
+  // networks are also what the run log says the scan could leave from.
+  const now = await locationDetail(
+    sendsFrom.id,
+    sendsFrom.sshUser,
+    Boolean(input.iface) && !opts.cached,
+  );
   if (input.iface) {
-    const now = await locationDetail(sendsFrom.id, sendsFrom.sshUser, true);
     if (!now.ok) throw new Error(now.reason);
     if (!now.networks.some((n) => n.name === input.iface))
       throw new InterfaceDownError(
         `The network interface ${input.iface} isn't up on ${sendsFrom.label}, so the scan did not start.`,
       );
   }
+  const networks = now.ok
+    ? now.networks
+        .slice(0, 8)
+        .map((n) => `${n.name} ${n.address}${n.name === input.iface ? " (pinned)" : ""}`)
+        .join(", ")
+    : "";
 
   // What to run, as an argv array; nothing goes through a shell string on this side.
   let cmd: string;
   let args: string[];
   let stdin: string | undefined;
+  let display: string;
   const timeLimit = input.timeLimitMs ?? TIMEOUT[input.engine];
   const marker =
     opts.marker && MARKER.test(opts.marker) ? opts.marker : randomBytes(8).toString("hex");
@@ -420,38 +590,67 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
       target: targets[0],
       run: marker,
       limitMs: timeLimit + LOCATION_GRACE_SEC * 1000,
+      skip: exclusions.length ? exclusions : undefined,
     };
     args = ["--input-type=module", "-", JSON.stringify(agentInput)];
     stdin = agentSource;
+    display = `Lattice's built-in scanner on ${targets[0].value}${
+      exclusions.length ? `, skipping ${exclusions.join(", ")}` : ""
+    } (ping, neighbour table, 34 common ports, web page titles)`;
   } else if (input.engine === "nmap") {
-    const profile = NMAP_PROFILES[input.nmapProfile ?? "quick"] ?? NMAP_PROFILES.quick;
     cmd = "nmap";
-    args = [...profile.args, "--stats-every", "3s", "-oX", "-"];
-    if (targets.every((t) => t.kind !== "cidr")) args.push("-Pn");
-    if (input.iface) args.push("-e", input.iface);
-    if (exclusions.length) args.push("--exclude", exclusions.join(","));
-    // "--" ends nmap's options: nothing after it is read as a flag.
-    args.push("--", ...targets.map((t) => t.value));
+    args = nmapArgs({
+      profile: input.nmapProfile ?? "quick",
+      ports,
+      timing: input.timing,
+      targets,
+      iface: input.iface,
+      exclusions,
+    });
+    display = showCommand(cmd, args);
   } else {
-    const preset =
-      BBOT_PRESETS[input.bbotPreset ?? "subdomain-enum"] ?? BBOT_PRESETS["subdomain-enum"];
     cmd = "bbot";
-    args = [
-      "-t",
-      ...targets.map((t) => t.value),
-      "-p",
-      ...preset.presets,
-      "-y",
-      "--json",
-      "-n",
-      `lattice_${Date.now().toString(36)}`,
-    ];
-    if (blacklist.size) args.push("-b", ...blacklist);
+    args = bbotArgs({
+      targets,
+      preset: input.bbotPreset ?? "subdomain-enum",
+      blacklist,
+      scanName: `lattice_${Date.now().toString(36)}`,
+    });
+    display = showCommand(cmd, args);
   }
   if (loc.kind === "local" && input.engine !== "builtin" && !viaDistro) {
     // Local tools may live outside PATH (pipx, Homebrew); use the path detection found.
     cmd = (await findLocalTool(cmd)) ?? cmd;
   }
+  return {
+    input,
+    targets,
+    blacklist,
+    loc,
+    viaDistro,
+    sendsFrom,
+    networks,
+    cmd,
+    args,
+    stdin,
+    display,
+    timeLimit,
+    marker,
+    scopeRule,
+  };
+}
+
+/**
+ * Start a scan. Everything a request is checked for is checked again here, whoever asks: a
+ * watch's settings come from a file on disk and get no lighter treatment than the page.
+ */
+export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobView> {
+  const p = await plan(raw, opts);
+  const { input, targets, loc, viaDistro, sendsFrom, cmd, args, stdin, timeLimit, marker } = p;
+  const holder = () =>
+    [...store.jobs.values()].find(
+      (j) => j.state === "running" && j.location === loc.id && j.endReason !== "preempted",
+    );
 
   // Everything checked: now a watch run on this location makes way, to be run again later.
   const watchRun = holder();
@@ -499,6 +698,22 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
       viaDistro ? ` (via ${viaDistro}, WSL)` : ""
     } against ${targets.map((t) => t.value).join(", ")}`,
   );
+  if (input.engine !== "builtin") logLine(job, `Command: ${p.display}`);
+  if (p.scopeRule) logLine(job, `Inside the scope file: ${p.scopeRule}`);
+  // The run log has the scan before it starts, so one cut off by a crash is still there.
+  job.logged = true;
+  void logStart({
+    id,
+    startedAt: job.startedAt,
+    by: opts.origin === "watch" ? "watch" : (opts.by ?? "you"),
+    watch: opts.origin === "watch" ? opts.watchName : undefined,
+    engine: input.engine,
+    command: p.display,
+    location: viaDistro ? `${loc.label} (via ${viaDistro}, WSL)` : loc.label,
+    from: p.networks,
+    target: job.target,
+    result: "running",
+  });
 
   // Route a This-PC Linux tool through its WSL distro; everything else runs where it is.
   const launchLoc = viaDistro ? { ...loc, kind: "wsl" as const, name: viaDistro } : loc;
@@ -702,6 +917,14 @@ export async function stopAll(reason: EndReason, waitMs = 15_000): Promise<void>
     ),
   );
   await Promise.race([closed, new Promise((done) => setTimeout(done, waitMs).unref())]);
+}
+
+/** The run log: every scan Lattice has started, newest first. */
+export async function runHistory(): Promise<RunLogEntry[]> {
+  const running = new Set(
+    [...store.jobs.values()].filter((j) => j.state === "running").map((j) => j.id),
+  );
+  return readRunLog(running);
 }
 
 /** A scan the page started. Watch runs are not the page's to read or stop. */

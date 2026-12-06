@@ -18,22 +18,28 @@ import {
   getRunnerInfo,
   getScan,
   getSshKey,
+  previewScan,
   startLocation,
   startScan,
   stopScan,
 } from "@/lib/scan/api";
+import { parsePorts } from "@/lib/scan/command";
+import { RunLog } from "@/components/lattice/RunLog";
 import { MIN_PREFIX, parseTarget } from "@/lib/scan/target";
 import {
   BBOT_PRESETS,
   NMAP_PROFILES,
+  NMAP_TIMING,
   type BbotPreset,
   type Engine,
   type JobView,
   type LocationDetail,
   type NmapProfile,
+  type NmapTiming,
   type RunnerInfo,
   type ScanLocation,
   type SshKeyInfo,
+  type StartPreview,
 } from "@/lib/scan/types";
 import type { LiveOpts, LiveResult } from "@/components/lattice/useFollow";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
@@ -86,6 +92,10 @@ type ScanPlan = {
   authorized: boolean;
   nmapProfile?: NmapProfile;
   bbotPreset?: BbotPreset;
+  ports?: string;
+  timing?: NmapTiming;
+  skip?: string;
+  iface?: string;
 };
 
 /**
@@ -160,6 +170,13 @@ export function RunTab({
   const [authorized, setAuthorized] = useState<Record<string, boolean>>({});
   const [nmapProfile, setNmapProfile] = useState<NmapProfile>("quick");
   const [bbotPreset, setBbotPreset] = useState<BbotPreset>("subdomain-enum");
+  const [ports, setPorts] = useState("");
+  const [timing, setTiming] = useState<NmapTiming | "default">("default");
+  // What to leave alone, and which network to scan through, are about one place and target.
+  const [skips, setSkips] = useState<Record<string, string>>({});
+  const [ifaces, setIfaces] = useState<Record<string, string>>({});
+  // What Start would run, from the server (see previewScan).
+  const [preview, setPreview] = useState<StartPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [booting, setBooting] = useState<string | null>(null);
@@ -459,6 +476,26 @@ export function RunTab({
       authorized: Boolean(authorized[authKey(loc.id, t)]),
       nmapProfile: engine === "nmap" ? nmapProfile : undefined,
       bbotPreset: engine === "bbot" ? bbotPreset : undefined,
+      ports: engine === "nmap" && ports.trim() ? ports.trim() : undefined,
+      timing: engine === "nmap" && timing !== "default" ? timing : undefined,
+      skip: skips[loc.id]?.trim() || undefined,
+      iface: ifaces[loc.id] || undefined,
+    };
+  }
+
+  /** The runner's request for a plan, less the permission tick. */
+  function requestOf(plan: ScanPlan) {
+    return {
+      location: plan.location,
+      sshUser: plan.sshUser,
+      engine: plan.engine,
+      target: plan.target,
+      nmapProfile: plan.nmapProfile,
+      bbotPreset: plan.bbotPreset,
+      ports: plan.ports,
+      timing: plan.timing,
+      skip: plan.skip,
+      iface: plan.iface,
     };
   }
 
@@ -470,15 +507,7 @@ export function RunTab({
     setStarting(true);
     try {
       const next = await startScan({
-        data: {
-          location: plan.location,
-          sshUser: plan.sshUser,
-          engine: plan.engine,
-          target: plan.target,
-          authorized: plan.authorized,
-          nmapProfile: plan.nmapProfile,
-          bbotPreset: plan.bbotPreset,
-        },
+        data: { ...requestOf(plan), authorized: plan.authorized, auto: auto ? true : undefined },
       });
       setNow(Date.now());
       seenRef.current.add(next.id);
@@ -551,13 +580,46 @@ export function RunTab({
   const tool = detail?.ok ? detail.tools[engine] : undefined;
   const minPrefix = MIN_PREFIX[engine];
   const tooWide = parsed?.ok && parsed.target.kind === "cidr" && parsed.target.prefix < minPrefix;
+  const portsCheck = engine === "nmap" && ports.trim() ? parsePorts(ports) : null;
+  const portsBad = portsCheck != null && !portsCheck.ok;
+  const previewReady = Boolean(
+    loc && detail?.ok && tool?.available && parsed?.ok && !tooWide && !running && !portsBad,
+  );
+  // Ask the server what Start would run, a moment after the form stops changing.
+  const formPlan = previewReady ? planFromForm() : null;
+  const previewKey = formPlan ? JSON.stringify(requestOf(formPlan)) : "";
+  useEffect(() => {
+    if (!previewKey) {
+      setPreview(null);
+      return;
+    }
+    let stale = false;
+    const timer = window.setTimeout(() => {
+      previewScan({ data: JSON.parse(previewKey) })
+        .then((next) => !stale && setPreview(next))
+        .catch((err: unknown) => {
+          if (!stale) setPreview({ ok: false, reason: message(err), scope: { lock: false } });
+        });
+    }, 350);
+    return () => {
+      stale = true;
+      window.clearTimeout(timer);
+    };
+  }, [previewKey]);
+  // A scope file (LATTICE_SCOPE) that covers the target stands in for the permission box; one
+  // that refuses it stops the scan.
+  const scopeNote = previewReady ? preview?.scope : undefined;
+  const scopeCovers = scopeNote?.lock === true && scopeNote.covered;
+  const scopeRefuses = scopeNote?.lock === true && !scopeNote.covered && scopeNote.refused;
   const canStart = Boolean(
     loc &&
     detail?.ok &&
     tool?.available &&
     parsed?.ok &&
     !tooWide &&
-    authorized[authKey(loc.id, target)] &&
+    !portsBad &&
+    (authorized[authKey(loc.id, target)] || scopeCovers) &&
+    !scopeRefuses &&
     !running &&
     !starting,
   );
@@ -789,6 +851,74 @@ export function RunTab({
                     />
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={skips[loc.id] ?? ""}
+                    onChange={(e) => setSkips((cur) => ({ ...cur, [loc.id]: e.target.value }))}
+                    disabled={running}
+                    placeholder={
+                      engine === "bbot"
+                        ? "Skip: names to leave alone, e.g. dev.example.com"
+                        : "Skip: addresses or ranges to leave alone, e.g. 192.0.2.1, 192.0.2.64/26"
+                    }
+                    aria-label="Skip"
+                    title={
+                      engine === "bbot"
+                        ? "Passed to BBOT as its blacklist (-b)"
+                        : engine === "nmap"
+                          ? "Passed to nmap as --exclude"
+                          : "The built-in scanner never contacts these"
+                    }
+                    spellCheck={false}
+                    autoComplete="off"
+                    className="h-9 w-full rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+                  />
+                  {engine === "nmap" && (
+                    <>
+                      <input
+                        value={ports}
+                        onChange={(e) => setPorts(e.target.value)}
+                        disabled={running}
+                        placeholder="Ports, e.g. 22,80,8000-8100"
+                        aria-label="Ports"
+                        title="Replaces the profile's port list (nmap -p)"
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="h-9 w-48 rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+                      />
+                      <Choice
+                        label="Speed"
+                        value={timing}
+                        options={{ default: { label: "Profile's (T4)" }, ...NMAP_TIMING }}
+                        onChange={setTiming}
+                        disabled={running}
+                      />
+                    </>
+                  )}
+                  {(detail.networks.length > 0 || ifaces[loc.id]) && (
+                    <Choice
+                      label="Only through"
+                      value={ifaces[loc.id] ?? ""}
+                      options={Object.fromEntries([
+                        ["", { label: "Any network" }],
+                        ...detail.networks.map((n) => [
+                          n.name,
+                          { label: `${n.name}${n.kind === "vpn" ? " (VPN)" : ""} · ${n.address}` },
+                        ]),
+                        ...(ifaces[loc.id] &&
+                        !detail.networks.some((n) => n.name === ifaces[loc.id])
+                          ? [[ifaces[loc.id], { label: `${ifaces[loc.id]} (not up)` }]]
+                          : []),
+                      ])}
+                      onChange={(v) => setIfaces((cur) => ({ ...cur, [loc.id]: v }))}
+                      disabled={running}
+                    />
+                  )}
+                </div>
+                {ifaces[loc.id] && (
+                  <p className="text-pretty text-muted">{ifaceNote(engine, ifaces[loc.id])}</p>
+                )}
+                {portsCheck && !portsCheck.ok && <p className="text-fg">{portsCheck.error}</p>}
                 {shownNetworks.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="text-muted">
@@ -826,8 +956,21 @@ export function RunTab({
                     to test.
                   </p>
                 )}
+                {scopeCovers && scopeNote?.lock && scopeNote.covered && (
+                  <p className="text-pretty text-fg">
+                    Inside your scope file ({scopeNote.rule}). No permission box needed.
+                  </p>
+                )}
+                {scopeRefuses && scopeNote?.lock && !scopeNote.covered && (
+                  <p className="text-pretty text-fg">{scopeNote.reason}</p>
+                )}
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <label className="flex min-h-9 items-center gap-2 text-pretty text-muted">
+                  <label
+                    className={
+                      "flex min-h-9 items-center gap-2 text-pretty text-muted" +
+                      (scopeCovers || scopeRefuses ? " hidden" : "")
+                    }
+                  >
                     <input
                       type="checkbox"
                       checked={Boolean(authorized[authKey(loc.id, target)])}
@@ -877,6 +1020,19 @@ export function RunTab({
                     </button>
                   )}
                 </div>
+                {!running && preview && !(scopeRefuses && !preview.ok) && (
+                  <p className="text-pretty break-words text-muted" aria-live="polite">
+                    {preview.ok ? (
+                      <>
+                        Will run:{" "}
+                        <code className="break-all font-mono text-fg">{preview.command}</code> on{" "}
+                        {preview.where}
+                      </>
+                    ) : (
+                      <span className="text-fg">{preview.reason}</span>
+                    )}
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -965,6 +1121,12 @@ export function RunTab({
                   : `No scan on ${loc.kind === "local" ? "this PC" : loc.name} yet. BBOT and built-in results draw on the map as they arrive.`}
               </p>
             )}
+            <RunLog
+              active={visible}
+              refreshKey={Object.values(jobs)
+                .map((j) => j.id + j.state)
+                .join()}
+            />
             {Object.values(jobs).some((j) => j.state === "running" && j.location !== loc.id) && (
               <p className="text-muted">
                 Also scanning:{" "}
@@ -1208,6 +1370,14 @@ function Choice<K extends string>({
       </select>
     </label>
   );
+}
+
+/** What pinning a scan to a network does, for the engine it is pinned for. */
+function ifaceNote(engine: Engine, iface: string): string {
+  const guard = `Lattice won't start the scan while ${iface} is down, and stops it if ${iface} goes down, so it never carries on over your ordinary connection.`;
+  return engine === "nmap"
+    ? `nmap is told to send from ${iface}. ${guard}`
+    : `${engine === "bbot" ? "BBOT" : "The built-in scanner"} can't be bound to one network, so the pin only guards it. ${guard}`;
 }
 
 function pickRunning(jobs: Record<string, JobView>): Record<string, JobView> {

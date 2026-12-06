@@ -49,7 +49,7 @@ vi.mock("@/lib/scan/locations.server", () => {
   };
 });
 
-const { launch, runnerInfo, jobStatus, stopJob, startJob } =
+const { launch, runnerInfo, jobStatus, stopJob, startJob, previewJob, runHistory } =
   await import("@/lib/scan/runner.server");
 
 let dir: string;
@@ -57,9 +57,14 @@ const WATCH = "0123456789abcdef";
 
 beforeAll(async () => {
   dir = await mkdtemp(join(tmpdir(), "lattice-runner-"));
+  // The run log goes to the data folder: never the real one.
+  process.env.LATTICE_HOME = join(dir, "home");
   await writeFile(join(dir, "scope.txt"), "example.com\n*.example.com\n!dev.example.com\n");
 });
-afterAll(() => rm(dir, { recursive: true, force: true }));
+afterAll(async () => {
+  delete process.env.LATTICE_HOME;
+  await rm(dir, { recursive: true, force: true });
+});
 
 beforeEach(async () => {
   // Let fake scans from the last test end before the next one starts on the same location.
@@ -179,8 +184,8 @@ describe("launch re-checks everything a request would", () => {
     expect(run.args[at + 1]).toBe("127.0.0.9,127.0.5.0/24");
     expect(at).toBeLessThan(run.args.indexOf("--"));
     await expect(
-      launch({ ...base, engine: "builtin", exclude: ["127.0.0.9"] }, { origin: "hand" }),
-    ).rejects.toThrow(/Only nmap/);
+      launch({ ...base, engine: "bbot", exclude: ["127.0.0.9"] }, { origin: "hand" }),
+    ).rejects.toThrow(/BBOT takes names/);
     await expect(launch({ ...base, exclude: ["example.com"] }, { origin: "hand" })).rejects.toThrow(
       /address or a range/,
     );
@@ -339,5 +344,204 @@ describe("required network interface", () => {
       nets.list = saved;
       hold.on = false;
     }
+  });
+});
+
+const hand = { location: "local", engine: "nmap" as const, target: "127.0.0.1", authorized: true };
+
+describe("a scan started by hand", () => {
+  it("passes the skip list to nmap, the built-in scanner and BBOT, each in its own way", async () => {
+    await startJob({ ...hand, target: "127.0.0.0/24", skip: "127.0.0.9, 127.0.0.64/30" });
+    expect(launched.at(-1)!.args).toEqual(
+      expect.arrayContaining(["--exclude", "127.0.0.9,127.0.0.64/30"]),
+    );
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, engine: "builtin", target: "127.0.0.0/24", skip: "127.0.0.9" });
+    const agent = JSON.parse(launched.at(-1)!.args.at(-1)!);
+    expect(agent.skip).toEqual(["127.0.0.9"]);
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({
+      ...hand,
+      engine: "bbot",
+      target: "example.com",
+      skip: "dev.example.com old.example.com",
+      authorized: true,
+    });
+    const run = launched.at(-1)!;
+    expect(run.args.slice(run.args.indexOf("-b") + 1)).toEqual([
+      "dev.example.com",
+      "old.example.com",
+    ]);
+  });
+
+  it("refuses a skip list that is not addresses (nmap) or names (BBOT), or covers the target", async () => {
+    await expect(startJob({ ...hand, skip: "example.com" })).rejects.toThrow(
+      /addresses and ranges/,
+    );
+    await expect(startJob({ ...hand, skip: "-oX" })).rejects.toThrow();
+    await expect(
+      startJob({ ...hand, engine: "bbot", target: "example.com", skip: "-x" }),
+    ).rejects.toThrow(/can't be skipped/);
+    await expect(startJob({ ...hand, target: "127.0.0.5", skip: "127.0.0.0/24" })).rejects.toThrow(
+      /nothing to scan/,
+    );
+    expect(launched).toEqual([]);
+  });
+
+  it("takes ports and a slower speed for nmap, in place of the profile's", async () => {
+    await startJob({ ...hand, ports: "22, 80,8000-8100", timing: "polite" });
+    const args = launched.at(-1)!.args;
+    expect(args.slice(0, 3)).toEqual(["-T2", "-p", "22,80,8000-8100"]);
+    expect(args).not.toContain("-F");
+    expect(args).not.toContain("-T4");
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, nmapProfile: "services", ports: "443" });
+    const svc = launched.at(-1)!.args;
+    expect(svc).toEqual(expect.arrayContaining(["-sV", "--version-light", "-T4", "-p", "443"]));
+    expect(svc).not.toContain("--top-ports");
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, timing: "normal" });
+    expect(launched.at(-1)!.args).toEqual(expect.arrayContaining(["-T3", "-F"]));
+  });
+
+  it("checks ports on the server, and only lets nmap have them", async () => {
+    for (const ports of ["0", "70000", "80;id", "-p", "1-", "9-3", "a"]) {
+      await expect(startJob({ ...hand, ports })).rejects.toThrow();
+    }
+    await expect(
+      startJob({ ...hand, engine: "bbot", target: "example.com", ports: "80" }),
+    ).rejects.toThrow(/only for nmap/);
+    await expect(
+      startJob({ ...hand, engine: "builtin", timing: "polite" } as never),
+    ).rejects.toThrow(/only for nmap/);
+    expect(launched).toEqual([]);
+  });
+
+  it("pins to a network interface the way a watch does", async () => {
+    await startJob({ ...hand, iface: "eth9" });
+    const args = launched.at(-1)!.args;
+    expect(args[args.indexOf("-e") + 1]).toBe("eth9");
+    await new Promise((r) => setTimeout(r, 5));
+    await expect(startJob({ ...hand, iface: "tun0" })).rejects.toThrow(/tun0 isn't up/);
+    await expect(startJob({ ...hand, iface: "eth9; id" })).rejects.toThrow(/not valid/);
+  });
+});
+
+describe("the scope lock on scans started by hand", () => {
+  const outside = { ...hand, target: "example.org", authorized: true };
+
+  it("changes nothing without LATTICE_SCOPE: a public target needs the tick", async () => {
+    await expect(startJob({ ...hand, target: "203.0.113.9", authorized: false })).rejects.toThrow(
+      /permission/,
+    );
+    const note = await previewJob({ ...hand, target: "203.0.113.9" });
+    expect(note.scope).toEqual({ lock: false });
+  });
+
+  it("refuses a target outside the file, quoting why, even with the tick", async () => {
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    await expect(startJob(outside)).rejects.toThrow(
+      /No rule in the scope file covers example\.org/,
+    );
+    await expect(
+      startJob({ ...hand, target: "dev.example.com", authorized: true }),
+    ).rejects.toThrow(/"!dev\.example\.com"/);
+    expect(launched).toEqual([]);
+  });
+
+  it("lets a target the file covers start without the tick, and says which rule", async () => {
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    const job = await startJob({ ...hand, target: "example.com", authorized: false });
+    expect(job.log.join("\n")).toMatch(/Inside the scope file: line 1 of the scope file/);
+    const note = await previewJob({ ...hand, target: "example.com" });
+    expect(note.scope).toMatchObject({ lock: true, covered: true });
+  });
+
+  it("still wants the tick for a private target, which no rule covers", async () => {
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    await expect(startJob({ ...hand, authorized: false })).rejects.toThrow(/permission/);
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob(hand);
+    expect(launched.length).toBe(1);
+  });
+
+  it("shows the refusal in the preview, and the page is told a lock is on", async () => {
+    process.env.LATTICE_SCOPE = join(dir, "scope.txt");
+    const p = await previewJob({ ...hand, target: "example.org" });
+    expect(p.ok).toBe(false);
+    expect(p.scope).toMatchObject({ lock: true, covered: false });
+    const info = await runnerInfo();
+    expect(info.enabled && info.scopeLock).toBe(true);
+    delete process.env.LATTICE_SCOPE;
+    const off = await runnerInfo();
+    expect(off.enabled && off.scopeLock).toBe(false);
+  });
+
+  it("names a BBOT scan, not a watch, when it refuses one", async () => {
+    await writeFile(join(dir, "narrow.txt"), "example.com\n");
+    process.env.LATTICE_SCOPE = join(dir, "narrow.txt");
+    await expect(
+      startJob({ ...hand, engine: "bbot", target: "example.com", authorized: true }),
+    ).rejects.toThrow(/A BBOT scan on example\.com also scans the names under it/);
+  });
+});
+
+describe("Will run, and the run log", () => {
+  it("shows the exact command without starting anything", async () => {
+    const p = await previewJob({
+      location: "local",
+      engine: "nmap",
+      target: "192.0.2.0/24",
+      ports: "22,443",
+      skip: "192.0.2.1",
+    });
+    expect(p).toMatchObject({ ok: true, where: "This PC" });
+    expect(p.ok && p.command).toBe(
+      "nmap -T4 -p 22,443 --stats-every 3s -oX - --exclude 192.0.2.1 -- 192.0.2.0/24",
+    );
+    expect(launched).toEqual([]);
+  });
+
+  it("says why it can't run, in the same words Start would", async () => {
+    const p = await previewJob({ location: "local", engine: "nmap", target: "192.0.2.0/8" });
+    expect(p.ok).toBe(false);
+    expect(!p.ok && p.reason).toMatch(/too wide|valid IPv4 CIDR/);
+    const q = await previewJob({
+      location: "local",
+      engine: "nmap",
+      target: "192.0.2.5",
+      ports: "x",
+    });
+    expect(!q.ok && q.reason).toMatch(/isn't a port/);
+  });
+
+  it("keeps a log of every scan, by whom, with the command and where it left from", async () => {
+    const mineIn = async () => (await runHistory()).filter((e) => /^127.0.0.[234]$/.test(e.target));
+    const ended = async (n: number) =>
+      vi.waitFor(async () => {
+        const got = await mineIn();
+        expect(got.length).toBe(n);
+        expect(got.every((e) => e.endedAt != null)).toBe(true);
+      });
+    await startJob({ ...hand, target: "127.0.0.2" });
+    await ended(1);
+    await startJob({ ...hand, target: "127.0.0.3", auto: true });
+    await ended(2);
+    await launch(
+      { ...base, targets: ["127.0.0.4"] },
+      { origin: "watch", watchId: WATCH, watchName: "Home" },
+    );
+    await ended(3);
+    const mine = await mineIn();
+    expect(mine.map((e) => [e.target, e.by, e.result])).toEqual([
+      ["127.0.0.4", "watch", "done"],
+      ["127.0.0.3", "monitor", "done"],
+      ["127.0.0.2", "you", "done"],
+    ]);
+    expect(mine[0].watch).toBe("Home");
+    expect(mine[2].command).toMatch(/^nmap .* -- 127\.0\.0\.2$/);
+    expect(mine[2].from).toBe("eth9 192.0.2.5");
+    expect(mine[2].location).toBe("This PC");
+    expect(mine[2].endedAt).toBeGreaterThanOrEqual(mine[2].startedAt);
   });
 });

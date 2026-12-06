@@ -5,8 +5,10 @@ import {
   type FileTail,
   type JobView,
   type LocationDetail,
+  type RunLogEntry,
   type RunnerInfo,
   type SshKeyInfo,
+  type StartPreview,
 } from "@/lib/scan/types";
 
 // Each handler imports the runner lazily so node:child_process never reaches the browser bundle.
@@ -47,6 +49,22 @@ export const startScan = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<JobView> => {
     const { startJob } = await import("@/lib/scan/runner.server");
     return startJob(data);
+  });
+
+/** What Start would run, and what the scope file says, without starting anything. */
+export const previewScan = createServerFn({ method: "POST" })
+  .validator(startSchema.omit({ authorized: true, auto: true }))
+  .handler(async ({ data }): Promise<StartPreview> => {
+    const { previewJob } = await import("@/lib/scan/runner.server");
+    return previewJob(data);
+  });
+
+/** Every scan Lattice has started, newest first. */
+export const getRunHistory = createServerFn({ method: "POST" })
+  .validator(z.object({}))
+  .handler(async (): Promise<RunLogEntry[]> => {
+    const { runHistory } = await import("@/lib/scan/runner.server");
+    return runHistory();
   });
 
 const idSchema = z.object({

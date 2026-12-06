@@ -73,7 +73,16 @@ Lattice's own server reads the file, on this computer or inside WSL through `wsl
 
 ### Run scan
 
-Click **Run scan**, pick where the scan runs and which scanner to use, enter a target, tick the permission box and click **Start**. The tick is for that one target from that place: change the target and it needs ticking again. A BBOT or built-in scan draws live: new hosts, ports and findings join the map within a couple of seconds of the scanner reporting them, without moving what's already drawn. When the scan finishes, the map updates in place and the run is saved for **Changes**. nmap scans draw when they finish. Importing or following something else while a scan runs takes the map over; **Draw so far** puts the running scan back and keeps drawing it live. **Stop** ends a scan early and keeps what it found on the map; a scan that was stopped, timed out or failed is not saved for **Changes**.
+Click **Run scan**, pick where the scan runs and which scanner to use, enter a target, tick the permission box and click **Start**. The tick is for that one target from that place: change the target and it needs ticking again (unless a scope file covers it, below). A BBOT or built-in scan draws live: new hosts, ports and findings join the map within a couple of seconds of the scanner reporting them, without moving what's already drawn. When the scan finishes, the map updates in place and the run is saved for **Changes**. nmap scans draw when they finish. Importing or following something else while a scan runs takes the map over; **Draw so far** puts the running scan back and keeps drawing it live. **Stop** ends a scan early and keeps what it found on the map; a scan that was stopped, timed out or failed is not saved for **Changes**.
+
+Under the target are the same safeguards a scan watch has:
+
+- **Skip** leaves things alone. For nmap and the built-in scanner it takes addresses and ranges (`192.0.2.1, 192.0.2.64/26`; nmap gets `--exclude`, the built-in scanner never contacts them); for BBOT it takes names, addresses or ranges and is passed as BBOT's blacklist (`-b`). The server checks every entry, and refuses a skip list that covers the whole target.
+- **Ports** and **Speed** (nmap only) replace the profile's port list (`-p 22,80,8000-8100`) and its `-T4` with a slower `-T3` or `-T2`, for programs with a rate limit. Ports are numbers and ranges from 1 to 65535, checked on the server.
+- **Only through** pins the scan to one network interface, usually a VPN. nmap is told to send from it (`-e`). The server won't start the scan while the interface is down, and stops it if the interface goes down mid-scan, so it never carries on over your ordinary connection. BBOT and the built-in scanner can't be bound to one network, so for them the pin only guards the scan.
+- **Will run:** under Start shows the exact command and where it runs, as the server will run it (nothing goes through a shell). If the scan can't start, the same line says why.
+- The **run log** (below the scan log) lists every scan Lattice has started, newest first: when, who started it (you, the Monitor timer in the page, or a scan watch), how it ended, where it ran, the networks it could leave from, and the command. It is kept in the data folder (`runlog.jsonl`, about a quarter of a megabyte, one older copy) and holds no scan results, so "was that you, at 02:14?" has an answer. A scan that Lattice never saw end (it was stopped or crashed) shows as *cut off*.
+- **A scope file locks hand scans too.** When Lattice was started with `LATTICE_SCOPE=<file>` (see [scan watches](#scan-watches-lattice-runs-the-scans)), a scan started by hand must be inside it: the server refuses a target outside the file and quotes the rule, whatever the page says. A public target the file covers needs no permission box, since the file is the permission, and the Run panel shows which rule covers it. A private or local target is always allowed by the file, but still needs the box. Without a scope file nothing changes: a public target needs the box.
 
 A finished scan stays available for half an hour. After a page reload, opening **Run scan** puts the last one back on an empty map; if you have loaded something else since, it leaves your map alone, and **Show this scan on the map** brings the scan back when you want it.
 
@@ -339,7 +348,7 @@ Alerts reach you through the [webhook](#the-webhook), so nothing needs the page 
 
 ### The data folder
 
-`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, `webhook.json` (the address set from the app, owner-only), `digest.json` (when the last digest went out), one `inventory/<id>.json` per watch (the inventory, which runs were used, the changes waiting for review, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended; the run log) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
+`~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, `webhook.json` (the address set from the app, owner-only), `digest.json` (when the last digest went out), one `inventory/<id>.json` per watch (the inventory, which runs were used, the changes waiting for review, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl` and `runlog.jsonl` (every scan Lattice started, by hand or by a watch: when, who, the command, how it ended). Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended; the run log) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
 
 ### Limits
 
@@ -352,7 +361,7 @@ Alerts reach you through the [webhook](#the-webhook), so nothing needs the page 
 ## Safety and privacy
 
 - **Permission:** every scan needs the permission box ticked for its exact target, and Lattice warns you when a target is public.
-- **Who can start scans:** you, from a page on the computer running Lattice that has the [launch key](#the-launch-key); and Lattice itself, for the scan watches you wrote into `config.json`. Lattice doesn't listen on your network at all, and a request without the key, from another website, or to anything but `localhost` is refused. A scan watch on a public target also needs the [scope file](#scan-watches-lattice-runs-the-scans).
+- **Who can start scans:** you, from a page on the computer running Lattice that has the [launch key](#the-launch-key); and Lattice itself, for the scan watches you wrote into `config.json`. Lattice doesn't listen on your network (unless you set `LATTICE_ALLOW_NETWORK=1`), and a request without the key, from another website, or to anything but `localhost` is refused. A scan watch on a public target also needs the [scope file](#scan-watches-lattice-runs-the-scans), and when Lattice was started with one, a scan you start by hand has to be inside it too.
 - **Checked again at every run:** a scan watch's target, location, scanner and profile go through the same checks as a scan you start by hand, again each time it runs, so an edited or damaged `config.json` can't slip anything through (a target that starts with `-` never reaches a scanner).
 - **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours, unless a watch sets its own limit. The limit is also enforced at the location.
 - **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan and scan watches entirely and keep only Import. `LATTICE_MONITOR=off` stops the background monitor, folder and scan watches alike.
@@ -410,9 +419,10 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
-| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, following a file, the scope file, and safety checks |
+| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
+| `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |
 | `scripts/launch-key.mjs` | Makes and reads the launch key |
 
 Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest; CI runs the type check, lint, tests and build on Linux, Windows and macOS).
@@ -422,7 +432,6 @@ Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test`
 Lattice chooses the view from the data:
 
 - A scan of **your own network** (private addresses like `192.168.x`, `10.x`) opens the **graph** — the network and everything on it.
-| `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |
 - A scan or import of **public, internet-facing hosts** opens the **globe / world map**, with each host placed by its approximate location.
 
 Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map. To put hosts on the world map without a scan, import a Shodan/Censys export or a list of IPs, look up a public IP in **Nodes**, or use **Locate my connection**.
