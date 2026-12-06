@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   Activity,
   Check,
+  ChevronRight,
   Copy,
   KeyRound,
   Loader2,
@@ -131,6 +132,7 @@ export function RunTab({
   active,
   onMap,
   onLive,
+  onKeep,
   onActivity,
 }: {
   visible: boolean;
@@ -138,9 +140,13 @@ export function RunTab({
   onMap: (text: string, meta?: MapMeta, opts?: MapOpts) => boolean;
   /** Hand the map new events from a scan that is still running. */
   onLive: (id: string, text: string, opts: LiveOpts) => LiveResult;
+  /** A scan drawn live has finished: keep it (the server has its output) where it belongs. */
+  onKeep?: (scan: string, meta: MapMeta) => void;
   /** Called with the number of scans running anywhere. */
   onActivity?: (running: number) => void;
 }) {
+  const onKeepRef = useRef(onKeep);
+  onKeepRef.current = onKeep;
   const [info, setInfo] = useState<RunnerInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [locId, setLocId] = useState<string>("local");
@@ -172,6 +178,7 @@ export function RunTab({
   const [monitorPlan, setMonitorPlan] = useState<ScanPlan | null>(null);
   const monitorOn = monitorPlan != null;
   const [monitorEvery, setMonitorEvery] = useState(15); // minutes
+  const [moreOpen, setMoreOpen] = useState(false);
   const drawnRef = useRef<Set<string>>(new Set());
   // Scans this page has seen, and those that had already finished when it first saw them
   // (a reload, or another tab's scan). The latter never replace a map you have loaded.
@@ -378,6 +385,8 @@ export function RunTab({
           ...historyFor(j),
         });
         if (!ok && j.state === "done") setError("The scan finished but found nothing to draw.");
+        // Its events came in pieces, so the page has no whole file to keep: the server has.
+        if (ok && wasLive && !staleRef.current.has(j.id)) onKeepRef.current?.(j.id, metaFor(j));
       } else if (j.state === "done") setError("The scan finished but found nothing to draw.");
     }
   }, [jobs, job?.id, onMap, visible]);
@@ -650,83 +659,103 @@ export function RunTab({
       ? detail.networks.filter((n) => n.kind !== "virtual")
       : detail.networks
     : [];
+  // What is set under "More options", named on its line so nothing set is out of sight.
+  const extras = loc
+    ? [
+        (skips[loc.id] ?? "").trim() ? "skip list" : "",
+        engine === "nmap" && ports.trim() ? `ports ${ports.trim()}` : "",
+        engine === "nmap" && timing !== "default" ? "speed set" : "",
+        ifaces[loc.id] ? `through ${ifaces[loc.id]}` : "",
+        monitorOn ? "monitoring" : "",
+      ].filter(Boolean)
+    : [];
 
   return (
-    <div className="mt-2 grid gap-3 text-xs">
-      {/* Where the scan runs. */}
-      <div className="flex flex-wrap items-center gap-1.5" role="radiogroup" aria-label="Run on">
-        <span className="mr-1 text-muted">Run on</span>
-        {locations.map((l) => {
-          const lj = jobs[l.id];
-          const busy = lj?.state === "running";
-          return (
-            <button
-              key={l.id}
-              type="button"
-              role="radio"
-              aria-checked={loc?.id === l.id}
-              onClick={() => choose(l.id)}
-              title={l.kind === "vbox" && l.ssh ? `SSH via ${l.ssh.host}:${l.ssh.port}` : undefined}
-              className={
-                "flex h-11 items-center gap-2 rounded-xl border px-3 text-left " +
-                (loc?.id === l.id
-                  ? "border-accent text-fg"
-                  : "border-line text-muted hover:text-fg")
-              }
-            >
-              {l.kind === "local" ? (
-                <Monitor className="size-4 shrink-0" />
-              ) : l.kind === "wsl" ? (
-                <SquareTerminal className="size-4 shrink-0" />
-              ) : (
-                <Server className="size-4 shrink-0" />
-              )}
-              <span className="flex flex-col">
-                <span className="text-sm leading-tight">
-                  {l.kind === "local" ? "This PC" : l.name}
-                </span>
-                <span className="text-[10px] leading-tight text-muted">
-                  {l.kind === "local"
-                    ? l.label.replace("This PC · ", "")
-                    : l.kind === "wsl"
-                      ? "WSL"
-                      : "VirtualBox"}
-                  {" · "}
-                  {busy
-                    ? "scanning"
-                    : l.problem
-                      ? "can't start"
-                      : l.state === "running"
-                        ? "on"
-                        : "off"}
-                </span>
-              </span>
-              <span
-                aria-hidden
-                className={
-                  "size-2 shrink-0 rounded-full " +
-                  (busy
-                    ? "animate-pulse bg-accent"
-                    : unseen[l.id]
-                      ? "bg-accent"
-                      : l.state === "running"
-                        ? "bg-fg/60"
-                        : "bg-line")
-                }
-              />
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={checking}
-          aria-label="Look for WSL distros and VMs again"
-          title="Look for WSL distros and VMs again"
-          className="grid size-11 place-items-center rounded-full text-muted hover:text-fg disabled:opacity-60"
+    <div className="mt-2 grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 text-xs">
+      {/* Where the scan runs: one even grid of places, so no place sits alone on a row. */}
+      <div className="grid gap-1.5">
+        <div className="flex items-center justify-between">
+          <span className="text-muted">Run on</span>
+          <button
+            type="button"
+            onClick={refresh}
+            disabled={checking}
+            aria-label="Look for WSL distros and VMs again"
+            title="Look for WSL distros and VMs again"
+            className="-my-1.5 grid size-9 place-items-center rounded-full text-muted hover:text-fg disabled:opacity-60"
+          >
+            <RefreshCw className={"size-4" + (checking ? " animate-spin" : "")} />
+          </button>
+        </div>
+        <div
+          className="grid grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))] gap-1.5"
+          role="radiogroup"
+          aria-label="Run on"
         >
-          <RefreshCw className={"size-4" + (checking ? " animate-spin" : "")} />
-        </button>
+          {locations.map((l) => {
+            const lj = jobs[l.id];
+            const busy = lj?.state === "running";
+            return (
+              <button
+                key={l.id}
+                type="button"
+                role="radio"
+                aria-checked={loc?.id === l.id}
+                onClick={() => choose(l.id)}
+                title={
+                  l.kind === "vbox" && l.ssh ? `SSH via ${l.ssh.host}:${l.ssh.port}` : undefined
+                }
+                className={
+                  "flex h-11 min-w-0 items-center gap-2 rounded-xl border px-3 text-left " +
+                  (loc?.id === l.id
+                    ? "border-accent text-fg"
+                    : "border-line text-muted hover:text-fg")
+                }
+              >
+                {l.kind === "local" ? (
+                  <Monitor className="size-4 shrink-0" />
+                ) : l.kind === "wsl" ? (
+                  <SquareTerminal className="size-4 shrink-0" />
+                ) : (
+                  <Server className="size-4 shrink-0" />
+                )}
+                <span className="flex min-w-0 flex-1 flex-col">
+                  <span className="truncate text-sm leading-tight">
+                    {l.kind === "local" ? "This PC" : l.name}
+                  </span>
+                  <span className="truncate text-[10px] leading-tight text-muted">
+                    {l.kind === "local"
+                      ? l.label.replace("This PC · ", "")
+                      : l.kind === "wsl"
+                        ? "WSL"
+                        : "VirtualBox"}
+                    {" · "}
+                    {busy
+                      ? "scanning"
+                      : l.problem
+                        ? "can't start"
+                        : l.state === "running"
+                          ? "on"
+                          : "off"}
+                  </span>
+                </span>
+                <span
+                  aria-hidden
+                  className={
+                    "size-2 shrink-0 rounded-full " +
+                    (busy
+                      ? "animate-pulse bg-accent"
+                      : unseen[l.id]
+                        ? "bg-accent"
+                        : l.state === "running"
+                          ? "bg-fg/60"
+                          : "bg-line")
+                  }
+                />
+              </button>
+            );
+          })}
+        </div>
       </div>
       {loc && info.watchRuns?.some((w) => w.location === loc.id) && (
         <p className="text-pretty text-muted" role="status">
@@ -736,8 +765,8 @@ export function RunTab({
       )}
 
       {loc && (
-        <div className="grid gap-3 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-          <div className="grid content-start gap-2">
+        <div className="grid grid-cols-[minmax(0,1fr)] gap-3 @3xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+          <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] content-start gap-2">
             <LocationGate
               loc={loc}
               state={detailState}
@@ -835,73 +864,6 @@ export function RunTab({
                     />
                   )}
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    value={skips[loc.id] ?? ""}
-                    onChange={(e) => setSkips((cur) => ({ ...cur, [loc.id]: e.target.value }))}
-                    disabled={running}
-                    placeholder={
-                      engine === "bbot"
-                        ? "Skip: names to leave alone, e.g. dev.example.com"
-                        : "Skip: addresses or ranges to leave alone, e.g. 192.0.2.1, 192.0.2.64/26"
-                    }
-                    aria-label="Skip"
-                    title={
-                      engine === "bbot"
-                        ? "Passed to BBOT as its blacklist (-b)"
-                        : engine === "nmap"
-                          ? "Passed to nmap as --exclude"
-                          : "The built-in scanner never contacts these"
-                    }
-                    spellCheck={false}
-                    autoComplete="off"
-                    className="h-9 w-full rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
-                  />
-                  {engine === "nmap" && (
-                    <>
-                      <input
-                        value={ports}
-                        onChange={(e) => setPorts(e.target.value)}
-                        disabled={running}
-                        placeholder="Ports, e.g. 22,80,8000-8100"
-                        aria-label="Ports"
-                        title="Replaces the profile's port list (nmap -p)"
-                        spellCheck={false}
-                        autoComplete="off"
-                        className="h-9 w-48 rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
-                      />
-                      <Choice
-                        label="Speed"
-                        value={timing}
-                        options={{ default: { label: "Profile's (T4)" }, ...NMAP_TIMING }}
-                        onChange={setTiming}
-                        disabled={running}
-                      />
-                    </>
-                  )}
-                  {(detail.networks.length > 0 || ifaces[loc.id]) && (
-                    <Choice
-                      label="Only through"
-                      value={ifaces[loc.id] ?? ""}
-                      options={Object.fromEntries([
-                        ["", { label: "Any network" }],
-                        ...detail.networks.map((n) => [
-                          n.name,
-                          { label: `${n.name}${n.kind === "vpn" ? " (VPN)" : ""} · ${n.address}` },
-                        ]),
-                        ...(ifaces[loc.id] &&
-                        !detail.networks.some((n) => n.name === ifaces[loc.id])
-                          ? [[ifaces[loc.id], { label: `${ifaces[loc.id]} (not up)` }]]
-                          : []),
-                      ])}
-                      onChange={(v) => setIfaces((cur) => ({ ...cur, [loc.id]: v }))}
-                      disabled={running}
-                    />
-                  )}
-                </div>
-                {ifaces[loc.id] && (
-                  <p className="text-pretty text-muted">{ifaceNote(engine, ifaces[loc.id])}</p>
-                )}
                 {portsCheck && !portsCheck.ok && <p className="text-fg">{portsCheck.error}</p>}
                 {shownNetworks.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -948,6 +910,129 @@ export function RunTab({
                 {scopeRefuses && scopeNote?.lock && !scopeNote.covered && (
                   <p className="text-pretty text-fg">{scopeNote.reason}</p>
                 )}
+                {/* Seldom needed: folded, and open on its own while any of it is set. */}
+                <details
+                  className="group grid min-w-0 gap-2"
+                  open={moreOpen || extras.length > 0}
+                  onToggle={(e) => setMoreOpen(e.currentTarget.open)}
+                >
+                  <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-muted hover:text-fg">
+                    <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+                    <span className="truncate">
+                      More options{extras.length ? ` · ${extras.join(" · ")}` : ""}
+                    </span>
+                  </summary>
+                  <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={skips[loc.id] ?? ""}
+                        onChange={(e) => setSkips((cur) => ({ ...cur, [loc.id]: e.target.value }))}
+                        disabled={running}
+                        placeholder={
+                          engine === "bbot"
+                            ? "Skip: names to leave alone, e.g. dev.example.com"
+                            : "Skip: addresses or ranges to leave alone, e.g. 192.0.2.1, 192.0.2.64/26"
+                        }
+                        aria-label="Skip"
+                        title={
+                          engine === "bbot"
+                            ? "Passed to BBOT as its blacklist (-b)"
+                            : engine === "nmap"
+                              ? "Passed to nmap as --exclude"
+                              : "The built-in scanner never contacts these"
+                        }
+                        spellCheck={false}
+                        autoComplete="off"
+                        className="h-9 w-full rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+                      />
+                      {engine === "nmap" && (
+                        <>
+                          <input
+                            value={ports}
+                            onChange={(e) => setPorts(e.target.value)}
+                            disabled={running}
+                            placeholder="Ports, e.g. 22,80,8000-8100"
+                            aria-label="Ports"
+                            title="Replaces the profile's port list (nmap -p)"
+                            spellCheck={false}
+                            autoComplete="off"
+                            className="h-9 w-48 rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+                          />
+                          <Choice
+                            label="Speed"
+                            value={timing}
+                            options={{ default: { label: "Profile's (T4)" }, ...NMAP_TIMING }}
+                            onChange={setTiming}
+                            disabled={running}
+                          />
+                        </>
+                      )}
+                      {(detail.networks.length > 0 || ifaces[loc.id]) && (
+                        <Choice
+                          label="Only through"
+                          value={ifaces[loc.id] ?? ""}
+                          options={Object.fromEntries([
+                            ["", { label: "Any network" }],
+                            ...detail.networks.map((n) => [
+                              n.name,
+                              {
+                                label: `${n.name}${n.kind === "vpn" ? " (VPN)" : ""} · ${n.address}`,
+                              },
+                            ]),
+                            ...(ifaces[loc.id] &&
+                            !detail.networks.some((n) => n.name === ifaces[loc.id])
+                              ? [[ifaces[loc.id], { label: `${ifaces[loc.id]} (not up)` }]]
+                              : []),
+                          ])}
+                          onChange={(v) => setIfaces((cur) => ({ ...cur, [loc.id]: v }))}
+                          disabled={running}
+                        />
+                      )}
+                    </div>
+                    {ifaces[loc.id] && (
+                      <p className="text-pretty text-muted">{ifaceNote(engine, ifaces[loc.id])}</p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMonitorPlan(monitorOn ? null : planFromForm())}
+                        disabled={!monitorOn && !canStart}
+                        aria-pressed={monitorOn}
+                        title="Re-run this scan on a timer and flag what changed"
+                        className={
+                          "inline-flex h-9 items-center gap-2 rounded-full border px-3 text-xs disabled:opacity-50 " +
+                          (monitorOn
+                            ? "border-accent text-fg"
+                            : "border-line text-muted hover:text-fg")
+                        }
+                      >
+                        <Activity
+                          className={"size-3.5" + (monitorOn ? " animate-pulse text-accent" : "")}
+                        />
+                        {monitorOn ? "Monitoring" : "Monitor"}
+                      </button>
+                      <label className="flex items-center gap-1.5 text-xs text-muted">
+                        every
+                        <select
+                          value={monitorEvery}
+                          onChange={(e) => setMonitorEvery(Number(e.target.value))}
+                          className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+                        >
+                          <option value={5}>5 min</option>
+                          <option value={15}>15 min</option>
+                          <option value={30}>30 min</option>
+                          <option value={60}>60 min</option>
+                        </select>
+                      </label>
+                      {monitorPlan && (
+                        <span className="text-xs text-muted">
+                          re-runs {monitorPlan.target} on {monitorPlan.locationName} while Lattice
+                          is open · changes flag in the Changes panel
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </details>
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                   <label
                     className={
@@ -1017,43 +1102,6 @@ export function RunTab({
                     )}
                   </p>
                 )}
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setMonitorPlan(monitorOn ? null : planFromForm())}
-                    disabled={!monitorOn && !canStart}
-                    aria-pressed={monitorOn}
-                    title="Re-run this scan on a timer and flag what changed"
-                    className={
-                      "inline-flex h-9 items-center gap-2 rounded-full border px-3 text-xs disabled:opacity-50 " +
-                      (monitorOn ? "border-accent text-fg" : "border-line text-muted hover:text-fg")
-                    }
-                  >
-                    <Activity
-                      className={"size-3.5" + (monitorOn ? " animate-pulse text-accent" : "")}
-                    />
-                    {monitorOn ? "Monitoring" : "Monitor"}
-                  </button>
-                  <label className="flex items-center gap-1.5 text-xs text-muted">
-                    every
-                    <select
-                      value={monitorEvery}
-                      onChange={(e) => setMonitorEvery(Number(e.target.value))}
-                      className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
-                    >
-                      <option value={5}>5 min</option>
-                      <option value={15}>15 min</option>
-                      <option value={30}>30 min</option>
-                      <option value={60}>60 min</option>
-                    </select>
-                  </label>
-                  {monitorPlan && (
-                    <span className="text-xs text-muted">
-                      re-runs {monitorPlan.target} on {monitorPlan.locationName} while Lattice is
-                      open · changes flag in the Changes panel
-                    </span>
-                  )}
-                </div>
               </>
             )}
           </div>
@@ -1338,13 +1386,13 @@ function Choice<K extends string>({
   disabled?: boolean;
 }) {
   return (
-    <label className="flex items-center gap-2 text-muted">
+    <label className="flex max-w-full min-w-0 items-center gap-2 text-muted">
       <span>{label}</span>
       <select
         value={value}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value as K)}
-        className="h-9 rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent"
+        className="h-9 min-w-0 truncate rounded-full border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent"
       >
         {(Object.keys(options) as K[]).map((k) => (
           <option key={k} value={k}>

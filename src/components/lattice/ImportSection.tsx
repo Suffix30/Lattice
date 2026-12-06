@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileUp, Layers, Loader2, Radio, Square } from "lucide-react";
+import { ChevronRight, FileUp, Layers, Loader2, Radio, Square } from "lucide-react";
 import type { MapMeta } from "@/components/lattice/RunTab";
 import type { FollowState } from "@/components/lattice/useFollow";
 import { getRunnerInfo, listRecent } from "@/lib/scan/api";
@@ -60,16 +60,23 @@ export function ImportSection({
         onMap(draft);
       }}
     >
-      <p className="text-pretty text-muted">
-        Open or paste a scan or exposure export — BBOT <span className="text-fg">output.json</span>,
-        nmap or masscan XML (<span className="text-fg">-oX</span>), httpx, nuclei or naabu JSON
-        lines, a <span className="text-fg">Shodan</span> / <span className="text-fg">Censys</span>{" "}
-        export, or just a <span className="text-fg">list of IP addresses</span> (one per line), or a
-        list of names, <span className="text-fg">host:port</span> pairs and URLs from a tool such as
-        subfinder, naabu or httpx. Lattice works out which one it is and picks the view: a network
-        goes on the graph, internet hosts on the map. A plain IP list is placed offline, on your
-        machine, with no API key.
-      </p>
+      <details className="group min-w-0 text-pretty text-muted">
+        <summary className="flex cursor-pointer list-none items-start gap-2 hover:text-fg">
+          <span>
+            Open or paste a scan or an export: Lattice works out what it is.{" "}
+            <span className="text-fg underline decoration-line underline-offset-2">Formats</span>
+          </span>
+        </summary>
+        <p className="mt-2">
+          BBOT <span className="text-fg">output.json</span>, nmap or masscan XML (
+          <span className="text-fg">-oX</span>), httpx, nuclei or naabu JSON lines, a{" "}
+          <span className="text-fg">Shodan</span> / <span className="text-fg">Censys</span> export,
+          a <span className="text-fg">list of IP addresses</span> (one per line), or a list of
+          names, <span className="text-fg">host:port</span> pairs and URLs from a tool such as
+          subfinder, naabu or httpx. A network goes on the graph, internet hosts on the map. A plain
+          IP list is placed offline, on your machine, with no API key.
+        </p>
+      </details>
 
       <button
         type="button"
@@ -205,6 +212,7 @@ function FollowFile({
   const [path, setPath] = useState("");
   const [location, setLocation] = useState("local");
   const [, setTick] = useState(0);
+  const [unfolded, setUnfolded] = useState(false);
   const active = follow?.status === "starting" || follow?.status === "following";
 
   const [asked, setAsked] = useState(0);
@@ -288,119 +296,128 @@ function FollowFile({
     : null;
 
   return (
-    <div className="grid gap-2 rounded-xl border border-line p-3">
-      <div className="flex items-center gap-2">
+    // Folded until wanted; open on its own while a file is being followed.
+    <details
+      className="group min-w-0 rounded-xl border border-line p-3"
+      open={unfolded || Boolean(follow)}
+      onToggle={(e) => setUnfolded(e.currentTarget.open)}
+    >
+      <summary className="flex cursor-pointer list-none items-center gap-2">
         <Radio className={"size-4" + (active ? " animate-pulse text-accent" : " text-muted")} />
         <span className="text-sm text-fg">Follow a file</span>
-      </div>
-      <p className="text-pretty text-muted">
-        For a BBOT scan running elsewhere, in a terminal or a container: point at its{" "}
-        <span className="text-fg">output.json</span> and new events are added to the map as BBOT
-        writes them. Lattice reads the file on this PC or inside WSL; nothing leaves the machine.
-      </p>
-      {info && !info.enabled ? (
-        isKeyRefusal(info.reason) ? (
-          <KeyNotice onKey={() => setAsked((n) => n + 1)} />
+        <span className="text-muted">for a BBOT scan still running elsewhere</span>
+        <ChevronRight className="ml-auto size-3.5 shrink-0 text-muted transition-transform group-open:rotate-90" />
+      </summary>
+      <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-2">
+        <p className="text-pretty text-muted">
+          For a BBOT scan running elsewhere, in a terminal or a container: point at its{" "}
+          <span className="text-fg">output.json</span> and new events are added to the map as BBOT
+          writes them. Lattice reads the file on this PC or inside WSL; nothing leaves the machine.
+        </p>
+        {info && !info.enabled ? (
+          isKeyRefusal(info.reason) ? (
+            <KeyNotice onKey={() => setAsked((n) => n + 1)} />
+          ) : (
+            <p className="text-pretty text-fg">{info.reason}</p>
+          )
         ) : (
-          <p className="text-pretty text-fg">{info.reason}</p>
-        )
-      ) : (
-        <>
-          <input
-            value={active && follow ? follow.path : path}
-            onChange={(e) => changePath(e.target.value)}
-            onKeyDown={(e) => {
-              // This sits inside the paste form; Enter follows instead of mapping the paste.
-              if (e.key === "Enter") {
-                e.preventDefault();
-                if (!active) begin();
-              }
-            }}
-            disabled={active}
-            spellCheck={false}
-            placeholder="~/scans/my_scan/output.json"
-            aria-label="Path to a BBOT output.json"
-            className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent disabled:opacity-60"
-          />
-          {!active && (
-            <label className="flex items-center gap-1.5 text-muted">
-              Recent scans
-              <select
-                value=""
-                onChange={(e) => {
-                  if (e.target.value) changePath(e.target.value);
-                }}
-                onFocus={() => setRecentAsked((n) => n + 1)}
-                aria-label="Recent BBOT scans"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
-              >
-                <option value="">
-                  {recent.length ? "Pick a scan to fill the path" : "None found in ~/.bbot/scans"}
-                </option>
-                {recent.map((r) => (
-                  <option key={r.path} value={r.path}>
-                    {r.name} · {bytes(r.size)} · {ago(r.mtime)}
+          <>
+            <input
+              value={active && follow ? follow.path : path}
+              onChange={(e) => changePath(e.target.value)}
+              onKeyDown={(e) => {
+                // This sits inside the paste form; Enter follows instead of mapping the paste.
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  if (!active) begin();
+                }
+              }}
+              disabled={active}
+              spellCheck={false}
+              placeholder="~/scans/my_scan/output.json"
+              aria-label="Path to a BBOT output.json"
+              className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent disabled:opacity-60"
+            />
+            {!active && (
+              <label className="flex items-center gap-1.5 text-muted">
+                Recent scans
+                <select
+                  value=""
+                  onChange={(e) => {
+                    if (e.target.value) changePath(e.target.value);
+                  }}
+                  onFocus={() => setRecentAsked((n) => n + 1)}
+                  aria-label="Recent BBOT scans"
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+                >
+                  <option value="">
+                    {recent.length ? "Pick a scan to fill the path" : "None found in ~/.bbot/scans"}
                   </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {!active && recentNote && <p className="text-pretty text-muted">{recentNote}</p>}
-          <div className="flex flex-wrap items-center gap-2">
-            <label className="flex items-center gap-1.5 text-muted">
-              on
-              <select
-                value={shownLocation}
-                onChange={(e) => setLocation(e.target.value)}
-                disabled={active || !info}
-                aria-label="Where the file is"
-                className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
-              >
-                {(places.length ? places : [{ id: "local", label: "This PC" }]).map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            {active ? (
-              <button
-                type="button"
-                onClick={onStop}
-                className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-4 text-xs text-accent-ink"
-              >
-                <Square className="size-3" /> Stop following
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={begin}
-                disabled={!path.trim() || !info?.enabled}
-                className="h-9 rounded-full bg-accent px-4 text-xs text-accent-ink disabled:opacity-50"
-              >
-                Follow
-              </button>
+                  {recent.map((r) => (
+                    <option key={r.path} value={r.path}>
+                      {r.name} · {bytes(r.size)} · {ago(r.mtime)}
+                    </option>
+                  ))}
+                </select>
+              </label>
             )}
+            {!active && recentNote && <p className="text-pretty text-muted">{recentNote}</p>}
+            <div className="flex flex-wrap items-center gap-2">
+              <label className="flex items-center gap-1.5 text-muted">
+                on
+                <select
+                  value={shownLocation}
+                  onChange={(e) => setLocation(e.target.value)}
+                  disabled={active || !info}
+                  aria-label="Where the file is"
+                  className="h-9 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+                >
+                  {(places.length ? places : [{ id: "local", label: "This PC" }]).map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {active ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-4 text-xs text-accent-ink"
+                >
+                  <Square className="size-3" /> Stop following
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={begin}
+                  disabled={!path.trim() || !info?.enabled}
+                  className="h-9 rounded-full bg-accent px-4 text-xs text-accent-ink disabled:opacity-50"
+                >
+                  Follow
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        {follow && (
+          <div className="text-pretty text-muted tabular-nums" aria-live="polite">
+            {follow.status === "starting" && (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="size-3 animate-spin" /> Opening {follow.path}…
+              </span>
+            )}
+            {follow.status === "following" &&
+              `Following · ${bytes(follow.read)} read` +
+                (since != null
+                  ? ` · last new events ${since < 2 ? "just now" : `${since}s ago`}`
+                  : "")}
+            {follow.status === "stopped" && `Stopped following · ${bytes(follow.read)} read`}
+            {follow.status === "error" && "Couldn't follow that file."}
+            {follow.note && <p className="text-fg">{follow.note}</p>}
           </div>
-        </>
-      )}
-      {follow && (
-        <div className="text-pretty text-muted tabular-nums" aria-live="polite">
-          {follow.status === "starting" && (
-            <span className="inline-flex items-center gap-1.5">
-              <Loader2 className="size-3 animate-spin" /> Opening {follow.path}…
-            </span>
-          )}
-          {follow.status === "following" &&
-            `Following · ${bytes(follow.read)} read` +
-              (since != null
-                ? ` · last new events ${since < 2 ? "just now" : `${since}s ago`}`
-                : "")}
-          {follow.status === "stopped" && `Stopped following · ${bytes(follow.read)} read`}
-          {follow.status === "error" && "Couldn't follow that file."}
-          {follow.note && <p className="text-fg">{follow.note}</p>}
-        </div>
-      )}
-    </div>
+        )}
+      </div>
+    </details>
   );
 }

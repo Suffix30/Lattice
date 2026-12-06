@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Pause, Play, X } from "lucide-react";
+import { ChevronDown, History, Pause, Play, X } from "lucide-react";
 import { countLine, playIndex, type Counts } from "@/lib/monitor/timeline";
 
 const when = (ms: number) =>
@@ -15,6 +15,7 @@ const when = (ms: number) =>
  * A slider over a history's runs, with a play button. Moving it shows the target as it was
  * at that run; play steps through the runs so a month goes by in about ten seconds. The
  * slider is a native range input, so the arrow keys, Home and End work and it has a label.
+ * Until it is opened it is one small History button, so it doesn't take room from the map.
  */
 export function TimeSlider({
   name,
@@ -33,6 +34,7 @@ export function TimeSlider({
   onClose: () => void;
 }) {
   const [playing, setPlaying] = useState(false);
+  const [open, setOpen] = useState(false);
   const last = runs.length - 1;
   const indexRef = useRef(index);
   indexRef.current = index;
@@ -70,6 +72,41 @@ export function TimeSlider({
 
   const date = when(runs[index]);
   const line = countLine(counts);
+  const close = (
+    <button
+      type="button"
+      onClick={onClose}
+      aria-label="Close the history and show everything"
+      title="Close the history and show everything"
+      className="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-fg"
+    >
+      <X className="size-4" />
+    </button>
+  );
+  if (!open) {
+    return (
+      <div
+        role="group"
+        aria-label={`History of ${name}`}
+        className="flex shrink-0 items-center gap-2 border-t border-line bg-surface px-3 py-1.5"
+      >
+        <button
+          type="button"
+          onClick={() => setOpen(true)}
+          aria-expanded={false}
+          title="Step or play through the runs"
+          className="inline-flex h-9 min-w-0 items-center gap-2 rounded-full border border-line px-3 text-xs text-fg hover:bg-surface-2"
+        >
+          <History className="size-4 shrink-0 text-muted" />
+          <span className="truncate tabular-nums">
+            History · Run {index + 1} of {runs.length} · {date}
+          </span>
+        </button>
+        <span className="flex-1" />
+        {close}
+      </div>
+    );
+  }
   return (
     <div
       role="group"
@@ -114,13 +151,18 @@ export function TimeSlider({
       </div>
       <button
         type="button"
-        onClick={onClose}
-        aria-label="Close the history and show everything"
-        title="Close the history and show everything"
+        onClick={() => {
+          setPlaying(false);
+          setOpen(false);
+        }}
+        aria-expanded
+        aria-label="Fold the history to a button"
+        title="Fold the history to a button"
         className="grid size-9 shrink-0 place-items-center rounded-full text-muted hover:bg-surface-2 hover:text-fg"
       >
-        <X className="size-4" />
+        <ChevronDown className="size-4" />
       </button>
+      {close}
     </div>
   );
 }

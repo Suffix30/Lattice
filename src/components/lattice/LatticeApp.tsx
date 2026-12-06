@@ -11,8 +11,6 @@ import {
 import {
   Activity,
   Bookmark,
-  Download,
-  FileText,
   Filter,
   Flame,
   Globe,
@@ -33,6 +31,9 @@ import {
   Trash2,
   Upload,
   X,
+  HardDrive,
+  CircleHelp,
+  ChevronRight,
 } from "lucide-react";
 import { parseScan } from "@/lib/graph/import";
 import { BbotFeed } from "@/lib/graph/bbot";
@@ -132,8 +133,9 @@ import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store"
 import { historyOf, planRun } from "@/lib/monitor/history";
 import { diagnostics, VERSION } from "@/lib/diagnostics";
 import { Projects } from "@/components/lattice/Projects";
+import { ReportMenu } from "@/components/lattice/ReportMenu";
 import { SavedData } from "@/components/lattice/SavedData";
-import { putProjectRun, putProjectState } from "@/lib/project/api";
+import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
 import type { ProjectInfo } from "@/lib/project/projects.server";
 import {
   applyProjectState,
@@ -160,6 +162,7 @@ import { getRunText, getUnread, getWatchTimeline } from "@/lib/monitor/api";
 import { diffFromRun } from "@/lib/monitor/rundiff";
 import { sampleRuns, sampleTimeline, SAMPLE_TARGET } from "@/lib/monitor/sample";
 import { TimeSlider } from "@/components/lattice/TimeSlider";
+import { MapMenu } from "@/components/lattice/NodeMenu";
 import { useTimelineView, type TimelineState } from "@/components/lattice/useTimelineView";
 import { WatchesPanel } from "@/components/lattice/WatchesPanel";
 import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
@@ -176,6 +179,7 @@ import {
   DEFAULT_FORCES,
 } from "@/lib/graph/simulation";
 import type { GraphData, GraphNode, Kind } from "@/lib/graph/types";
+import { splitFacts } from "@/lib/graph/facts";
 
 type Api = {
   reheat: () => void;
@@ -198,14 +202,20 @@ const LIST_MAX = 200;
 /** Far enough out to frame a scan of a few thousand nodes. */
 const MIN_ZOOM = 0.03;
 
-/** The four things you can do, one per icon in the side bar. */
-type Section = "run" | "import" | "nodes" | "changes" | "map";
+/** What you can do, one per icon in the side bar. */
+type Section = "run" | "import" | "nodes" | "changes" | "data" | "map";
 
 const SECTIONS: Array<{ id: Section; label: string; hint: string; icon: typeof Radar }> = [
   { id: "run", label: "Run", hint: "Run a scan", icon: Radar },
   { id: "import", label: "Import", hint: "Import a scan file", icon: Upload },
   { id: "nodes", label: "Nodes", hint: "Search and browse what's on the map", icon: ListTree },
   { id: "changes", label: "Changes", hint: "What changed since the last scan", icon: Activity },
+  {
+    id: "data",
+    label: "Data",
+    hint: "Projects on disk, backups and what is kept",
+    icon: HardDrive,
+  },
   { id: "map", label: "Layout", hint: "Legend and layout controls", icon: SlidersHorizontal },
 ];
 
@@ -608,6 +618,9 @@ export function LatticeApp() {
   const [query, setQuery] = useState("");
   const [focusSearch, setFocusSearch] = useState(0);
   const [frozen, setFrozen] = useState(false);
+  // The map's right-click menu: where it opened, and the node under it (null: empty space).
+  const [menu, setMenu] = useState<{ x: number; y: number; id: string | null } | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
   // A node the slider hasn't reached yet is not searched, listed or clicked.
@@ -621,6 +634,7 @@ export function LatticeApp() {
         notes,
         scope,
         software,
+        links: tv.shownGraph.links,
       }),
     [tv.shownGraph, shownRows, software, query, labels, notes, scope],
   );
@@ -809,6 +823,13 @@ export function LatticeApp() {
     let mode: "none" | "pan" | "drag" | "pinch" = "none";
     let dragNode: SimNode | null = null;
     let moved = 0;
+    // A long press on a touch screen opens the map's menu, as a right-click does.
+    let press = 0;
+    let pressedAt = -Infinity;
+    const stopPress = () => {
+      window.clearTimeout(press);
+      press = 0;
+    };
     let last = { x: 0, y: 0 };
     let pinchDist = 1;
     let pinchMid = { x: 0, y: 0 };
@@ -1090,6 +1111,7 @@ export function LatticeApp() {
       pts.set(e.pointerId, p);
       moved = 0;
       if (pts.size >= 2) {
+        stopPress();
         endDrag();
         const arr = [...pts.values()];
         mode = "pinch";
@@ -1098,6 +1120,18 @@ export function LatticeApp() {
         return;
       }
       const hit = pick(p.x, p.y);
+      stopPress();
+      if (e.pointerType !== "mouse") {
+        const at = { x: e.clientX, y: e.clientY };
+        press = window.setTimeout(() => {
+          press = 0;
+          if (moved > 8 || pts.size !== 1) return;
+          pressedAt = performance.now();
+          endDrag();
+          mode = "none";
+          setMenu({ ...at, id: hit?.id ?? null });
+        }, 550);
+      }
       if (hit) {
         mode = "drag";
         dragNode = hit;
@@ -1133,6 +1167,7 @@ export function LatticeApp() {
       const prev = pts.get(e.pointerId)!;
       moved += Math.hypot(p.x - prev.x, p.y - prev.y);
       pts.set(e.pointerId, p);
+      if (moved > 8) stopPress();
 
       if (mode === "pinch" && pts.size >= 2) {
         const arr = [...pts.values()];
@@ -1185,6 +1220,7 @@ export function LatticeApp() {
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      stopPress();
       pts.delete(e.pointerId);
       if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
       if (pts.size >= 2) return;
@@ -1210,6 +1246,16 @@ export function LatticeApp() {
       const p = local(e);
       const factor = Math.exp(-e.deltaY * 0.0014);
       zoomAt(p.x, p.y, cam.k * factor);
+    };
+
+    // The map's own menu in place of the browser's (which only offers to save the canvas).
+    const onMenu = (e: MouseEvent) => {
+      e.preventDefault();
+      // Some phones send this after a long press too: that press has opened the menu already.
+      if (performance.now() - pressedAt < 1000) return;
+      const p = local(e);
+      const hit = pick(p.x, p.y);
+      setMenu({ x: e.clientX, y: e.clientY, id: hit?.id ?? null });
     };
 
     const onDbl = (e: MouseEvent) => {
@@ -1258,6 +1304,7 @@ export function LatticeApp() {
     canvas.addEventListener("pointercancel", onPointerUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("dblclick", onDbl);
+    canvas.addEventListener("contextmenu", onMenu);
     window.addEventListener("keydown", onKey);
     const onFonts = () => {
       palette = readPalette(canvas.parentElement);
@@ -1277,6 +1324,8 @@ export function LatticeApp() {
       canvas.removeEventListener("pointercancel", onPointerUp);
       canvas.removeEventListener("wheel", onWheel);
       canvas.removeEventListener("dblclick", onDbl);
+      canvas.removeEventListener("contextmenu", onMenu);
+      stopPress();
       window.removeEventListener("keydown", onKey);
     };
   }, []);
@@ -1689,8 +1738,23 @@ export function LatticeApp() {
     const ok = mapText(text, meta, opts);
     const p = project;
     if (!ok || !p || !text.trim() || opts?.restore || looksLikeShare(text)) return ok;
+    keepInProject(p, meta, (name) => putProjectRun({ data: { id: p.id, name, text } }));
+    return ok;
+  }
+
+  /** A scan drawn live has finished: the server keeps its output in the open project. */
+  function keepLiveScan(scan: string, meta: MapMeta) {
+    const p = project;
+    if (p) keepInProject(p, meta, (name) => keepScanInProject({ data: { id: p.id, scan, name } }));
+  }
+
+  function keepInProject(
+    p: ActiveProject,
+    meta: MapMeta | undefined,
+    put: (name: string) => Promise<{ run: { name: string }; added: boolean }>,
+  ) {
     const name = meta?.title || lastTitleRef.current || "Scan";
-    putProjectRun({ data: { id: p.id, name, text } })
+    put(name)
       .then((r) => {
         setProjectRuns((n) => n + 1);
         setProjectStatus(r.added ? `Kept ${r.run.name} in the project.` : null);
@@ -1700,7 +1764,6 @@ export function LatticeApp() {
           `${name} was not kept in the project: ${e instanceof Error ? e.message : "Lattice couldn't reach its server."}`,
         ),
       );
-    return ok;
   }
 
   /**
@@ -2059,6 +2122,7 @@ export function LatticeApp() {
               active={section === "run"}
               onMap={mapAndKeep}
               onLive={liveText}
+              onKeep={keepLiveScan}
               onActivity={onScanActivity}
             />
             {section === "import" && (
@@ -2132,11 +2196,6 @@ export function LatticeApp() {
               ))}
             {section === "changes" && (
               <div className="grid gap-4">
-                <WatchesPanel
-                  active={section === "changes"}
-                  onDraw={drawWatchRun}
-                  onUnread={setUnreadWatch}
-                />
                 <ChangesSection
                   diff={diff}
                   target={diffTarget}
@@ -2181,6 +2240,31 @@ export function LatticeApp() {
                       : undefined
                   }
                 />
+                <WatchesPanel
+                  active={section === "changes"}
+                  onDraw={drawWatchRun}
+                  onUnread={setUnreadWatch}
+                />
+              </div>
+            )}
+            {section === "data" && (
+              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 text-xs">
+                <Projects
+                  active={project}
+                  status={projectStatus}
+                  runsChanged={projectRuns}
+                  onOpen={openProject}
+                  onClose={closeProject}
+                  onLoadRun={(text) => mapText(text)}
+                />
+                <SavedData
+                  onDeleteHistory={(key) => {
+                    clearSnapshots(key);
+                    setPending(dropHistory(key));
+                    if (key === diffKey) clearChanges();
+                  }}
+                  onRestored={reloadSaved}
+                />
               </div>
             )}
             {section === "map" && (
@@ -2188,26 +2272,6 @@ export function LatticeApp() {
                 graph={graph}
                 forces={forces}
                 onForces={tune}
-                saved={
-                  <>
-                    <Projects
-                      active={project}
-                      status={projectStatus}
-                      runsChanged={projectRuns}
-                      onOpen={openProject}
-                      onClose={closeProject}
-                      onLoadRun={(text) => mapText(text)}
-                    />
-                    <SavedData
-                      onDeleteHistory={(key) => {
-                        clearSnapshots(key);
-                        setPending(dropHistory(key));
-                        if (key === diffKey) clearChanges();
-                      }}
-                      onRestored={reloadSaved}
-                    />
-                  </>
-                }
                 diag={() =>
                   diagnostics({
                     graph,
@@ -2235,10 +2299,10 @@ export function LatticeApp() {
         )}
 
         {/* The map (graph or globe), with its own toolbar above it. */}
-        <section className="flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-bg">
-          <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line pr-1.5 pl-2">
+        <section className="@container flex min-h-48 min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-line bg-bg">
+          <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line py-1 pr-1.5 pl-2">
             <div
-              className="flex items-center rounded-full border border-line p-0.5"
+              className="flex shrink-0 items-center rounded-full border border-line p-0.5"
               role="radiogroup"
               aria-label="View"
             >
@@ -2295,7 +2359,7 @@ export function LatticeApp() {
                 <Table2 className="size-4" />
               </button>
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-28 flex-1">
               <p className="truncate text-sm leading-tight text-fg">
                 {view === "graph"
                   ? graph.title
@@ -2327,22 +2391,7 @@ export function LatticeApp() {
               </ToolButton>
             )}
             {(graph.nodes.length > 0 || geo.length > 0) && (
-              <ToolButton
-                label="Report"
-                title="Open a printable report of the hosts, findings and exposure"
-                onClick={exportReport}
-              >
-                <FileText className="size-4" />
-              </ToolButton>
-            )}
-            {(graph.nodes.length > 0 || geo.length > 0) && (
-              <ToolButton
-                label="Save report"
-                title="Download the report as an HTML file"
-                onClick={saveReport}
-              >
-                <Download className="size-4" />
-              </ToolButton>
+              <ReportMenu onOpen={exportReport} onSave={saveReport} />
             )}
             {(graph.nodes.length > 0 || geo.length > 0) && (
               <CopyAs graph={graph} geo={geo} scope={scope} />
@@ -2389,7 +2438,7 @@ export function LatticeApp() {
                 >
                   <LocateFixed className="size-4" />
                 </ToolButton>
-                <div className="flex items-center rounded-full border border-line">
+                <div className="flex shrink-0 items-center rounded-full border border-line">
                   <button
                     type="button"
                     aria-label="Zoom out"
@@ -2447,7 +2496,7 @@ export function LatticeApp() {
                     <LocateFixed className="size-4" />
                   </ToolButton>
                 )}
-                <div className="flex items-center rounded-full border border-line">
+                <div className="flex shrink-0 items-center rounded-full border border-line">
                   <button
                     type="button"
                     aria-label="Zoom out"
@@ -2681,6 +2730,42 @@ export function LatticeApp() {
           </>
         )}
       </div>
+      {menu && view === "graph" && (
+        <MapMenu
+          at={menu}
+          graph={tv.shownGraph}
+          held={menu.id ? holds.has(menu.id) : false}
+          status={menu.id ? (noteFor(notes, menu.id)?.status ?? null) : null}
+          marks={marks}
+          frozen={frozen}
+          onClose={closeMenu}
+          actions={{
+            onCopy: (text) =>
+              void navigator.clipboard
+                .writeText(text)
+                .then(() => setToast(`Copied ${text}`))
+                .catch(() => setToast("The browser didn't allow copying.")),
+            onOpen: (url) => void window.open(url, "_blank", "noopener,noreferrer"),
+            onDetails: () => menu.id && setSelectedId(menu.id),
+            onStatus: (status) => menu.id && setNote(menu.id, { status }),
+            onScope: (state) => {
+              const address = menu.id ? addressFromId(menu.id) : null;
+              if (address) setScope(address, state);
+            },
+            onHold: () => menu.id && toggleHold(menu.id),
+            onNear: () => {
+              if (!menu.id) return;
+              setQuery(
+                `near:${/[\s"]/.test(menu.id) ? `"${menu.id.replace(/"/g, "")}"` : menu.id}`,
+              );
+              setSection("nodes");
+            },
+            onFit: () => apiRef.current?.fit(),
+            onReheat: () => apiRef.current?.reheat(),
+            onFreeze: () => apiRef.current?.toggleFreeze(),
+          }}
+        />
+      )}
       {toast && (
         <button
           type="button"
@@ -3108,21 +3193,18 @@ function MapSection({
   forces,
   onForces,
   diag,
-  saved,
 }: {
   graph: GraphData;
   forces: Forces;
   onForces: (next: Forces) => void;
   diag: () => string;
-  /** What is kept in this browser, with backup and restore. */
-  saved: React.ReactNode;
 }) {
   const counts = KINDS.map((kind) => ({
     kind,
     n: graph.nodes.filter((x) => x.kind === kind).length,
   }));
   return (
-    <div className="grid gap-5 text-xs">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-5 text-xs">
       <section className="grid gap-1">
         <p className="font-display text-base text-fg">{graph.title}</p>
         <p className="text-muted">{graph.kicker}</p>
@@ -3187,19 +3269,39 @@ function MapSection({
         </button>
       </section>
 
-      <section className="grid gap-1 text-pretty text-muted">
-        <h3 className="text-[11px] tracking-widest uppercase">Getting around</h3>
-        <p>Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.</p>
-        <p>Double-click a node to hold it in place. Held nodes stay put when you reheat.</p>
-        <p>
-          Keys: / search, R reheat, F freeze, 0 fit, Esc close details. On the selected node: T to
-          do, I interesting, D tested, X false positive (again to clear). ] and [ step through the
-          matches, or through everything with a status.
-        </p>
-      </section>
-      {saved}
+      <details className="group grid min-w-0 gap-1 text-pretty text-muted">
+        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 hover:text-fg">
+          <CircleHelp className="size-3.5 shrink-0" />
+          <span>Mouse and keys</span>
+        </summary>
+        <div className="mt-1 grid gap-1">
+          <p>Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.</p>
+          <p>Double-click a node to hold it in place. Held nodes stay put when you reheat.</p>
+          <p>
+            Keys: / search, R reheat, F freeze, 0 fit, Esc close details. On the selected node: T to
+            do, I interesting, D tested, X false positive (again to clear). ] and [ step through the
+            matches, or through everything with a status.
+          </p>
+        </div>
+      </details>
       <DiagnosticsBlock read={diag} />
     </div>
+  );
+}
+
+function FactList({ facts, className }: { facts: GraphNode["facts"]; className?: string }) {
+  return (
+    <dl className={className}>
+      {facts.map((f) => (
+        <div
+          key={f.k}
+          className="flex items-baseline justify-between gap-4 border-t border-line py-2 text-sm"
+        >
+          <dt className="shrink-0 text-muted">{f.k}</dt>
+          <dd className="min-w-0 text-right break-words text-fg tabular-nums">{f.v}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
@@ -3296,7 +3398,7 @@ function ToolButton({
       aria-pressed={pressed}
       onClick={onClick}
       className={
-        "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full border text-sm md:w-auto md:px-3.5 " +
+        "inline-flex h-11 w-11 shrink-0 items-center justify-center gap-2 rounded-full border text-sm @min-[74rem]:w-auto @min-[74rem]:px-3.5 " +
         "transition-[background-color,border-color,color] duration-150 ease-out " +
         (pressed
           ? "border-accent bg-accent text-accent-ink"
@@ -3304,7 +3406,7 @@ function ToolButton({
       }
     >
       {children}
-      <span className="hidden md:inline">{label}</span>
+      <span className="hidden whitespace-nowrap @min-[74rem]:inline">{label}</span>
     </button>
   );
 }
@@ -3636,6 +3738,7 @@ function Inspector({
     rows.sort((a, b) => a.label.localeCompare(b.label));
     return rows;
   }, [graph, node.id, labels]);
+  const facts = useMemo(() => splitFacts(node, [kindLabel(node.kind), name ?? ""]), [node, name]);
 
   return (
     <aside
@@ -3722,21 +3825,16 @@ function Inspector({
             onSet={(s) => onScope(address, s)}
           />
         )}
-        <dl className="mt-4">
-          {node.facts.map((f) => (
-            <div
-              key={f.k}
-              className="flex items-baseline justify-between gap-4 border-t border-line py-2 text-sm"
-            >
-              <dt className="text-muted">{f.k}</dt>
-              <dd className="text-right text-fg tabular-nums">{f.v}</dd>
-            </div>
-          ))}
-          <div className="flex items-baseline justify-between gap-4 border-t border-line py-2 text-sm">
-            <dt className="text-muted">Links</dt>
-            <dd className="text-fg tabular-nums">{neighbors.length}</dd>
-          </div>
-        </dl>
+        {facts.main.length > 0 && <FactList facts={facts.main} className="mt-4" />}
+        {facts.raw.length > 0 && (
+          <details className="group mt-3 min-w-0 text-sm">
+            <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-xs text-muted hover:text-fg">
+              <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+              What the scanner recorded · {facts.raw.length}
+            </summary>
+            <FactList facts={facts.raw} className="mt-1" />
+          </details>
+        )}
         <ul className="mt-3 flex flex-wrap gap-2">
           {node.tags.map((tag) => (
             <li key={tag}>
@@ -3756,7 +3854,9 @@ function Inspector({
           busy={enrichBusy === enrichIpAddr}
           onEnrich={() => enrichIpAddr && onEnrich(enrichIpAddr)}
         />
-        <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">Connected</h3>
+        <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">
+          Connected · {neighbors.length}
+        </h3>
         <ul className="mt-2">
           {neighbors.map((n) => (
             <li key={n.id + n.edge}>

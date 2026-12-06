@@ -64,7 +64,7 @@ export function CopyAs({
           setNote("");
         }}
         className={
-          "inline-flex h-11 w-11 items-center justify-center gap-2 rounded-full border text-sm md:w-auto md:px-3.5 " +
+          "inline-flex h-11 w-11 shrink-0 items-center justify-center gap-2 rounded-full border text-sm @min-[74rem]:w-auto @min-[74rem]:px-3.5 " +
           "transition-[background-color,border-color,color] duration-150 ease-out " +
           (open
             ? "border-accent bg-accent text-accent-ink"
@@ -72,7 +72,7 @@ export function CopyAs({
         }
       >
         <Copy className="size-4" />
-        <span className="hidden md:inline">Copy as</span>
+        <span className="hidden whitespace-nowrap @min-[74rem]:inline">Copy as</span>
       </button>
       {open && (
         <div className="absolute right-0 top-12 z-30 grid w-64 gap-1 rounded-xl border border-line bg-surface p-2 text-xs shadow-lg">

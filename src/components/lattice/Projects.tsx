@@ -121,7 +121,7 @@ export function Projects({
   const others = (list ?? []).filter((p) => p.id !== active?.id);
 
   return (
-    <section className="grid gap-3 border-t border-line pt-4" aria-label="Projects on disk">
+    <section className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3" aria-label="Projects on disk">
       <h3 className="text-[11px] tracking-widest text-muted uppercase">Projects on disk</h3>
       <p className="text-pretty text-muted">
         A project is a folder in Lattice's data folder. While one is open, each scan you open or run
@@ -129,7 +129,7 @@ export function Projects({
         the set named after it.
       </p>
       {active ? (
-        <div className="grid gap-2 rounded-xl border border-accent p-3">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-2 rounded-xl border border-accent p-3">
           <div className="flex items-center justify-between gap-2">
             <span className="min-w-0">
               <span className="block truncate text-fg">{active.name}</span>
@@ -148,7 +148,7 @@ export function Projects({
           </div>
           {status && <p className="text-pretty text-muted">{status}</p>}
           {runs.length > 0 && (
-            <ul className="grid">
+            <ul className="grid grid-cols-[minmax(0,1fr)]">
               {[...runs].reverse().map((r) => (
                 <li
                   key={r.id}
@@ -204,7 +204,7 @@ export function Projects({
         </p>
       )}
       {others.length > 0 && (
-        <ul className="grid">
+        <ul className="grid grid-cols-[minmax(0,1fr)]">
           {others.map((p) => (
             <li
               key={p.id}

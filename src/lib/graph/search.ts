@@ -15,6 +15,10 @@ export type SearchContext = {
   scope?: Record<string, "in" | "out">;
   /** The software seen on each host, by host node id (see softwareByHost). */
   software?: Map<string, string[]>;
+  /** The map's links, for `near:` (a node and what is linked to it). */
+  links?: { source: string; target: string }[];
+  /** Filled in by searchNodes: the ids each `near:` value stands for. */
+  near?: Map<string, Set<string>>;
 };
 
 /** One word of a query: `-` excludes, `field:value` looks at one thing, the rest is text. */
@@ -39,6 +43,7 @@ const FIELDS: Record<string, string> = {
   title: "title",
   tag: "tag",
   note: "note",
+  near: "near",
 };
 
 /** Split a query into terms. `field:"two words"` keeps the words together. */
@@ -122,6 +127,8 @@ function fieldMatch(
       return has(row?.titles ?? [], v) || has(n.kind === "web" ? n.facts.map((f) => f.v) : [], v);
     case "tag":
       return has(n.tags, v);
+    case "near":
+      return Boolean(ctx?.near?.get(v)?.has(n.id.toLowerCase()));
     case "note": {
       const note = ctx?.notes ? noteFor(ctx.notes, n.id)?.note : undefined;
       return Boolean(note && note.toLowerCase().includes(v));
@@ -131,11 +138,21 @@ function fieldMatch(
   }
 }
 
+/** For each id: itself and the ids one link away from it. */
+function nearSets(ids: string[], links: { source: string; target: string }[]) {
+  const out = new Map(ids.map((id) => [id, new Set([id])]));
+  for (const l of links) {
+    out.get(l.source.toLowerCase())?.add(l.target.toLowerCase());
+    out.get(l.target.toLowerCase())?.add(l.source.toLowerCase());
+  }
+  return out;
+}
+
 /**
  * Nodes matching every term of the query, or null when the query is empty. Plain words are
  * looked for anywhere in a node's text; `port:3389`, `service:ssh`, `kind:host`, `sev:high`,
- * `status:todo`, `scope:out`, `name:`, `title:`, `tag:` and `note:` look at one thing, and
- * `-` in front of a term leaves out what it matches.
+ * `status:todo`, `scope:out`, `name:`, `title:`, `tag:`, `note:` and `near:` (a node's id and
+ * what is linked to it) look at one thing, and `-` in front of a term leaves out what it matches.
  */
 export function searchNodes(
   nodes: GraphNode[],
@@ -145,6 +162,8 @@ export function searchNodes(
 ): GraphNode[] | null {
   const terms = parseQuery(query.trim());
   if (!terms.length) return null;
+  const nearIds = terms.filter((t) => t.field === "near").map((t) => t.value);
+  if (nearIds.length) ctx = { ...ctx, near: nearSets(nearIds, ctx?.links ?? []) };
   return nodes.filter((n) => terms.every((t) => fieldMatch(n, t, labels, ctx) !== t.not));
 }
 

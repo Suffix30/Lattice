@@ -85,7 +85,10 @@ export function SavedData({
   };
 
   return (
-    <section className="grid gap-3 border-t border-line pt-4" aria-label="Saved in this browser">
+    <section
+      className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 border-t border-line pt-4"
+      aria-label="Saved in this browser"
+    >
       <div className="flex items-baseline justify-between gap-2">
         <h3 className="text-[11px] tracking-widest text-muted uppercase">Saved in this browser</h3>
         <span className="text-muted tabular-nums">about {sizeLabel(data.total)}</span>
@@ -161,7 +164,7 @@ export function SavedData({
         </div>
       )}
       {note && <p className="text-pretty text-muted">{note}</p>}
-      <div className="grid gap-1">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
         <h4 className="text-[11px] text-muted">
           Scan histories · {data.histories.length}
           {data.review.runs ? ` · ${data.review.runs} runs to review` : ""}
@@ -171,7 +174,7 @@ export function SavedData({
             None yet. A finished scan is kept here to compare with the next.
           </p>
         )}
-        <ul className="grid">
+        <ul className="grid grid-cols-[minmax(0,1fr)]">
           {data.histories.map((h) => (
             <li
               key={h.key}
@@ -221,9 +224,9 @@ export function SavedData({
           ))}
         </ul>
       </div>
-      <div className="grid gap-1">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1">
         <h4 className="text-[11px] text-muted">Sets of names and marks · {data.sets.length}</h4>
-        <ul className="grid">
+        <ul className="grid grid-cols-[minmax(0,1fr)]">
           {data.sets.map((s) => (
             <li
               key={s.name}

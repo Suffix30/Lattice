@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, RefreshCw } from "lucide-react";
+import { ChevronRight, Eye, RefreshCw } from "lucide-react";
 import { getMonitor, getWatchRuns, seedWatchFrom } from "@/lib/monitor/api";
 import { heartbeat } from "@/lib/monitor/heartbeat";
 import { summaryParts } from "@/lib/monitor/webhook";
@@ -116,7 +116,7 @@ export function WatchesPanel({
 
   if (problem && isKeyRefusal(problem)) {
     return (
-      <section className="grid gap-2 border-b border-line pb-4" aria-label="Watches">
+      <section className="grid gap-2 border-t border-line pt-4" aria-label="Watches">
         <h3 className="flex items-center gap-2 text-[11px] tracking-widest text-muted uppercase">
           <Eye className="size-3.5" /> Watches
         </h3>
@@ -129,8 +129,9 @@ export function WatchesPanel({
     return problem ? <p className="text-xs text-pretty text-muted">{problem}</p> : null;
   }
 
+  const watching = view.watches.length + view.scans.length;
   return (
-    <section className="grid gap-2 border-b border-line pb-4 text-xs" aria-label="Watches">
+    <section className="grid gap-2 border-t border-line pt-4 text-xs" aria-label="Watches">
       <h3 className="flex items-center justify-between text-[11px] tracking-widest text-muted uppercase">
         <span className="inline-flex items-center gap-2">
           <Eye className="size-3.5" /> Watches
@@ -150,16 +151,7 @@ export function WatchesPanel({
         </p>
       ))}
       <ScanWatches scans={view.scans} onDraw={onDraw} onChanged={() => void refresh()} />
-      {view.watches.length === 0 ? (
-        view.scans.length ? null : (
-          <p className="text-pretty text-muted">
-            Nothing is being watched. Point Lattice at a folder where your BBOT scans are written,
-            or have it run a scan on a timer, and it compares each finished run with everything it
-            has seen, even with this page closed. See “Watching a folder” and “Scan watches” in the
-            README.
-          </p>
-        )
-      ) : (
+      {view.watches.length === 0 ? null : (
         <ul className="grid gap-2">
           {view.watches.map((w) => (
             <li key={w.id} className="rounded-xl border border-line">
@@ -252,10 +244,27 @@ export function WatchesPanel({
           ))}
         </ul>
       )}
-      <p className="text-pretty text-muted">
-        {view.ticking ? "The monitor is running." : "The monitor is not running."}
-      </p>
-      <WebhookSettings view={view.webhook} onChanged={() => void refresh()} />
+      {/* Set up once and rarely looked at again: folded under a line that says how things are. */}
+      <details className="group grid min-w-0 gap-2">
+        <summary className="flex min-h-8 cursor-pointer list-none items-center gap-2 text-muted hover:text-fg">
+          <ChevronRight className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
+          <span className="truncate">
+            {watching ? `${watching} ${watching === 1 ? "watch" : "watches"}` : "Nothing watched"} ·{" "}
+            {view.webhook.active ? "alerts on" : "no webhook"} ·{" "}
+            {view.ticking ? "monitor running" : "monitor stopped"}
+          </span>
+        </summary>
+        <div className="mt-2 grid grid-cols-[minmax(0,1fr)] gap-3">
+          {!watching && (
+            <p className="text-pretty text-muted">
+              Point Lattice at a folder where your BBOT scans are written, or have it run a scan on
+              a timer, and it compares each finished run with everything it has seen, even with this
+              page closed. See “Watching a folder” and “Scan watches” in the README.
+            </p>
+          )}
+          <WebhookSettings view={view.webhook} onChanged={() => void refresh()} />
+        </div>
+      </details>
     </section>
   );
 }
