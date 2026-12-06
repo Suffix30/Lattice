@@ -90,7 +90,10 @@ async function fromCrtSh(name: string): Promise<Seen> {
   }
 }
 
-/** Cert Spotter, when crt.sh doesn't answer (it is often down). Oldest first, so one page does. */
+/**
+ * Cert Spotter, when crt.sh doesn't answer (it is often down). Its free API lists only
+ * certificates that are still valid, so this is the oldest current one, not the first ever.
+ */
 async function fromCertSpotter(name: string): Promise<Seen> {
   try {
     const res = await get(
@@ -112,9 +115,19 @@ async function fromCertSpotter(name: string): Promise<Seen> {
   }
 }
 
-/** The oldest certificate in Certificate Transparency that names exactly this name. */
+/**
+ * The oldest certificate in Certificate Transparency that names exactly this name, and whether
+ * only current certificates could be seen (crt.sh down, Cert Spotter answering).
+ */
+export async function certSeen(name: string): Promise<{ seen: Seen; currentOnly: boolean }> {
+  const full = await fromCrtSh(name);
+  if (full !== null) return { seen: full, currentOnly: false };
+  const current = await fromCertSpotter(name);
+  return { seen: current, currentOnly: current !== null };
+}
+
 export async function firstCert(name: string): Promise<Seen> {
-  return (await fromCrtSh(name)) ?? fromCertSpotter(name);
+  return (await certSeen(name)).seen;
 }
 
 /** The Internet Archive's first capture of the name (of its first page by address order). */
@@ -217,7 +230,7 @@ export async function checkFreshness(
   const ips = [...new Set(todo.flatMap((t) => t.ips))];
   const [list, certs, archived, idb] = await Promise.all([
     publicLists(now),
-    pool(todo, AT_ONCE, (t) => firstCert(t.name)),
+    pool(todo, AT_ONCE, (t) => certSeen(t.name)),
     pool(todo, AT_ONCE, (t) => firstArchived(t.name)),
     pool(ips, AT_ONCE, internetDb),
   ]);
@@ -238,11 +251,19 @@ export async function checkFreshness(
     // A source that doesn't answer this time keeps what it said last time, if that is recent.
     const before = Object.hasOwn(store.checks, t.name) ? store.checks[t.name] : undefined;
     const was = before && now - before.at < FRESH_TTL ? before.signals : undefined;
+    // A full answer from crt.sh beats a current-only one from Cert Spotter, even an older one.
+    const cert = certs[i];
+    const wasFull = was && was.firstCert !== null && !was.certCurrentOnly;
+    const certPick =
+      cert && cert.seen !== null && !(cert.currentOnly && wasFull)
+        ? { firstCert: cert.seen, current: cert.currentOnly }
+        : { firstCert: was?.firstCert ?? null, current: Boolean(was?.certCurrentOnly) };
     return {
       name: t.name,
       at: now,
       signals: {
-        firstCert: certs[i] ?? was?.firstCert ?? null,
+        firstCert: certPick.firstCert,
+        ...(certPick.current && certPick.firstCert !== null ? { certCurrentOnly: true } : {}),
         firstArchived: archived[i] ?? was?.firstArchived ?? null,
         shodan: shodan ?? (t.ips.length ? (was?.shodan ?? null) : null),
         listed: list ? listedIn(t.name, list) : (was?.listed ?? null),
@@ -260,7 +281,7 @@ export async function checkFreshness(
   return {
     checked,
     unanswered: {
-      certificates: certs.filter((c) => c === null).length,
+      certificates: certs.filter((c) => c.seen === null).length,
       archive: archived.filter((c) => c === null).length,
       shodan: idb.filter((c) => c === null).length,
       lists: !list,

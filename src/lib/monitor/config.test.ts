@@ -51,6 +51,28 @@ describe("watch settings", () => {
     expect(program.scans[0].program).toEqual({ rate: 3, header: "X-Bug-Bounty: someone" });
   });
 
+  it("reads which pages get screenshots, off unless named", () => {
+    const scan = (extra: Record<string, unknown>) => ({
+      name: "W",
+      source: {
+        kind: "scan",
+        location: "local",
+        engine: "nmap",
+        targets: ["127.0.0.1"],
+        every: "1h",
+        ...extra,
+      },
+    });
+    expect(parseWatches([scan({})]).scans[0].screenshots).toEqual([]);
+    const on = parseWatches([
+      scan({ screenshots: ["*.App.Example", "admin.*", "www.example.com", "*", "*"] }),
+    ]);
+    expect(on.problems).toEqual([]);
+    expect(on.scans[0].screenshots).toEqual(["*.app.example", "admin.*", "www.example.com", "*"]);
+    for (const bad of [["a b"], ["*foo"], ["../x"], [""]])
+      expect(parseWatches([scan({ screenshots: bad })]).scans).toEqual([]);
+  });
+
   it("reads folder watches both ways, and scan watches", () => {
     const out = parseWatches([
       { location: "wsl:lab-distro", folder: "~/.bbot/scans" },

@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import {
@@ -148,7 +149,9 @@ import {
   type TakeoverCheck,
   type TakeoverLead,
 } from "@/lib/graph/takeover";
+import { ShotPanel } from "@/components/lattice/Screenshots";
 import { TakeoverList, TakeoverPanel } from "@/components/lattice/TakeoverList";
+import { pickUrls } from "@/lib/shots/shots";
 import { FreshnessList } from "@/components/lattice/FreshnessList";
 import { freshNames } from "@/lib/graph/freshness";
 import { LookAlikePanel, LookAlikes } from "@/components/lattice/LookAlikes";
@@ -2757,6 +2760,13 @@ export function LatticeApp() {
                 takeover={takeoverNames}
                 origins={originsByAddress}
                 undrawn={undrawnHosts(graph)}
+                shots={{
+                  program: scopeRules.program,
+                  scopeRules: rulesText,
+                  excluded: (host) =>
+                    scopeRules.rules.length > 0 &&
+                    ruleVerdict([host], scopeRules.rules).state === "out",
+                }}
                 onOpen={openTableHost}
                 onScope={(addresses, state) => {
                   for (const a of addresses) setScope(a, state);
@@ -2939,6 +2949,18 @@ export function LatticeApp() {
                     origin: looks.origins.find((o) => o.hostId === selected.id),
                   }}
                   history={mapRun?.key ?? ""}
+                  shots={{
+                    urls: pickUrls(
+                      selected.id.startsWith("web:")
+                        ? [selected.id.slice(4)]
+                        : (shownRows.find((r) => r.id === selected.id)?.web ?? []),
+                    ),
+                    program: scopeRules.program,
+                    scopeRules: rulesText,
+                    excluded: (host) =>
+                      scopeRules.rules.length > 0 &&
+                      ruleVerdict([host], scopeRules.rules).state === "out",
+                  }}
                 />
               )
             )}
@@ -3961,6 +3983,7 @@ function Inspector({
   takeover,
   looks,
   history,
+  shots,
 }: {
   width: number;
   graph: GraphData;
@@ -3984,6 +4007,8 @@ function Inspector({
   looks: { shared: ReturnType<typeof sharedBy>; origin?: OriginLead };
   /** The history the map's run is kept in. */
   history: string;
+  /** The host's web pages, for screenshots, and what may be taken. */
+  shots: ComponentProps<typeof ShotPanel>;
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
@@ -4136,6 +4161,7 @@ function Inspector({
           history={history}
           onSelect={onSelect}
         />
+        <ShotPanel key={`shots-${node.id}`} {...shots} />
         <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">
           Connected · {neighbors.length}
         </h3>

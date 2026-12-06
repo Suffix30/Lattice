@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ComponentProps } from "react";
+import { ShotAction } from "@/components/lattice/Screenshots";
 import { CopyFindingMarkdown, TableExport } from "@/components/lattice/TableExport";
 import { own } from "@/lib/dict";
 import type { HostFinding, MapHost } from "@/lib/graph/hosttable";
@@ -7,6 +8,7 @@ import type { Labels } from "@/lib/graph/labels";
 import type { ScopeState } from "@/lib/graph/scope";
 import type { ScopeInfo } from "@/lib/graph/scoperules";
 import { countPorts, reasonsFor, scoreOf, type Reason } from "@/lib/graph/worthalook";
+import { pickUrls } from "@/lib/shots/shots";
 
 type Tab = "look" | "hosts" | "services" | "findings";
 type Dir = 1 | -1;
@@ -85,6 +87,7 @@ export function HostTableView({
   takeover,
   origins,
   undrawn = 0,
+  shots,
   onOpen,
   onScope,
 }: {
@@ -102,6 +105,8 @@ export function HostTableView({
   origins?: Map<string, string>;
   /** Hosts in the table that did not fit on the map. */
   undrawn?: number;
+  /** What screenshots of the ticked hosts' pages may take. */
+  shots: Omit<ComponentProps<typeof ShotAction>, "urls">;
   onOpen: (host: MapHost) => void;
   onScope: (addresses: string[], state: ScopeState | null) => void;
 }) {
@@ -381,6 +386,11 @@ export function HostTableView({
           >
             Copy host:port
           </button>
+          <ShotAction
+            key={selectedHosts.join(" ")}
+            urls={pickUrls(rows.filter((r) => selected.has(r.key)).flatMap((r) => r.host.web))}
+            {...shots}
+          />
           <button
             type="button"
             className="text-muted hover:text-fg"

@@ -1,10 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { MAX_TAKEOVER_NAMES, type TakeoverReport } from "@/lib/graph/takeover";
+import { MAX_SHOT_URLS, type ShotEntry, type ShotReport } from "@/lib/shots/shots";
 import { tidyProgram } from "@/lib/scan/program";
 import {
   locationId,
   programSchema,
+  scopeRulesText,
   sshUser as sshUserPattern,
   startSchema,
 } from "@/lib/scan/schema";
@@ -147,4 +149,47 @@ export const checkTakeovers = createServerFn({ method: "POST" })
     if (scanOff()) throw new Error(SCAN_OFF);
     const { checkTakeovers: run } = await import("@/lib/graph/takeover.server");
     return run(data.names, tidyProgram(data.program));
+  });
+
+const pageUrl = z.string().trim().max(2048);
+
+/**
+ * Take screenshots of the web pages someone picked (see shots.server.ts). The browser sends
+ * requests to them, so it needs the same yes as a scan, keeps to the set's scope rules and
+ * the scope file, and LATTICE_SCAN=off stops it.
+ */
+export const takeShots = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      urls: z.array(pageUrl).min(1).max(MAX_SHOT_URLS),
+      authorized: z.literal(true),
+      program: programSchema.optional(),
+      scopeRules: scopeRulesText.optional(),
+    }),
+  )
+  .handler(async ({ data }): Promise<ShotReport> => {
+    if (scanOff()) throw new Error(SCAN_OFF);
+    const { takeShots: run } = await import("@/lib/shots/shots.server");
+    return run({
+      urls: data.urls,
+      program: tidyProgram(data.program),
+      pageRules: data.scopeRules,
+      by: "you",
+    });
+  });
+
+/** What is kept for these pages: when each image was taken, its title and status. */
+export const getShots = createServerFn({ method: "POST" })
+  .validator(z.object({ urls: z.array(pageUrl).max(500) }))
+  .handler(async ({ data }): Promise<ShotEntry[]> => {
+    const { shotsFor } = await import("@/lib/shots/shots.server");
+    return shotsFor(data.urls);
+  });
+
+/** One kept image, as a data address. */
+export const getShotImage = createServerFn({ method: "POST" })
+  .validator(z.object({ url: pageUrl, at: z.string().max(40) }))
+  .handler(async ({ data }): Promise<string | null> => {
+    const { shotImage } = await import("@/lib/shots/shots.server");
+    return shotImage(data.url, data.at);
   });

@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 /**
  * Remake the screenshots in docs/images. Starts a clean copy of the built Lattice (its own
- * data folder, the background monitor off), opens it in headless Chrome at 1920x1080, loads
- * the built-in sample (made-up hosts on documentation addresses) and takes each shot. Nothing
- * of yours is on the map. Run `npm run build` first. Needs Chrome, Chromium or Edge; set
+ * data folder), opens it in headless Chrome at 1920x1080, loads the built-in sample (made-up
+ * hosts on documentation addresses) and takes each shot. Nothing of yours is on the map. The
+ * data folder starts with made-up duplicate-risk answers, two kept screenshots of the sample's
+ * shop site and a watch with four weeks of made-up history, so those have something to show.
+ * Run `npm run build` first. Needs Chrome, Chromium or Edge; set
  * CHROME to its path if it isn't found. The map shot loads street tiles from OpenFreeMap.
  *
  *   node scripts/screenshots.mjs              every shot
  *   node scripts/screenshots.mjs graph map    only these (the steps before them still run)
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -28,10 +31,14 @@ const NAMES = [
   "nodes",
   "slider",
   "table",
+  "screenshots",
   "globe",
   "map",
   "import",
+  "rhythm",
+  "freshness",
 ];
+const DAY = 24 * 3600 * 1000;
 
 const only = process.argv.slice(2);
 const unknown = only.filter((n) => !NAMES.includes(n));
@@ -209,6 +216,15 @@ async function openChrome(chrome, profile) {
       }
       await sleep(800);
     },
+    /** The page as a 1280x800 JPEG, the way Lattice keeps a web page screenshot. */
+    async jpeg() {
+      const { data } = await send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 70,
+        clip: { x: 0, y: 0, width: 1280, height: 800, scale: 1 },
+      });
+      return Buffer.from(data, "base64");
+    },
     async shot(name) {
       if (only.length && !only.includes(name)) return;
       const { data } = await send("Page.captureScreenshot", { format: "png" });
@@ -227,8 +243,185 @@ async function openChrome(chrome, profile) {
   return b;
 }
 
+/** A made-up home page for the sample's shop site, in two looks. */
+const samplePage = (
+  headline,
+  color,
+) => `<!doctype html><html><body style="margin:0;font:18px system-ui,sans-serif;background:#f6f7f9;color:#1d2433">
+<header style="background:${color};color:#fff;padding:22px 48px;font-size:26px;font-weight:700">Northwind <span style="font-weight:400;font-size:16px;margin-left:32px">Products · Support · About</span></header>
+<main style="padding:72px 48px;max-width:760px"><h1 style="font-size:44px;margin:0 0 18px">${headline}</h1>
+<p>Example content for Lattice's screenshots. Northwind is a made-up company.</p>
+<a style="display:inline-block;margin-top:24px;padding:14px 28px;background:${color};color:#fff;border-radius:8px;text-decoration:none">Get started</a></main></body></html>`;
+
+/**
+ * Screenshots kept for the sample's shop site, as if taken twice: the page changed between.
+ * Written straight into the data folder, in the form shots.server.ts keeps them.
+ */
+async function seedShots(b, home) {
+  const url = "https://shop.northwind.example";
+  const dir = join(home, "shots", createHash("sha256").update(url).digest("hex").slice(0, 16));
+  mkdirSync(dir, { recursive: true });
+  const now = Date.now();
+  const looks = [
+    {
+      at: now - 9 * DAY,
+      hash: "0".repeat(64),
+      html: samplePage("Tea, coffee and more since 1994", "#1d3557"),
+    },
+    {
+      at: now - 2 * DAY,
+      hash: "f".repeat(64),
+      html: samplePage("Sign in to the new customer portal", "#8a2c4b"),
+    },
+  ];
+  const versions = [];
+  for (const l of looks) {
+    await b.go(`data:text/html;base64,${Buffer.from(l.html).toString("base64")}`);
+    const bytes = await b.jpeg();
+    writeFileSync(join(dir, `${l.at}.jpg`), bytes);
+    const at = new Date(l.at).toISOString();
+    versions.push({ at, hash: l.hash, status: 200, title: "Northwind", bytes: bytes.length });
+  }
+  const entry = { url, checkedAt: versions.at(-1).at, versions };
+  writeFileSync(join(home, "shots", "index.json"), JSON.stringify({ entries: { [url]: entry } }));
+}
+
+const FRESH_NAMES = [
+  "northwind.example",
+  "www.northwind.example",
+  "mail.northwind.example",
+  "shop.northwind.example",
+  "vpn.northwind.example",
+  "api.northwind.example",
+  "grafana.northwind.example",
+  "build.northwind.example",
+  "jenkins.northwind.example",
+  "staging.northwind.example",
+];
+
+/** Made-up duplicate-risk answers for the sample's names: a few fresh, a few picked over. */
+function seedFreshness(home) {
+  const now = Date.now();
+  const s = (firstCert, firstArchived, shodan, listed) => ({
+    firstCert,
+    firstArchived,
+    shodan,
+    listed,
+  });
+  const none = { name: false, address: false, vulns: 0 };
+  const signals = {
+    "staging.northwind.example": s(now - 12 * DAY, "none", none, "none"),
+    "jenkins.northwind.example": s(now - 35 * DAY, "none", { ...none, address: true }, "none"),
+    "build.northwind.example": s(now - 70 * DAY, "none", none, "none"),
+    "grafana.northwind.example": s(
+      now - 200 * DAY,
+      now - 150 * DAY,
+      { ...none, address: true },
+      "none",
+    ),
+    "api.northwind.example": s(
+      now - 500 * DAY,
+      now - 400 * DAY,
+      { ...none, address: true },
+      "wildcard",
+    ),
+    "vpn.northwind.example": s(
+      now - 900 * DAY,
+      now - 800 * DAY,
+      { ...none, address: true },
+      "wildcard",
+    ),
+    "shop.northwind.example": s(
+      now - 1200 * DAY,
+      now - 1100 * DAY,
+      { name: true, address: true, vulns: 0 },
+      "wildcard",
+    ),
+    "mail.northwind.example": s(
+      now - 2000 * DAY,
+      now - 1900 * DAY,
+      { name: true, address: true, vulns: 0 },
+      "name",
+    ),
+    "www.northwind.example": s(
+      now - 3000 * DAY,
+      now - 3200 * DAY,
+      { name: true, address: true, vulns: 2 },
+      "name",
+    ),
+    "northwind.example": s(
+      now - 3000 * DAY,
+      now - 3300 * DAY,
+      { name: true, address: true, vulns: 2 },
+      "name",
+    ),
+  };
+  const checks = Object.fromEntries(
+    Object.entries(signals).map(([name, sig]) => [
+      name,
+      { name, at: now - 3600 * 1000, signals: sig },
+    ]),
+  );
+  writeFileSync(join(home, "freshness.json"), JSON.stringify({ checks }));
+}
+
+/**
+ * A folder watch (on an empty folder) with four weeks of made-up history in which changes land
+ * on Tuesday to Thursday afternoons, so its ship rhythm has something to show.
+ */
+function seedRhythm(home, folder) {
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(home, "config.json"),
+    JSON.stringify({
+      watches: [
+        { name: "northwind.example", source: { kind: "files", location: "local", folder } },
+      ],
+    }),
+  );
+  const id = createHash("sha256").update(`local\n${folder}`).digest("hex").slice(0, 16);
+  const H = 3600 * 1000;
+  const end = Math.floor(Date.now() / (6 * H)) * 6 * H;
+  const lines = [];
+  let i = 0;
+  for (let at = end - 28 * 24 * H; at <= end; at += 6 * H, i++) {
+    let changed = false;
+    for (let t = at - 6 * H + 1; t <= at && i > 0; t += H / 2) {
+      const d = new Date(t);
+      if ([2, 3, 4].includes(d.getDay()) && d.getHours() === 15) changed = true;
+    }
+    const tally = {
+      newHosts: changed ? 1 : 0,
+      newPorts: changed ? 1 : 0,
+      backHosts: 0,
+      backPorts: 0,
+      goneHosts: 0,
+      gonePorts: 0,
+    };
+    lines.push(
+      JSON.stringify({
+        key: `demo-${i}`,
+        dir: `demo-${i}`,
+        scan: `demo-${i}`,
+        subject: "northwind.example",
+        at,
+        events: 10,
+        hosts: 12,
+        ports: 20,
+        baseline: i === 0,
+        quiet: false,
+        tally,
+        changes: [],
+        more: 0,
+      }),
+    );
+  }
+  mkdirSync(join(home, "runs"), { recursive: true });
+  writeFileSync(join(home, "runs", `${id}.jsonl`), `${lines.join("\n")}\n`);
+}
+
 /** The shots, in order: each step leaves the page ready for the next. */
-async function takeShots(b, url) {
+async function takeShots(b, url, folder) {
   await b.go(url);
   await sleep(1500);
   await b.click("Try a sample");
@@ -295,6 +488,23 @@ async function takeShots(b, url) {
   await sleep(1500);
   await b.shot("table");
 
+  // The shop site's details, scrolled to its two kept screenshots.
+  await b.click("Hosts (");
+  await sleep(1000);
+  await b.eval(`(() => {
+    const host = [...document.querySelectorAll('td button')].find((e) => e.innerText.trim() === 'shop.northwind.example');
+    host?.click();
+  })()`);
+  await sleep(2500);
+  await b.eval(`(() => {
+    const h = [...document.querySelectorAll('h3')].find((e) => e.textContent.startsWith('Screenshots'));
+    h?.scrollIntoView({ block: 'start' });
+  })()`);
+  await sleep(1500);
+  await b.shot("screenshots");
+  await b.key("Escape", "Escape");
+  await sleep(500);
+
   // The globe, still, closer in and turned so Europe is in the middle.
   await b.click("Globe view");
   await sleep(5000);
@@ -321,6 +531,47 @@ async function takeShots(b, url) {
   await b.click("Import", { exact: true });
   await sleep(1200);
   await b.shot("import");
+
+  // The watch's ship rhythm, under Changes.
+  await b.click("Changes");
+  await sleep(1500);
+  await b.eval(`(() => {
+    const w = [...document.querySelectorAll('button[aria-expanded]')].find((e) => e.innerText.startsWith('northwind.example') && e.innerText.includes('This PC'));
+    w?.click();
+  })()`);
+  await sleep(2500);
+  await b.eval(`(() => {
+    const r = [...document.querySelectorAll('span,p,div')].find((e) => e.innerText?.trim() === 'Rhythm');
+    r?.scrollIntoView({ block: 'center' });
+  })()`);
+  // The watched folder is a temporary one on this computer: show a plain path in its place.
+  await b.eval(`(() => {
+    const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.data.includes(${JSON.stringify(folder)})) n.data = n.data.replaceAll(${JSON.stringify(folder)}, "~/scans/northwind");
+    }
+  })()`);
+  await sleep(1000);
+  await b.shot("rhythm");
+
+  // Duplicate risk for a pasted list of the sample's names (the sample's own hosts are on
+  // documentation addresses, which Lattice never looks up), from the made-up answers.
+  await b.click("Import", { exact: true });
+  await sleep(1000);
+  await b.eval(`(() => {
+    const t = document.querySelector('textarea');
+    const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    set.call(t, ${JSON.stringify(FRESH_NAMES.join("\n"))});
+    t.dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  await sleep(500);
+  await b.click("Map it", { exact: true });
+  await sleep(3000);
+  await b.click("Nodes", { exact: true });
+  await sleep(1000);
+  await b.click("Duplicate risk");
+  await sleep(2000);
+  await b.shot("freshness");
 }
 
 const chrome = findChrome();
@@ -332,15 +583,19 @@ if (!chrome) {
 mkdirSync(outDir, { recursive: true });
 const work = mkdtempSync(join(tmpdir(), "lattice-shots-"));
 const port = await freePort();
+const home = join(work, "home");
+mkdirSync(home, { recursive: true });
+seedFreshness(home);
+const folder = join(work, "watched");
+seedRhythm(home, folder);
 const key = `shots-${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 const server = spawn(process.execPath, [join(root, "scripts", "start.mjs")], {
   cwd: root,
   env: {
     ...process.env,
     PORT: String(port),
-    LATTICE_HOME: join(work, "home"),
+    LATTICE_HOME: home,
     LATTICE_KEY: key,
-    LATTICE_MONITOR: "off",
   },
   stdio: ["ignore", "pipe", "pipe"],
 });
@@ -361,7 +616,8 @@ try {
   }
   if (!up) throw new Error(`Lattice did not start:\n${log}`);
   b = await openChrome(chrome, join(work, "profile"));
-  await takeShots(b, `http://localhost:${port}/#k=${key}`);
+  await seedShots(b, home);
+  await takeShots(b, `http://localhost:${port}/#k=${key}`, folder);
 } catch (e) {
   failed = true;
   console.error(e instanceof Error ? e.message : String(e));

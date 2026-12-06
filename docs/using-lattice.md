@@ -160,7 +160,7 @@ The icon bar on the left has six sections.
   | **Services**     | one row per open port |
   | **Findings**     | findings              |
 
-- **Ticking rows:** mark them in or out of scope, clear their marks, or copy their addresses or `host:port` pairs.
+- **Ticking rows:** mark them in or out of scope, clear their marks, copy their addresses or `host:port` pairs, or take [screenshots](bug-bounty.md#screenshots) of their web pages.
 - **Clicking a host:** opens its details beside the table (or, for a host only on the world map, flies to it there).
 - **Row limit:** up to 500 rows are drawn at once. Filter to narrow a bigger scan.
 - **Scans too big to draw:** the table still lists every host.

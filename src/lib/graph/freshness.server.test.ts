@@ -109,6 +109,7 @@ describe("checkFreshness", () => {
         { name: "old.northwind.example", ips: ["8.8.8.8", "104.16.0.1", "10.0.0.1"] },
         { name: "new.contoso.example", ips: [] },
         { name: "slow.northwind.example", ips: ["1.1.1.1"] },
+        { name: "spotted.northwind.example", ips: [] },
       ],
       NOW,
     );
@@ -130,6 +131,11 @@ describe("checkFreshness", () => {
       firstCert: null,
       shodan: { name: false, address: false, vulns: 0 },
       listed: "none",
+    });
+    // crt.sh down, Cert Spotter answering: only current certificates were seen.
+    expect(by["spotted.northwind.example"]).toMatchObject({
+      firstCert: Date.UTC(2026, 4, 20),
+      certCurrentOnly: true,
     });
     expect(report.unanswered).toEqual({ certificates: 1, archive: 0, shodan: 0, lists: false });
     // A private address never leaves the machine.

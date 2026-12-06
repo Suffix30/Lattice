@@ -8,6 +8,7 @@ Lattice turns network scan results into a map you can drag, search and read. It 
 |---|---|
 | [![Hosts placed on the globe](docs/images/globe.png)](docs/world-map.md) | [![What changed since the last scan](docs/images/changes.png)](docs/changes.md) |
 | [![A host's details](docs/images/details.png)](docs/using-lattice.md) | [![The table: hosts worth a look first](docs/images/table.png)](docs/using-lattice.md) |
+| [![A web page's screenshots, with the newer one that looks different](docs/images/screenshots.png)](docs/bug-bounty.md#screenshots) | [![Duplicate risk: how picked over each name is](docs/images/freshness.png)](docs/bug-bounty.md#duplicate-risk) |
 
 *Screenshots show the built-in sample (`northwind.example`, made-up hosts on documentation addresses). Click one to read about it.*
 
@@ -60,6 +61,7 @@ Everything stays on your computer. Lattice listens on `localhost` only and needs
 - **On a button press, one IP at a time:** a single-IP lookup or **Locate my connection** asks ipwho.is, and **Check exposure** asks Shodan's free InternetDB.
 - **Find the real servers** and the **takeover check** send requests to the target's own names and addresses, like a scan, only after you tick that you have permission; where no DNS server can be asked directly, they ask Cloudflare's DNS over HTTPS (cloudflare-dns.com) for the names' records.
 - **Duplicate risk**, on a button press: each name goes to crt.sh (or Cert Spotter, api.certspotter.com, when crt.sh is down) and the Internet Archive (web.archive.org), its public addresses to Shodan's InternetDB, and the public bounty program lists are downloaded from GitHub (raw.githubusercontent.com). Nothing goes to the target. See [Duplicate risk](docs/bug-bounty.md#duplicate-risk).
+- **Screenshots**, only of the web pages you pick (or a scan watch lists) after you tick that you have permission: a browser on your computer opens each page, and the page may load only from its own host. See [Screenshots](docs/bug-bounty.md#screenshots).
 - **The webhook**, if you set one up, gets a short message about each finished watch run (or one digest a day).
 - **An AI tool you connect** (see [Connecting an AI tool](docs/ai.md)) reads your scans through Lattice and sends what it reads to its own model's provider, unless that model runs on your computer. Lattice itself sends nothing to any AI service. Only if you start Lattice with `LATTICE_AI_SCAN=on` can the tool start scans, and only of what the project's scope rules cover.
 
@@ -73,10 +75,10 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Running scans](docs/running-scans.md) | Run scan, the built-in scanner, nmap and BBOT, installing them, scanning from WSL or a VirtualBox VM |
 | [Using the map](docs/using-lattice.md) | The panels, details, the right-click menu, scope, the table, search, report, share, Copy as, keeping your work |
 | [The globe and the world map](docs/world-map.md) | How hosts are placed, how sure that is, CDN addresses and finding the real servers behind them |
-| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover, hosts that share a certificate or page, variant hunting across your programs, duplicate risk |
+| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover, hosts that share a certificate or page, variant hunting across your programs, duplicate risk, web page screenshots |
 | [Connecting an AI tool](docs/ai.md) | Lattice as an MCP server: what Claude Code, Codex, Cursor or a local model can read, letting it scan in scope, connecting one, from WSL too |
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
-| [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, a target's ship rhythm and scanning just after it, webhooks, running on a VPS, the data folder |
+| [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, a target's ship rhythm and scanning just after it, screenshots of changed pages, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |
 | [Reporting a vulnerability](SECURITY.md) | How to report a security problem in Lattice privately |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do |

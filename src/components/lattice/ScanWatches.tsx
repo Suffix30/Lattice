@@ -79,6 +79,7 @@ function RunLog({ watch }: { watch: string }) {
                 {stamp(e.endedAt)} · {logLine(e)}
               </span>
               {e.reason && <span className="text-pretty text-muted">{e.reason}</span>}
+              {e.shots && <span className="text-pretty text-muted">{e.shots}</span>}
             </li>
           ))}
         </ul>

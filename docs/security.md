@@ -49,18 +49,18 @@ Lattice doesn't listen on your network unless you set `LATTICE_ALLOW_NETWORK=1`.
 
 Start Lattice with any of these:
 
-| Setting               | What it turns off                                                                                                                                      |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `LATTICE_SCAN=off`    | Run scan and scan watches, plus Follow's file reads, its **Recent scans** list, **Find the real servers** and the takeover check. Only Import is left. |
-| `LATTICE_MONITOR=off` | The background monitor: folder and scan watches alike.                                                                                                 |
-| `LATTICE_AI=off`      | The [AI connection](ai.md) (`/mcp`).                                                                                                                   |
+| Setting               | What it turns off                                                                                                                                                   |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LATTICE_SCAN=off`    | Run scan and scan watches, plus Follow's file reads, its **Recent scans** list, **Find the real servers**, the takeover check and screenshots. Only Import is left. |
+| `LATTICE_MONITOR=off` | The background monitor: folder and scan watches alike.                                                                                                              |
+| `LATTICE_AI=off`      | The [AI connection](ai.md) (`/mcp`).                                                                                                                                |
 
 The AI connection needs the key like everything else, and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`. Even then, an AI tool can scan only what a project's scope rules cover (see [Letting it scan](ai.md#letting-it-scan)).
 
 ## What stays on your machine
 
 - **Scan results** live in memory and in your browser tab.
-- **Files Lattice writes:** only its launch key, the background monitor's files and the projects you create, all in its data folder (see [The data folder](watches.md#the-data-folder)).
+- **Files Lattice writes:** only its launch key, the background monitor's files, kept screenshots and the projects you create, all in its data folder (see [The data folder](watches.md#the-data-folder)).
 - **In your browser:** host names, statuses, notes and scan-history snapshots. Also in a project's folder while that project is open. The browser also remembers your last location and VM login names.
 - **Backups and shared maps** are files your browser saves when you ask. They are made on your machine and sent nowhere.
 - **BBOT** keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran.
@@ -87,17 +87,18 @@ The AI connection needs the key like everything else, and only reads unless Latt
 
 Nothing is sent unless you use one of the features below.
 
-| Feature                                                                       | Sent to                                                               | What it sees                                                    | When                                               |
-| ----------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
-| Street tiles on the flat map                                                  | OpenFreeMap                                                           | Which part of the world you're looking at, never your scan data | Only after you zoom in past country level yourself |
-| Single-IP lookup, **Locate my connection**                                    | A geolocation service                                                 | One public IP                                                   | On a button press                                  |
-| **Check exposure**                                                            | Shodan's InternetDB                                                   | One public IP                                                   | On a button press                                  |
-| The city database                                                             | download.db-ip.com                                                    | Nothing of yours (a one-time download)                          | Once                                               |
-| Placing hosts the city database misses                                        | ip-api.com (batch)                                                    | Those public addresses                                          | Unless you untick **Look up the rest online**      |
-| **Find the real servers**, [takeover check](bug-bounty.md#subdomain-takeover) | The target's own names and addresses; cloudflare-dns.com              | The target names' DNS questions                                 | After you tick that you have permission            |
-| [Duplicate risk](bug-bounty.md#duplicate-risk)                                | crt.sh (or api.certspotter.com), web.archive.org, Shodan's InternetDB | In-scope public names and their public addresses                | On a button press                                  |
-| Public bounty program lists                                                   | raw.githubusercontent.com                                             | Nothing of yours (a download)                                   | With duplicate risk, at most daily                 |
-| Monitor webhook                                                               | The address you set                                                   | A short message per finished run, or a daily digest             | Only if you set one                                |
+| Feature                                                                       | Sent to                                                               | What it sees                                                    | When                                                            |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------- | --------------------------------------------------------------- |
+| Street tiles on the flat map                                                  | OpenFreeMap                                                           | Which part of the world you're looking at, never your scan data | Only after you zoom in past country level yourself              |
+| Single-IP lookup, **Locate my connection**                                    | A geolocation service                                                 | One public IP                                                   | On a button press                                               |
+| **Check exposure**                                                            | Shodan's InternetDB                                                   | One public IP                                                   | On a button press                                               |
+| The city database                                                             | download.db-ip.com                                                    | Nothing of yours (a one-time download)                          | Once                                                            |
+| Placing hosts the city database misses                                        | ip-api.com (batch)                                                    | Those public addresses                                          | Unless you untick **Look up the rest online**                   |
+| **Find the real servers**, [takeover check](bug-bounty.md#subdomain-takeover) | The target's own names and addresses; cloudflare-dns.com              | The target names' DNS questions                                 | After you tick that you have permission                         |
+| [Duplicate risk](bug-bounty.md#duplicate-risk)                                | crt.sh (or api.certspotter.com), web.archive.org, Shodan's InternetDB | In-scope public names and their public addresses                | On a button press                                               |
+| Public bounty program lists                                                   | raw.githubusercontent.com                                             | Nothing of yours (a download)                                   | With duplicate risk, at most daily                              |
+| [Screenshots](bug-bounty.md#screenshots)                                      | The page's own host only, from a browser on your computer             | The page you picked                                             | After you tick that you have permission, or from a watch's list |
+| Monitor webhook                                                               | The address you set                                                   | A short message per finished run, or a daily digest             | Only if you set one                                             |
 
 Details:
 
@@ -107,6 +108,7 @@ Details:
 - **Server, not page:** these requests come from Lattice's server, not the page.
 - **DNS over HTTPS** is used only where no DNS server can be asked directly.
 - **The webhook address** can be set in the app, in an environment variable or in the monitor's settings file.
+- **Screenshots** load a page with every request to another host held back, so trackers and CDNs on the page see nothing.
 - **Duplicate risk** never contacts the target. It leaves out names the scope rules exclude, and internal names.
 - **Nothing slips in:** the page's content security policy is built from the same short list of hosts, and CI checks every outside address in the built page against it.
 

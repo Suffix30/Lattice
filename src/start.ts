@@ -69,6 +69,7 @@ export const SCAN_FUNCTIONS = new Set([
   "listRecent",
   "checkTakeovers",
   "findOrigins",
+  "takeShots",
 ]);
 
 export const sendKey = createMiddleware({ type: "function" })

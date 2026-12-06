@@ -999,6 +999,8 @@ export type LogEntry = {
   reason?: string;
   hosts?: number;
   ports?: number;
+  /** What the screenshots after this run came to, when the watch takes them. */
+  shots?: string;
 };
 
 const OUTCOMES = new Set([
@@ -1020,6 +1022,10 @@ export async function watchRunLog(id: string, limit = 100): Promise<LogEntry[]> 
   if (known(id).kind !== "scan") throw new Error("Only a scan watch has a run log.");
   const all = await readLines<Record<string, unknown>>(pathFor("attempts", id));
   const out: LogEntry[] = [];
+  const shots = new Map<string, string>();
+  for (const e of all)
+    if (e?.event === "shots" && typeof e.runId === "string" && typeof e.text === "string")
+      shots.set(e.runId, e.text.slice(0, 300));
   for (const e of all) {
     if (!e || e.event !== "end" || typeof e.outcome !== "string" || !OUTCOMES.has(e.outcome))
       continue;
@@ -1032,6 +1038,7 @@ export async function watchRunLog(id: string, limit = 100): Promise<LogEntry[]> 
       reason: typeof e.reason === "string" ? e.reason.slice(0, 300) : undefined,
       hosts: num(e.hosts),
       ports: num(e.ports),
+      shots: typeof e.runId === "string" ? shots.get(e.runId) : undefined,
     });
   }
   return out.reverse().slice(0, limit);

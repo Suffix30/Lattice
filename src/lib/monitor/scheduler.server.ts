@@ -670,6 +670,7 @@ export async function settle(
       size: end.output.length,
       at: read.facts.scan.at ?? end.endedAt,
     });
+    shootAfter(w, runId, read.facts.extras.keys());
     return { complete: true, empty: res.hosts === 0, ...res };
   }
   const reader = new RunReader();
@@ -687,7 +688,44 @@ export async function settle(
     size: end.output.length,
     at: facts.scan.at ?? end.endedAt,
   });
+  shootAfter(w, runId, facts.extras.keys());
   return { complete: true, empty: res.hosts === 0, ...res };
+}
+
+/**
+ * After a finished run, screenshots of the web pages the watch's `screenshots` list names,
+ * in the background (shutdown waits for it). Each page must be inside the scope file, as the
+ * scan was; a page is kept again only when it looks different, and that is sent as a notice.
+ */
+function shootAfter(w: ScanWatch, runId: string, keys: Iterable<string>): void {
+  if (!w.screenshots.length) return;
+  const web = [...keys].filter((k) => k.startsWith("web:")).map((k) => k.slice(4));
+  const l = live();
+  const done = (async () => {
+    const { MAX_SHOT_URLS, pickUrls, reportText } = await import("@/lib/shots/shots");
+    const urls = pickUrls(web, w.screenshots).slice(0, MAX_SHOT_URLS);
+    if (!urls.length) return;
+    const { takeShots } = await import("@/lib/shots/shots.server");
+    let text: string;
+    let changed: string[] = [];
+    try {
+      const report = await takeShots({ urls, program: w.program, by: "watch" });
+      text = reportText(report);
+      changed = report.results.filter((r) => r.state === "changed").map((r) => r.url);
+    } catch (e) {
+      text = `Screenshots weren't taken: ${message(e)}`;
+    }
+    await record(w, { event: "shots", runId, text });
+    if (changed.length) {
+      const { sendNotice } = await import("@/lib/monitor/watches.server");
+      await sendNotice(
+        w,
+        `${changed.length} ${changed.length === 1 ? "page looks" : "pages look"} different: ${changed.slice(0, 5).join(", ")}${changed.length > 5 ? ", …" : ""}`,
+      ).catch(() => undefined);
+    }
+  })().catch((e) => logEvent({ watch: w.name, event: "shots-failed", message: message(e) }));
+  l.pending.add(done);
+  void done.finally(() => l.pending.delete(done));
 }
 
 /** The real thing: the runner's launch, and what a finished run is worth. */

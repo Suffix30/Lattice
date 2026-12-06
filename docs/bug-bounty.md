@@ -2,12 +2,13 @@
 
 # Bug bounty work
 
-Lattice can help you with bug bounty work in four ways:
+Lattice can help you with bug bounty work in five ways:
 
 - **Keep you inside a program's rules:** what you may touch, how fast, and with which header.
 - **Point out takeover risks:** names that may be open to subdomain takeover.
 - **Link hosts that belong together:** hosts that share a certificate or a page.
 - **Find variants:** hosts in your other programs built like one where you found something.
+- **Keep screenshots of web pages:** only the ones you pick, kept again when they look different.
 
 Only scan systems you own or have written permission to test.
 
@@ -254,6 +255,8 @@ It compares what each host's newest run recorded. It sends nothing anywhere.
 
 A finding on a host every hunter has looked at is likely a duplicate. **Nodes → Duplicate risk** says how picked over each name in the map is, from four public records. It lists the fresh ones first.
 
+![Duplicate risk for the sample's names: fresh ones first, then picked over](images/freshness.png)
+
 ### The four records
 
 | Asked                                                                                                    | What raises the risk                                                                                                                                            |
@@ -276,6 +279,7 @@ A finding on a host every hunter has looked at is likely a duplicate. **Nodes �
 - **No answer:** a source that doesn't answer keeps what it said last time.
 - **Never answered:** if it never has, that part is left out of the score and the label gets a `?`.
 - **crt.sh:** it is often down, so Cert Spotter is asked in its place.
+- **Cert Spotter:** its free lookup lists only certificates still valid, not expired ones. So its answer is the oldest current certificate, which is the least the name's age can be: the reason says "older ones not checked". An earlier full answer from crt.sh is kept over it.
 - **Internet Archive:** it can take most of a minute.
 - **A hint, not a measure:** it shows where to look first. A fresh name can still have been reported.
 
@@ -293,6 +297,42 @@ It also downloads the public lists from GitHub once a day. That download sends n
 - **Batches:** it looks up 50 at a time, those never looked up first. crt.sh is slow, so a batch takes a minute or two.
 - **What is kept:** what it finds is kept in Lattice's data folder for a week. It is shown again when the names are on the map.
 - **AI tools:** a [connected AI tool](ai.md) can read it with `lattice_freshness`.
+
+## Screenshots
+
+Lattice can keep a picture of a web page, so you can see what is there without opening it, and see when it changes. Nothing is taken until you ask, and only of the pages you pick.
+
+![A host's details with two kept screenshots of its page; the newer one looks different](images/screenshots.png)
+
+### Taking them
+
+- **From a host's details:** **Screenshots** lists the host's web pages (the web origins the scan found). Press **Take screenshots**.
+- **From the table:** tick hosts, then press **Screenshots (N)** above the table to take all their pages.
+- **From a scan watch:** name the pages in the watch's `screenshots` field (see [the fields](watches.md#the-fields)). Without the field, a watch takes none.
+- **Permission:** by hand, you tick "I own these hosts or have permission to test them." each time.
+- **Scope:** pages your scope rules exclude are left out, and the server checks them again. With a scope file (`LATTICE_SCOPE`), pages outside it are refused too. A watch needs a scope file for a public page, as its scans do.
+- **Limits:** at most 25 pages at once, one batch at a time, 20 seconds a page and 5 minutes a batch.
+
+### What the browser does
+
+- **Which browser:** Chrome, Chromium or Edge already on the computer running Lattice. It runs headless, with a new empty profile each time that is deleted afterwards. Set `CHROME` to its path if Lattice doesn't find it.
+- **Only the page's own host:** the page may load only from its own host name. Requests to anything else (fonts, analytics, CDNs) are held back, and the result says how many hosts were. A redirect to another host isn't followed.
+- **The program's rate and header** go with every request, as with a scan.
+- **Certificate errors** are ignored, since test hosts often have bad certificates.
+- **What is kept:** the top 1280×800 of the page as a JPEG, with its title and status.
+
+### When a page changes
+
+- **Kept again only when it looks different:** each picture gets a small fingerprint of how it looks. A page that hasn't changed keeps its one picture, and the details say when it last looked the same.
+- **In the details:** **looks different** marks a page whose newest picture differs from the one before. Older pictures are under their dates. Click a picture to see it large.
+- **From a watch:** the run log says what was taken, and the webhook names the pages that look different.
+
+### What is kept
+
+- **Where:** in Lattice's data folder, under `shots/` (see [The data folder](watches.md#the-data-folder)).
+- **How much:** at most 500 MB, or `LATTICE_SHOTS_MB`. Older pictures of a page go first, then the pages not taken for longest.
+- **Turning it off:** `LATTICE_SCAN=off` stops screenshots. Pictures already kept can still be seen.
+- **Not here yet:** BBOT's own screenshots (its `gowitness` module) aren't shown.
 
 ---
 

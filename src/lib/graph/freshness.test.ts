@@ -125,6 +125,14 @@ describe("freshScore", () => {
       "First certificate 10 days ago",
     ]);
     expect(freshScore({ ...signals, firstArchived: NOW - 100 * DAY }, NOW).risk).toBe(25);
+    const floor = freshScore(
+      { ...signals, firstCert: NOW - 400 * DAY, certCurrentOnly: true },
+      NOW,
+    );
+    expect(floor.partial).toBe(true);
+    expect(floor.reasons).toContain(
+      "Oldest current certificate 13 months ago (older ones not checked)",
+    );
     expect(freshScore({ ...signals, firstCert: NOW - 400 * DAY }, NOW)).toMatchObject({
       risk: 35,
       level: "medium",

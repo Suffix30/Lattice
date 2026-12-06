@@ -17,6 +17,11 @@ export type Seen = number | "none" | null;
 export type FreshSignals = {
   /** The oldest certificate in Certificate Transparency (crt.sh) that names it. */
   firstCert: Seen;
+  /**
+   * Set when crt.sh didn't answer and Cert Spotter did: it lists only certificates still
+   * valid, so `firstCert` is the oldest current one, and the name may be much older.
+   */
+  certCurrentOnly?: boolean;
   /** The first capture the Internet Archive has of it. */
   firstArchived: Seen;
   /** Shodan (InternetDB): the name among an address's names, an address indexed, CVEs listed. */
@@ -149,7 +154,17 @@ export function freshScore(s: FreshSignals, now: number): FreshScore {
   } else reasons.push("In no public bounty program's list");
 
   if (s.firstCert === null) partial = true;
-  else if (s.firstCert === "none") {
+  else if (s.certCurrentOnly) {
+    // Only current certificates were seen: the age is a floor, so the score is too.
+    partial = true;
+    if (s.firstCert === "none")
+      reasons.push("No current certificate names it (older ones not checked)");
+    else {
+      const age = now - s.firstCert;
+      risk += age < 30 * DAY ? 0 : age < 180 * DAY ? 10 : age < 730 * DAY ? 20 : 25;
+      reasons.push(`Oldest current certificate ${ago(age)} (older ones not checked)`);
+    }
+  } else if (s.firstCert === "none") {
     reasons.push("No certificate names it, so certificate watchers haven't seen it");
   } else {
     const age = now - s.firstCert;

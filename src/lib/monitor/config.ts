@@ -62,6 +62,8 @@ export type ScanWatch = {
   program?: ProgramRules;
   /** Also run just after the target usually changes, once a rhythm is known (rhythm.ts). */
   rhythm: boolean;
+  /** Names whose web pages get a screenshot after each finished run (src/lib/shots). */
+  screenshots: string[];
 };
 
 const MINUTE = 60_000;
@@ -127,6 +129,19 @@ const scanSource = z
     exclude: z.array(targetText).max(200).optional(),
     quietHours: z.string().max(20).optional(),
     rhythm: z.boolean().optional(),
+    screenshots: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(
+            /^(\*|\*\.[a-z0-9_.-]+|[a-z0-9_-][a-z0-9_.-]*\.\*|[a-z0-9_.-]+)$/,
+            'Write a name, "*.name", "name.*" or "*".',
+          ),
+      )
+      .max(50)
+      .optional(),
     rate: z.number().optional(),
     header: z.string().max(270).optional(),
   })
@@ -312,6 +327,7 @@ export function parseWatches(list: unknown): ParsedWatches {
       quietText: source.quietHours?.trim() || undefined,
       program: tidyProgram({ rate: source.rate, header: source.header }),
       rhythm: source.rhythm ?? false,
+      screenshots: [...new Set(source.screenshots ?? [])],
     });
   });
   return out;

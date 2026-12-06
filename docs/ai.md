@@ -70,7 +70,8 @@ There are two ways in, and they reach the same tools.
 In the examples, replace the path with where Lattice is on your computer.
 
 - **Tried:** Claude Code, both ways, and from WSL.
-- **Not tried yet:** the Codex, Cursor and Claude Desktop settings are the standard MCP ones.
+- **Settings checked, not run yet:** Codex, Cursor's agent and Grok's CLI read the settings below without complaint, but the tools weren't signed in, so no call went through them yet.
+- **Not tried yet:** Claude Desktop. Its settings are the standard MCP ones.
 
 **Claude Code**
 
@@ -91,6 +92,8 @@ claude mcp add --transport http lattice http://localhost:8137/mcp --header "Auth
 command = "node"
 args = ["/path/to/lattice/scripts/lattice-mcp.mjs"]
 ```
+
+Or for one run, without changing the file: `codex -c 'mcp_servers.lattice.command="node"' -c 'mcp_servers.lattice.args=["/path/to/lattice/scripts/lattice-mcp.mjs"]'`. Write a Windows path with forward slashes there (`C:/path/...`): backslashes break the setting.
 
 **Cursor, Claude Desktop and others** take the same command in their MCP settings:
 

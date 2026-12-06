@@ -15,6 +15,7 @@
 | `src/lib/backup.ts`        | What the browser holds, and the backup file: making it, reading it back checked, restoring it                                  |
 | `src/lib/share.ts`         | The shared map: taking out what shouldn't travel, counting it, and reading one back checked                                    |
 | `src/lib/ai/`              | The AI connection (see below)                                                                                                  |
+| `src/lib/shots/`           | Web page screenshots: the headless browser, taking and keeping pages, and the rules both sides share                           |
 | `src/lib/project/`         | Projects on disk: the folders on the server and the page's side of an open project                                             |
 | `src/lib/storage.ts`       | Every read and write of the browser's storage, each value checked before it is used                                            |
 | `src/lib/diagnostics.ts`   | The version and the counts-only diagnostics block                                                                              |
@@ -99,7 +100,7 @@
 
 ### What it does
 
-1. It starts the built Lattice on a spare port with its own empty data folder and the background monitor off.
+1. It starts the built Lattice on a spare port with its own data folder. That folder starts with made-up duplicate-risk answers, two screenshots of a made-up page and a watch with four weeks of made-up history.
 2. It opens it in headless Chrome at 1920x1080.
 3. It presses **Try a sample** and takes each shot.
 
