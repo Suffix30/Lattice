@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseNmap } from "@/lib/graph/nmap";
 import type { GeoHost } from "@/lib/geo/types";
-import { buildReportHtml } from "@/lib/report";
+import { buildReportHtml, reportFileName, REPORT_CSP } from "@/lib/report";
 
 const xml = readFileSync(new URL("./graph/fixtures/nmap-scripts.xml", import.meta.url), "utf8");
 
@@ -66,5 +66,26 @@ describe("the report", () => {
     expect(html).toContain("<th>Scope</th>");
     expect(html).toContain("(out of scope)");
     expect(html).toContain('192.0.2.10</span></td><td class="muted">Out</td>');
+  });
+
+  it("is inert: a policy that allows no script, and nothing that runs", () => {
+    const html = build({ title: "<script>alert(1)</script>" });
+    expect(html).toContain(`http-equiv="Content-Security-Policy" content="${REPORT_CSP}"`);
+    expect(REPORT_CSP).toMatch(/^default-src 'none'/);
+    expect(REPORT_CSP).not.toMatch(/script-src|unsafe-eval/);
+    // The policy comes before anything that could load something.
+    expect(html.indexOf("Content-Security-Policy")).toBeLessThan(html.indexOf("<style>"));
+    expect(html).not.toMatch(/<script|<iframe|<img|<link|<form|javascript:/i);
+  });
+});
+
+describe("a saved report's file name", () => {
+  it("is the title and the day, safe for any file system", () => {
+    const day = new Date("2026-03-04T10:00:00Z");
+    expect(reportFileName("example.com", day)).toBe("lattice-report-example.com-2026-03-04.html");
+    expect(reportFileName("../../etc/passwd: a\\b", day)).toBe(
+      "lattice-report-etc-passwd-a-b-2026-03-04.html",
+    );
+    expect(reportFileName("", day)).toBe("lattice-report-2026-03-04.html");
   });
 });

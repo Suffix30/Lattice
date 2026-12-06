@@ -58,9 +58,11 @@ export function ImportSection({
         Open or paste a scan or exposure export — BBOT <span className="text-fg">output.json</span>,
         nmap XML (<span className="text-fg">-oX</span>), a <span className="text-fg">Shodan</span> /{" "}
         <span className="text-fg">Censys</span> export, or just a{" "}
-        <span className="text-fg">list of IP addresses</span> (one per line). Lattice works out which
-        one it is and picks the view: a network goes on the graph, internet hosts on the map. A plain
-        IP list is placed offline, on your machine, with no API key.
+        <span className="text-fg">list of IP addresses</span> (one per line), or a list of names,{" "}
+        <span className="text-fg">host:port</span> pairs and URLs from a tool such as subfinder,
+        naabu or httpx. Lattice works out which one it is and picks the view: a network goes on the
+        graph, internet hosts on the map. A plain IP list is placed offline, on your machine, with
+        no API key.
       </p>
 
       <button

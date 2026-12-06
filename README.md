@@ -15,7 +15,7 @@ npm install
 npm run dev
 ```
 
-Open the address it prints, on the same computer. It looks like `http://localhost:8080/#k=…`: the part after `#k=` is Lattice's **launch key** (see below).
+Open the address it prints, on the same computer. It looks like `http://localhost:8137/#k=…`: the part after `#k=` is Lattice's **launch key** (see below).
 
 To run the optimized build instead:
 
@@ -24,7 +24,7 @@ npm run build
 npm start
 ```
 
-`npm start` also serves on `http://localhost:8080` and prints the same kind of address. The built server also starts the [background monitor](#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open. To use another port, set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`).
+`npm start` also serves on `http://localhost:8137` and prints the same kind of address. The built server also starts the [background monitor](#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open. To use another port, set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`). The default is not 8080 because Burp Suite's proxy listens there. Lattice listens on `127.0.0.1` only: a `HOST` that names any other address is ignored, with a line saying so. Only `LATTICE_ALLOW_NETWORK=1` lets it listen beyond the loopback address (for a container that must bind its own address), and then it says so at start-up; its own checks still refuse any request that does not come from this computer, name `localhost` and carry the launch key.
 
 On Linux, run Lattice as your normal user, not as root.
 
@@ -51,6 +51,7 @@ Click **Import**, then paste the file's contents or choose **Open file**. Lattic
 - **BBOT** `output.json`: one JSON event per line, from BBOT's JSON output module. Discovery follows each event's parent. `FINDING` and `VULNERABILITY` events are both findings. Events more than one hop outside the target are left out so the map stays readable; findings are always kept.
 - **nmap XML** from `nmap -oX file.xml …`: every host that was up, with its open ports, the services and versions nmap identified, web servers (with page titles from `http-title`), and NSE script results. Scripts that report `VULNERABLE` become findings, with the host they were found on and a severity: from the script's risk factor when it gives one, from the highest CVSS score for `vulners`, otherwise HIGH (MEDIUM for "likely vulnerable"). A script that says `NOT VULNERABLE`, returns `false` or errored is kept as a fact on its port, not drawn as a finding. Host-wide results (`hostscript`) are drawn on the host. If a login shell on a WSL distro or VM prints something before nmap starts, that text goes to the scan log instead of breaking the result. A run that was cut short still draws the hosts it finished. Up to 6,000 nodes are drawn, as for BBOT; in a bigger run, the open ports that don't fit are listed on their hosts.
 - **Shodan / Censys exports** (JSON), or a generic `ip, latitude, longitude, port` CSV: internet-exposed hosts with their own coordinates, their ports, software and reported CVEs. These open straight on the **world map**, since they come with locations.
+- **A plain list of names, `host:port` pairs and URLs**, one per line: the default output of subfinder, amass, naabu and httpx. Only the first word of each line is read (so `https://a.example.com [200]` works), `#` lines are skipped, and a text where fewer than four lines in five are one of these is turned away. Each line becomes a host, an open port or a web site, drawn like BBOT events with nothing known about how they relate. A list that is only IP addresses goes to the map below instead.
 - **A plain list of IP addresses** (one per line, optionally `ip:port` or `ip, port, name`): placed on the world map by the bundled offline database — no API key, nothing sent anywhere. Bring IPs from any source and map them.
 
 The map shows hosts, open ports, one node per website origin (paths on the same site fold together), technologies, mail addresses (BBOT) and findings with the severity, confidence and description the tool recorded.
@@ -329,10 +330,10 @@ Watches matter most on a machine that is always on. Lattice only listens on `127
 4. From your own computer, open the tunnel and then the address Lattice printed, with the launch key after `#k=` (it is also in `~/.lattice/launch.key` on the server):
 
    ```
-   ssh -N -L 8080:127.0.0.1:8080 you@your-server
+   ssh -N -L 8137:127.0.0.1:8137 you@your-server
    ```
 
-   Then browse to `http://localhost:8080/#k=<the key>`. Open it as `localhost` (or `127.0.0.1`), as above: Lattice refuses requests addressed to any other name, so a reverse proxy or a public address won't work.
+   Then browse to `http://localhost:8137/#k=<the key>`. Open it as `localhost` (or `127.0.0.1`), as above: Lattice refuses requests addressed to any other name, so a reverse proxy or a public address won't work.
 
 Alerts reach you through the [webhook](#the-webhook), so nothing needs the page open. On a computer you switch on and off, the equivalent is a Task Scheduler task (Windows) or a launchd agent (macOS) that runs `npm start` in the clone at log-in. There is no installer, on purpose.
 
@@ -375,7 +376,8 @@ On the map itself:
 - Names and scope marks belong to a **set**, chosen at the top of **Nodes** ("Names and marks"). Use one set per network or program, so *Home router* on your own `192.168.1.1` never shows up on a client's `192.168.1.1` or in their report. **New set…** starts an empty one; switching sets swaps every name and mark at once. **Clear** forgets the names and marks in **Default**; **Delete set** removes any other set. Names stored before sets existed are in **Default**. The host a scan ran from is marked **you are here** in gold. Double-click a node to hold it in place; held nodes stay put when you reheat.
 - For a public host, **Check exposure** in its details asks Shodan's free InternetDB (no API key) what it has seen — known CVEs, software and tags — and links each CVE to its NVD page. Hosts with a known CVE show red on the graph, map, globe and list. It's opt-in: nothing is sent until you click, and only that one IP goes to the service.
 - Mark a host **in** or **out of scope** in its details. Out-of-scope hosts dim on the graph, map and globe, and the **Scope** toggle in the toolbar hides them — handy for staying inside a bug-bounty program. Scope is kept in your browser, in the set in use.
-- **Report** (top toolbar) opens a self-contained HTML report of everything loaded — hosts, ports, services, findings, and any CVEs you checked — ready to read, print to PDF, or save for a writeup. It's built on your machine from data already loaded; nothing is sent. Addresses you looked up by hand and **Locate my connection** are left out, since a scan didn't find them. With the **Scope** toggle on, out-of-scope hosts and their findings are left out too; with it off, they are listed with a Scope column saying *Out*.
+- **Copy as** (top toolbar) puts the hosts on the map on the clipboard as a list for the next tool: names and addresses, IP addresses only, `host:port` pairs, web URLs, or a ready `nmap -sV -Pn -p …` command for those hosts and ports. Hosts marked out of scope are left out unless you tick **Include out of scope**, and the line under the choices says how many were left out. A name with characters that could run something when pasted into a terminal (`$`, `;`, spaces and the like) is never copied, and is counted too.
+- **Report** (top toolbar) opens a self-contained HTML report of everything loaded — hosts, ports, services, findings, and any CVEs you checked — ready to read, print to PDF, or save for a writeup. **Save report** downloads the same report as a `.html` file. The report is inert: it carries a content security policy that allows no script, frame, form, image or connection, so nothing a scan put in a host name can run when you or a client open it. It's built on your machine from data already loaded; nothing is sent. Addresses you looked up by hand and **Locate my connection** are left out, since a scan didn't find them. With the **Scope** toggle on, out-of-scope hosts and their findings are left out too; with it off, they are listed with a Scope column saying *Out*.
 - The toolbar above the map has **Reheat** (`R`), **Freeze** (`F`), **Fit** (`0`) and zoom.
 - Keys: `/` search, `R` reheat, `F` freeze, `0` fit, `Esc` close details.
 
@@ -383,7 +385,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 
 ## Troubleshooting
 
-- **"Port 8080 is already in use"**: close the other program, or pick another port with `PORT` (see Quick start).
+- **"Port 8137 is already in use"**: close the other program, or pick another port with `PORT` (see Quick start).
 - **Run scan says scans can't start:** open Lattice at `http://localhost:…` on the same computer, not through your network address.
 - **"This page doesn't have Lattice's launch key":** open the address Lattice printed when it started (the one with `#k=`), or paste the key from `launch.key` in the data folder into the box.
 - **A scan watch is missing from the list:** it didn't pass the checks; the reason is at the top of the watches list (a public target outside the scope file, a range too wide, an interval too short). **Skipped** means a name now resolves somewhere new; see Scan watches.
@@ -420,6 +422,7 @@ Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test`
 Lattice chooses the view from the data:
 
 - A scan of **your own network** (private addresses like `192.168.x`, `10.x`) opens the **graph** — the network and everything on it.
+| `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |
 - A scan or import of **public, internet-facing hosts** opens the **globe / world map**, with each host placed by its approximate location.
 
 Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map. To put hosts on the world map without a scan, import a Shodan/Censys export or a list of IPs, look up a public IP in **Nodes**, or use **Locate my connection**.

@@ -1,4 +1,5 @@
 import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/types";
+import { isList, listEvent, readList } from "@/lib/graph/plainlist";
 
 /** A BBOT output.json line. Only the fields Lattice draws are typed. */
 type BbotEvent = {
@@ -77,6 +78,14 @@ export function parseBbot(raw: string): ParseResult {
     return { ok: false, error: "That file is too large to draw. Export a smaller BBOT run first." };
   }
   const feed = new BbotFeed();
+  // A plain list (one name, address, host:port or URL per line) is read as events too.
+  if (text[0] !== "{" && text[0] !== "[") {
+    const read = readList(text);
+    if (isList(read)) {
+      for (const event of read.events) feed.add(event);
+      return feed.build();
+    }
+  }
   // One event per line (output.json) goes through the feed, which skips the bulky event
   // types without parsing them; a JSON array or object is read whole.
   // (Pretty-printed JSON puts a comma between objects, so it never matches "}", newline, "{".)
@@ -124,7 +133,13 @@ export class BbotFeed {
     const before = this.rows.length;
     for (const row of all.slice(0, end).split("\n")) {
       const line = row.trim();
-      if (!line || line[0] !== "{") continue;
+      if (!line) continue;
+      if (line[0] !== "{") {
+        // A name, address, host:port or URL on its own line (a list another tool wrote).
+        const event = listEvent(line);
+        if (event) this.add(event);
+        continue;
+      }
       // HTTP responses and the like are most of a web scan's bytes; skip them unparsed.
       const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
       if (lead && SKIP.has(lead)) {
@@ -171,7 +186,8 @@ export class BbotFeed {
     if (!this.events) {
       return {
         ok: false,
-        error: "No BBOT events in that text. Use output.json from the json output module.",
+        error:
+          "No BBOT events in that text. Use output.json from the json output module, or a list of names, host:port pairs or URLs, one per line.",
       };
     }
     if (!this.rows.length) {

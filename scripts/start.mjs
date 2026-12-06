@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
  * Run the production build (`npm run build` first). Listens on localhost only,
- * port 8080 unless PORT is set, on Windows, Linux and macOS alike.
+ * port 8137 unless PORT is set (8080 is Burp Suite's), and nowhere else
+ * unless LATTICE_ALLOW_NETWORK=1 is set, on Windows, Linux and macOS alike.
  */
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { keyedAddress } from "./launch-key.mjs";
+import { listenAddress, listenPort } from "./listen.mjs";
 
 const entry = fileURLToPath(new URL("../.output/server/index.mjs", import.meta.url));
 if (!existsSync(entry)) {
@@ -14,8 +16,15 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 
-const host = process.env.HOST ?? "127.0.0.1";
-const port = Number(process.env.PORT ?? 8080);
+const { host, note } = listenAddress(process.env);
+let port;
+try {
+  port = listenPort(process.env);
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  process.exit(1);
+}
+if (note) console.warn(note);
 
 // Say so plainly when the port is taken, instead of exiting without a word.
 const free = await new Promise((resolve) => {
@@ -33,9 +42,10 @@ if (!free) {
 }
 
 process.env.HOST = host;
-process.env.NITRO_HOST ??= host;
+// Not ??=: a NITRO_HOST left in the environment must not widen what Lattice listens on.
+process.env.NITRO_HOST = host;
 process.env.PORT = String(port);
-process.env.NITRO_PORT ??= String(port);
+process.env.NITRO_PORT = String(port);
 
 let address;
 try {

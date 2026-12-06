@@ -11,6 +11,7 @@ import {
 import {
   Activity,
   Bookmark,
+  Download,
   FileText,
   Filter,
   Flame,
@@ -65,6 +66,7 @@ import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/l
 import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
 import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
 import { MarkSets } from "@/components/lattice/MarkSets";
+import { CopyAs } from "@/components/lattice/CopyAs";
 import {
   diffSnapshots,
   diffSummary,
@@ -81,7 +83,7 @@ import { useTimelineView, type TimelineState } from "@/components/lattice/useTim
 import { WatchesPanel } from "@/components/lattice/WatchesPanel";
 import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
-import { buildReportHtml } from "@/lib/report";
+import { buildReportHtml, reportFileName } from "@/lib/report";
 import { isPublicIp } from "@/lib/scan/target";
 import {
   ForceSim,
@@ -1203,16 +1205,35 @@ export function LatticeApp() {
     apiRef.current?.setForces(next);
   }
 
-  /** Build a self-contained HTML report of what's loaded and open it in a new tab. */
-  function exportReport() {
+  /** The report as HTML, built from what is loaded. It is inert: see REPORT_CSP. */
+  function reportParts() {
     const title = (
       diffTarget ||
       (graph.nodes.length ? graph.title : geo.length ? "Located hosts" : "Lattice report")
     ).trim();
-    const html = buildReportHtml({ title, graph, geo, enrichment, labels, scope, hideOut });
+    return {
+      title,
+      html: buildReportHtml({ title, graph, geo, enrichment, labels, scope, hideOut }),
+    };
+  }
+
+  /** Open the report in a new tab. */
+  function exportReport() {
+    const { html } = reportParts();
     const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
     window.open(url, "_blank", "noopener,noreferrer");
     window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+
+  /** Download the report as a file, to keep or send. */
+  function saveReport() {
+    const { title, html } = reportParts();
+    const url = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = reportFileName(title);
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
   /** Something is on the map, or on its way there from a live source. */
@@ -1774,6 +1795,18 @@ export function LatticeApp() {
               >
                 <FileText className="size-4" />
               </ToolButton>
+            )}
+            {(graph.nodes.length > 0 || geo.length > 0) && (
+              <ToolButton
+                label="Save report"
+                title="Download the report as an HTML file"
+                onClick={saveReport}
+              >
+                <Download className="size-4" />
+              </ToolButton>
+            )}
+            {(graph.nodes.length > 0 || geo.length > 0) && (
+              <CopyAs graph={graph} geo={geo} scope={scope} />
             )}
             {view === "graph" ? (
               <>

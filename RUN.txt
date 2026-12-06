@@ -6,7 +6,7 @@ Needs Node.js 22 (or 20.19+) from https://nodejs.org or your package manager.
 2. Run:
      npm install
      npm run dev
-3. Open http://localhost:8080 on this same computer.
+3. Open the address it prints (it starts with http://localhost:8137) on this same computer.
 
 For the optimized build:  npm run build  then  npm start
 

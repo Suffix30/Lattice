@@ -49,7 +49,7 @@ export function refusal(
   if (!host || !LOOPBACK_HOSTS.has(host.hostname) || host.username || host.pathname !== "/") {
     return {
       status: 403,
-      message: "Open Lattice through localhost (for example http://localhost:8080).",
+      message: "Open Lattice through localhost, at the address it printed when it started.",
     };
   }
   // Browsers always send Origin with a POST from a page. It must be this very address:

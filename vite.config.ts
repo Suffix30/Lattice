@@ -4,6 +4,7 @@ import viteReact from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
 import { keyedAddress } from "./scripts/launch-key.mjs";
+import { DEFAULT_PORT } from "./scripts/listen.mjs";
 
 /** Print the address with the launch key after Vite's own lines (see scripts/launch-key.mjs). */
 function printKeyedAddress(): Plugin {
@@ -14,7 +15,7 @@ function printKeyedAddress(): Plugin {
       const print = server.printUrls.bind(server);
       server.printUrls = () => {
         print();
-        const port = server.config.server.port ?? 8080;
+        const port = server.config.server.port ?? DEFAULT_PORT;
         server.config.logger.info(
           `\n  Open Lattice at  ${keyedAddress(port)}\n  (the part after #k= is the launch key; keep it to yourself)\n`,
         );
@@ -52,11 +53,11 @@ function monitorOnFirstPage(): Plugin {
 export default defineConfig(({ command, isPreview }) => ({
   server: {
     host: "localhost",
-    port: 8080,
+    port: DEFAULT_PORT,
   },
   preview: {
     host: "localhost",
-    port: 8080,
+    port: DEFAULT_PORT,
   },
   resolve: { tsconfigPaths: true },
   plugins: [

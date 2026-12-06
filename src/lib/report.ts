@@ -87,6 +87,26 @@ function collectHosts(
   return [...out.values()].sort((a, b) => b.vulns.length - a.vulns.length);
 }
 
+/**
+ * The report is a page of text and a stylesheet and does nothing else, so it says so: no script,
+ * frame, form, image, font or connection can run in it, whatever a scan put in a host name. A
+ * report opened from Lattice shares its address, so this is what keeps it from reaching the
+ * launch key or the browser storage.
+ */
+export const REPORT_CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+/** A file name for a saved report: the title and the day, with nothing a file system dislikes. */
+export function reportFileName(title: string, when = new Date()): string {
+  const slug = title
+    .normalize("NFKD")
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[-.]+|[-.]+$/g, "")
+    .slice(0, 60);
+  const day = when.toISOString().slice(0, 10);
+  return `lattice-report${slug ? `-${slug}` : ""}-${day}.html`;
+}
+
 const STYLE = `
 :root{color-scheme:dark}
 *{box-sizing:border-box}
@@ -169,7 +189,7 @@ export function buildReportHtml(opts: {
         .join("")}</tbody></table>`
     : `<p class="muted">No hosts to report.</p>`;
 
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lattice report — ${esc(title)}</title><style>${STYLE}</style></head><body><div class="wrap">
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${REPORT_CSP}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Lattice report — ${esc(title)}</title><style>${STYLE}</style></head><body><div class="wrap">
 <h1>${esc(title)}</h1>
 <p class="meta">Scan report · generated ${esc(when)}</p>
 <div class="cards">${card(hosts.length, "hosts")}${card(portCount, "open ports")}${card(findings.length, "findings")}${card(vulnHosts.length, "with known CVEs")}</div>
