@@ -12,6 +12,7 @@ import {
   resetScheduler,
   scanStatus,
   scheduleScans,
+  settledScans,
   type Deps,
   type Stray,
 } from "@/lib/monitor/scheduler.server";
@@ -102,7 +103,8 @@ function end(i: number, over: Partial<JobEnd> = {}): void {
   });
 }
 
-const flush = () => new Promise((r) => setTimeout(r, 20));
+/** Wait for the scheduler's background work, not a fixed time: a busy machine can be slow. */
+const flush = () => settledScans();
 
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "lattice-sched-"));

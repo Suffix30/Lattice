@@ -88,7 +88,11 @@ afterEach(async () => {
   ]) {
     delete process.env[k];
   }
-  await new Promise((done) => server.close(done));
+  // Drop kept-alive connections, or closing can wait out their keep-alive.
+  await new Promise((done) => {
+    server.closeAllConnections();
+    server.close(done);
+  });
   restart();
   await rm(home, { recursive: true, force: true });
   await rm(folder, { recursive: true, force: true });

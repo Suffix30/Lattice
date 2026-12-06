@@ -425,8 +425,14 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
         const r = mine();
         if (!r) return;
         r.pid = pid;
-        void saveState(w.id, state).catch(() => undefined);
-        void record(w, { event: "pid", runId, pid });
+        // Tracked like a run's end, so shutting down waits for the pid to be on disk: it is
+        // how the next start finds and stops a scanner left running.
+        const done = Promise.all([
+          saveState(w.id, state).catch(() => undefined),
+          record(w, { event: "pid", runId, pid }),
+        ]).then(() => undefined);
+        l.pending.add(done);
+        void done.finally(() => l.pending.delete(done));
       },
       onEnd: (end) => {
         const done = ended(w, runId, end, deps);
@@ -527,6 +533,12 @@ export async function reconcileScans(watches: ScanWatch[], deps: Deps): Promise<
  * Lattice is stopping: stop every running scan, record watch runs as interrupted, and wait
  * for that to be written down.
  */
+/** Wait for what the scheduler is doing in the background (a run's end, a pid write). */
+export async function settledScans(): Promise<void> {
+  const l = live();
+  while (l.pending.size) await Promise.allSettled([...l.pending]);
+}
+
 export async function shutdownScans(): Promise<void> {
   const l = live();
   const runner = await import("@/lib/scan/runner.server");

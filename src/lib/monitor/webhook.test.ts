@@ -128,7 +128,15 @@ describe("sendWebhook", () => {
     });
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`;
-    return { got, url, close: () => new Promise((done) => server.close(done)) };
+    // Closing waits for open connections, and fetch keeps one alive: on a busy machine the
+    // server can count it as still in use and wait out its 5-second keep-alive, as long as a
+    // test may take. Drop them all first.
+    const close = () =>
+      new Promise((done) => {
+        server.closeAllConnections();
+        server.close(done);
+      });
+    return { got, url, close };
   }
 
   it("posts to a local listener", async () => {
@@ -319,7 +327,10 @@ describe("the daily digest", () => {
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/hook`;
     await sendDigest([digestSection("Lab", [runNote("Lab")])!], { ...cfg("json"), url });
-    await new Promise((done) => server.close(done));
+    await new Promise((done) => {
+      server.closeAllConnections();
+      server.close(done);
+    });
     expect(got).toHaveLength(1);
     expect(JSON.parse(got[0]).digest).toBe(true);
   });
