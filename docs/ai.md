@@ -21,6 +21,7 @@ The tools read the programs Lattice keeps on disk: your [projects](using-lattice
 | `lattice_scope` | The program's scope rules, its rate and header, and whether given targets are in, out or unlisted |
 | `lattice_variants` | [Variants](bug-bounty.md#variant-hunting) of a host across every program |
 | `lattice_freshness` | [Duplicate risk](bug-bounty.md#duplicate-risk) for a program's names, freshest first, from lookups already run on the page |
+| `lattice_rhythm` | When a watch's target usually changes, and when a scan just after would be ([ship rhythm](watches.md#ship-rhythm)) |
 | `lattice_raw` | A piece of a run's raw output, as the scanner wrote it |
 
 Every tool takes a run, or the newest; `"all"` lays every run of a project on one map, the way adding files does on the page. The tools give the AI the raw data, not only summaries, so it can find what Lattice itself doesn't point out.

@@ -66,7 +66,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover, hosts that share a certificate or page, variant hunting across your programs, duplicate risk |
 | [Connecting an AI tool](docs/ai.md) | Lattice as an MCP server: what Claude Code, Codex, Cursor or a local model can read, letting it scan in scope, connecting one, from WSL too |
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
-| [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, webhooks, running on a VPS, the data folder |
+| [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, a target's ship rhythm and scanning just after it, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do |
 | [Development](docs/development.md) | Project layout, scripts, tests and CI, releases, remaking the screenshots |

@@ -24,7 +24,9 @@ import {
   rotateIfLarge,
   writeText,
 } from "@/lib/monitor/disk.server";
-import type { ScanWatch } from "@/lib/monitor/config";
+import { MIN_EVERY, type ScanWatch } from "@/lib/monitor/config";
+import { nextShipScan } from "@/lib/monitor/rhythm";
+import { watchRhythm } from "@/lib/monitor/rhythm.server";
 import { InterfaceDownError, type JobEnd, type LaunchOpts } from "@/lib/scan/runner.server";
 import { quietEnd } from "@/lib/monitor/quiet";
 import type { LaunchInput } from "@/lib/scan/schema";
@@ -184,6 +186,26 @@ export function nextAfter(w: ScanWatch, state: ScanState, endedAt: number, rando
   return endedAt + interval + Math.floor(random * Math.min(interval * 0.1, JITTER_MAX));
 }
 
+/**
+ * With `rhythm` on and a rhythm known, the next run comes just after the target usually
+ * changes, when that is sooner than the interval would have it, and never sooner than the
+ * engine's shortest interval. A watch that is failing keeps its backed-off interval.
+ */
+async function withRhythm(
+  w: ScanWatch,
+  state: ScanState,
+  endedAt: number,
+  next: number,
+): Promise<number> {
+  if (!w.rhythm || state.failStreak >= BACKOFF_AFTER) return next;
+  try {
+    const at = nextShipScan(await watchRhythm(w.id), endedAt + MIN_EVERY[w.engine]);
+    return at != null && at < next ? at : next;
+  } catch {
+    return next;
+  }
+}
+
 function inputFor(w: ScanWatch, via: string | undefined): LaunchInput {
   return {
     via,
@@ -257,7 +279,7 @@ async function conclude(
   state.nextDue =
     last.outcome === "preempted" || last.outcome === "interrupted"
       ? deps.now()
-      : nextAfter(w, state, last.endedAt, deps.random());
+      : await withRhythm(w, state, last.endedAt, nextAfter(w, state, last.endedAt, deps.random()));
   await saveState(w.id, state).catch((e) =>
     logEvent({ watch: w.name, event: "save-failed", message: message(e) }),
   );

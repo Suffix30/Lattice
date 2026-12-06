@@ -5,6 +5,7 @@ import { heartbeat } from "@/lib/monitor/heartbeat";
 import { summaryParts } from "@/lib/monitor/webhook";
 import type { MonitorView, RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { ChangeList, UnreadBadge } from "@/components/lattice/ChangeList";
+import { Rhythm } from "@/components/lattice/Rhythm";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
 import { WebhookSettings } from "@/components/lattice/WebhookSettings";
 import { ScanWatches } from "@/components/lattice/ScanWatches";
@@ -179,6 +180,7 @@ export function WatchesPanel({
               {open === w.id && (
                 <div className="grid gap-2 border-t border-line px-3 py-2">
                   <ChangeList watch={w.id} onChanged={() => void refresh()} />
+                  <Rhythm watch={w.id} scan={false} />
                   {runs.length === 0 ? (
                     <p className="text-pretty text-muted">No runs yet.</p>
                   ) : (

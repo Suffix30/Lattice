@@ -3,6 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseWatches, type ScanWatch } from "@/lib/monitor/config";
+import { appendLine, pathFor } from "@/lib/monitor/disk.server";
+import { localZone, nextShipScan } from "@/lib/monitor/rhythm";
+import { watchRhythm } from "@/lib/monitor/rhythm.server";
 import {
   loadState,
   reconcileScans,
@@ -223,6 +226,44 @@ describe("scan watch scheduler", () => {
     const state = await loadState(w.id);
     expect(state.nextDue! - clock).toBeGreaterThan(24 * 60 * MIN);
     expect(state.nextDue! - clock).toBeLessThanOrEqual(24 * 60 * MIN + 10 * MIN);
+  });
+
+  it("with rhythm on, runs next just after the target usually changes", async () => {
+    const w = watch({ every: "7d", rhythm: true });
+    // Four weeks of runs every 6 hours; the ones whose window holds 15:00 on Tue–Thu (this
+    // computer's time) saw a change.
+    const H = 60 * MIN;
+    const runsPath = pathFor("runs", w.id);
+    for (let at = clock - 28 * 24 * H, i = 0; at <= clock; at += 6 * H, i++) {
+      let changed = false;
+      for (let t = at - 6 * H + 1; t <= at && i > 0; t += H / 2) {
+        const z = localZone(t);
+        if ([2, 3, 4].includes(z.day) && z.hour === 15) changed = true;
+      }
+      await appendLine(runsPath, {
+        key: String(i),
+        at,
+        baseline: i === 0,
+        tally: { newHosts: changed ? 1 : 0, newPorts: 0, goneHosts: 0, gonePorts: 0 },
+      });
+    }
+    await scheduleScans([w], deps());
+    end(0);
+    await flush();
+    const state = await loadState(w.id);
+    const expected = nextShipScan(await watchRhythm(w.id), clock + 5 * MIN);
+    expect(expected).not.toBeNull();
+    expect(state.nextDue).toBe(expected);
+    expect(state.nextDue!).toBeLessThan(clock + 7 * 24 * H);
+    expect([2, 3, 4]).toContain(localZone(state.nextDue! - 5 * H).day);
+  });
+
+  it("without rhythm, keeps to the interval", async () => {
+    const w = watch({ every: "1d" });
+    await scheduleScans([w], deps({ random: () => 0 }));
+    end(0);
+    await flush();
+    expect((await loadState(w.id)).nextDue).toBe(clock + 24 * 60 * MIN);
   });
 
   it("runs once on waking, not once per missed interval", async () => {

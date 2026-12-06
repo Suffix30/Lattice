@@ -5,6 +5,7 @@ import type {
   MonitorView,
   LogEntry,
   RunRecord,
+  RhythmView,
   RunText,
   WatchTimeline,
   WebhookView,
@@ -34,6 +35,13 @@ export const getWatchRuns = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<RunRecord[]> => {
     const { watchRuns } = await import("@/lib/monitor/watches.server");
     return watchRuns(data.watch);
+  });
+
+export const getWatchRhythm = createServerFn({ method: "POST" })
+  .validator(watchSchema)
+  .handler(async ({ data }): Promise<RhythmView> => {
+    const { watchRhythmView } = await import("@/lib/monitor/watches.server");
+    return watchRhythmView(data.watch);
   });
 
 export const getRunLog = createServerFn({ method: "POST" })

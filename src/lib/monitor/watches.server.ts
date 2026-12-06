@@ -8,6 +8,7 @@
  * Watches and the webhook address come from the environment or a file the owner edits by
  * hand (`config.json` in the data folder). Nothing in the web app can write them.
  */
+import { nextShipScan, type Rhythm } from "@/lib/monitor/rhythm";
 import {
   appendLine,
   configPath,
@@ -966,6 +967,27 @@ export async function watchRuns(id: string, limit = 100): Promise<RunRecord[]> {
     .filter((r) => r && typeof r.key === "string")
     .reverse()
     .slice(0, limit);
+}
+
+export type RhythmView = {
+  rhythm: Rhythm;
+  /** A scan watch with `rhythm` on: it also runs just after the usual time. */
+  follows: boolean;
+  /** When the next scan just after the usual time would be, if there is a rhythm. */
+  nextShip: number | null;
+};
+
+/** When the watch's target usually changes, learned from its runs (rhythm.ts). */
+export async function watchRhythmView(id: string): Promise<RhythmView> {
+  await ensureConfig();
+  const w = known(id);
+  const { watchRhythm } = await import("@/lib/monitor/rhythm.server");
+  const rhythm = await watchRhythm(id);
+  return {
+    rhythm,
+    follows: w.kind === "scan" && w.rhythm,
+    nextShip: nextShipScan(rhythm, Date.now()),
+  };
 }
 
 /** One line of a scan watch's run log: a scan that ended, and how. */

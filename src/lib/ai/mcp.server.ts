@@ -175,6 +175,14 @@ const TOOLS: Tool[] = [
     run: tools.freshness,
   },
   {
+    name: "lattice_rhythm",
+    description:
+      "When a watch's target usually changes (new or gone hosts, ports, web origins, technology), learned from its runs: the days and hours, how often, and when a scan just after would be. Hours are in this computer's time zone.",
+    inputSchema: obj({ program }, ["program"]),
+    args: z.object({ program: z.string() }).strict(),
+    run: tools.rhythm,
+  },
+  {
     name: "lattice_raw",
     description:
       "A piece of a run's raw output, as the scanner wrote it, for anything the other tools leave out. Paged by characters.",

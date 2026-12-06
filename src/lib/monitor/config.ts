@@ -60,6 +60,8 @@ export type ScanWatch = {
   quietText?: string;
   /** The program's rate and header, sent as a hand scan's are (see program.ts). */
   program?: ProgramRules;
+  /** Also run just after the target usually changes, once a rhythm is known (rhythm.ts). */
+  rhythm: boolean;
 };
 
 const MINUTE = 60_000;
@@ -124,6 +126,7 @@ const scanSource = z
     interface: z.string().regex(INTERFACE).optional(),
     exclude: z.array(targetText).max(200).optional(),
     quietHours: z.string().max(20).optional(),
+    rhythm: z.boolean().optional(),
     rate: z.number().optional(),
     header: z.string().max(270).optional(),
   })
@@ -308,6 +311,7 @@ export function parseWatches(list: unknown): ParsedWatches {
       quiet: source.quietHours ? (parseQuiet(source.quietHours) ?? undefined) : undefined,
       quietText: source.quietHours?.trim() || undefined,
       program: tidyProgram({ rate: source.rate, header: source.header }),
+      rhythm: source.rhythm ?? false,
     });
   });
   return out;

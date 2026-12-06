@@ -18,6 +18,7 @@ import { findVariants, printRun, signalKey, signalsOf, signalText } from "@/lib/
 import { countPorts, reasonsFor, scoreOf } from "@/lib/graph/worthalook";
 import { diffSnapshots, snapshotFromGraph } from "@/lib/monitor/snapshot";
 import { readProjectState } from "@/lib/project/state";
+import { DAY_NAMES, nextShipScan, rhythmText } from "@/lib/monitor/rhythm";
 import type { SetData } from "@/lib/backup";
 
 /** A program: a project on disk or a watch. Its id says which: `project:<id>`, `watch:<id>`. */
@@ -446,5 +447,35 @@ export async function freshness(args: { program: string; run?: string }) {
           note: "Look these up in Lattice's page (Nodes → Duplicate risk): it asks crt.sh, the Internet Archive and Shodan.",
         }
       : {}),
+  };
+}
+
+/** When a watch's target usually changes, learned from its runs (rhythm.ts). */
+export async function rhythm(args: { program: string }) {
+  const p = await programOf(args.program);
+  if (p.kind !== "watch") {
+    throw new Error("Only a watch has a rhythm: it needs runs on a regular schedule.");
+  }
+  const { watchRhythm } = await import("@/lib/monitor/rhythm.server");
+  const r = await watchRhythm(p.program.slice("watch:".length));
+  const next = nextShipScan(r, Date.now());
+  return {
+    program: p.program,
+    rhythm: r.state,
+    text: rhythmText(r),
+    ...(r.state === "found"
+      ? {
+          days: r.days ? r.days.map((d) => DAY_NAMES[d]) : "any",
+          hours: `${r.from}:00-${r.to}:00`,
+          share: Math.round(r.share * 100) / 100,
+          lift: Math.round(r.lift * 10) / 10,
+        }
+      : {}),
+    ...(r.state !== "learning" ? { changesPerWeek: Math.round(r.perWeek * 10) / 10 } : {}),
+    ...(r.state !== "learning" && r.lastShip
+      ? { lastChange: new Date(r.lastShip).toISOString() }
+      : {}),
+    ...(next ? { nextScanJustAfter: new Date(next).toISOString() } : {}),
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
   };
 }

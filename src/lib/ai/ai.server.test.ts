@@ -231,6 +231,10 @@ describe("the tools, over a project on disk", () => {
     await expect(call("lattice_raw", { program, run: "nope" })).rejects.toThrow(/no run/);
   });
 
+  it("has a rhythm only for a watch", async () => {
+    await expect(call("lattice_rhythm", { program })).rejects.toThrow(/Only a watch/);
+  });
+
   it("reads duplicate risk from earlier lookups only", async () => {
     const f = await call("lattice_freshness", { program });
     expect(f.program).toBe(program);

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Rhythm } from "@/components/lattice/Rhythm";
 import { getRunLog, getWatchRuns } from "@/lib/monitor/api";
 import { ChangeList, UnreadBadge } from "@/components/lattice/ChangeList";
 import { scanLine, scanTrouble, scanWhat } from "@/lib/monitor/scanline";
@@ -160,6 +161,7 @@ export function ScanWatches({
               <div className="grid gap-2 border-t border-line px-3 py-2">
                 <ChangeList watch={w.id} onChanged={onChanged} />
                 <RunLog watch={w.id} />
+                <Rhythm watch={w.id} scan />
                 {runs.length === 0 ? (
                   <p className="text-pretty text-muted">No complete runs yet.</p>
                 ) : (
