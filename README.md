@@ -304,6 +304,38 @@ example.com
 
 **When Lattice stops.** On Ctrl+C or a stop request, Lattice stops its running scans and records watch runs as interrupted before it exits. Each scan also carries its time limit at the location itself (`timeout`), so it can't run on for long if Lattice is killed. Before a scan starts, Lattice writes down where it runs, and the scanner's process id once known; the next time Lattice starts, before anything else, it stops any scanner left behind, found by a random tag it gave that run.
 
+### Running on a VPS
+
+Watches matter most on a machine that is always on. Lattice only listens on `127.0.0.1`, so on a server you reach its page through an SSH tunnel and never open its port to the internet.
+
+1. Install Node 20.19 or newer, clone the repository, then `npm ci` and `npm run build`.
+2. Put your watches in `~/.lattice/config.json` (see [Scan watches](#scan-watches-lattice-runs-the-scans)), and set `LATTICE_SCOPE` if a watch targets a public name.
+3. Keep it running as a systemd user service. Save this as `~/.config/systemd/user/lattice.service`, with the path changed to your clone:
+
+   ```ini
+   [Unit]
+   Description=Lattice monitor
+
+   [Service]
+   WorkingDirectory=%h/lattice
+   ExecStart=/usr/bin/node scripts/start.mjs
+   Restart=on-failure
+
+   [Install]
+   WantedBy=default.target
+   ```
+
+   Then `systemctl --user daemon-reload`, `systemctl --user enable --now lattice`, and `loginctl enable-linger "$USER"` so it keeps running after you log out and starts at boot. `journalctl --user -u lattice` has its output, including the address to open.
+4. From your own computer, open the tunnel and then the address Lattice printed, with the launch key after `#k=` (it is also in `~/.lattice/launch.key` on the server):
+
+   ```
+   ssh -N -L 8080:127.0.0.1:8080 you@your-server
+   ```
+
+   Then browse to `http://localhost:8080/#k=<the key>`. Open it as `localhost` (or `127.0.0.1`), as above: Lattice refuses requests addressed to any other name, so a reverse proxy or a public address won't work.
+
+Alerts reach you through the [webhook](#the-webhook), so nothing needs the page open. On a computer you switch on and off, the equivalent is a Task Scheduler task (Windows) or a launchd agent (macOS) that runs `npm start` in the clone at log-in. There is no installer, on purpose.
+
 ### The data folder
 
 `~/.lattice` (or `LATTICE_HOME`) holds `config.json`, `launch.key`, `webhook.json` (the address set from the app, owner-only), `digest.json` (when the last digest went out), one `inventory/<id>.json` per watch (the inventory, which runs were used, the changes waiting for review, and messages waiting to be sent), `runs/<id>.jsonl` (each run's changes, append-only) and `log.jsonl`. Scan watches also keep `scanstate/<id>.json` (when the watch runs next, how its last run ended, the run in progress), `attempts/<id>.jsonl` (every run started and how it ended; the run log) and `output/<id>/`, the newest 30 runs' raw output. Files are written one at a time to a temporary file that is flushed and then renamed over the real one, with retries because Windows refuses a rename while another program has the file open; a file that can't be read is never overwritten; and a half-written last line of a log is ignored. File names are built only from ids Lattice made, never from text in a scan. It holds host names and open ports from your scans, so keep it as private as the scans themselves. Delete a watch's `inventory` file to make it start over. Keep `launch.key` as private as a password.
