@@ -150,6 +150,7 @@ import {
 } from "@/lib/graph/takeover";
 import { TakeoverList, TakeoverPanel } from "@/components/lattice/TakeoverList";
 import { LookAlikePanel, LookAlikes } from "@/components/lattice/LookAlikes";
+import { VariantPanel } from "@/components/lattice/Variants";
 import { lookGroups, originLeads, sharedBy, type OriginLead } from "@/lib/graph/lookalike";
 import { Locations } from "@/components/lattice/Locations";
 import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
@@ -2921,6 +2922,7 @@ export function LatticeApp() {
                     shared: sharedBy(selected.id, looks.groups),
                     origin: looks.origins.find((o) => o.hostId === selected.id),
                   }}
+                  history={mapRun?.key ?? ""}
                 />
               )
             )}
@@ -3942,6 +3944,7 @@ function Inspector({
   onTag,
   takeover,
   looks,
+  history,
 }: {
   width: number;
   graph: GraphData;
@@ -3963,6 +3966,8 @@ function Inspector({
   onTag: (tag: string) => void;
   takeover: { lead?: TakeoverLead; check?: TakeoverCheck };
   looks: { shared: ReturnType<typeof sharedBy>; origin?: OriginLead };
+  /** The history the map's run is kept in. */
+  history: string;
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
@@ -4106,6 +4111,13 @@ function Inspector({
           hostId={node.id}
           shared={looks.shared}
           origin={looks.origin}
+          onSelect={onSelect}
+        />
+        <VariantPanel
+          key={node.id}
+          graph={graph}
+          node={node}
+          history={history}
           onSelect={onSelect}
         />
         <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">

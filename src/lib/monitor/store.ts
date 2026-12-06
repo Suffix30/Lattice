@@ -7,7 +7,7 @@
  * different file never shows up as hosts that came or went.
  */
 import { own } from "@/lib/dict";
-import type { Snapshot } from "@/lib/monitor/snapshot";
+import { withoutPrints, type Snapshot } from "@/lib/monitor/snapshot";
 import { readDict, removeKey, writeJson } from "@/lib/storage";
 
 const KEY = "lattice.snapshots.v2";
@@ -67,7 +67,9 @@ export function addSnapshot(snap: Snapshot): boolean {
   if (at >= 0) list[at] = snap;
   else list.push(snap);
   while (list.length > MAX_PER_TARGET) list.shift();
-  store[snap.target] = list;
+  // Only the newest run keeps what variant hunting compares.
+  const newest = list.reduce((a, b) => (b.at > a.at ? b : a));
+  store[snap.target] = list.map((s) => (s === newest ? s : withoutPrints(s)));
   return save(store, snap.target);
 }
 

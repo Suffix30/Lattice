@@ -2,7 +2,7 @@
 
 # Bug bounty work
 
-Lattice can keep you inside a program's rules (what you may touch, how fast, and with which header) points out names that may be open to subdomain takeover, and links hosts that share a certificate or a page. Only scan systems you own or have written permission to test.
+Lattice can keep you inside a program's rules (what you may touch, how fast, and with which header) points out names that may be open to subdomain takeover, links hosts that share a certificate or a page, and finds hosts in your other programs built like one where you found something. Only scan systems you own or have written permission to test.
 
 ## A program's scope
 
@@ -99,6 +99,25 @@ BBOT's output.json leaves out its HTTP responses by default, so a BBOT run usual
 **Possible real server:** when a name behind a CDN shares its certificate, front page or favicon with an address outside the CDN, that address may be the server the CDN hides. It gets a dashed blue ring, it is listed first under **Look-alikes** and in **Worth a look**, and its details say which names it may serve. (A TLS setup alone is too common to say so.) Ask it for the name directly to be sure: **Find the real servers** on the [world map](world-map.md) does that. In the sample, the last run has `shop.northwind.example` behind a CDN and `198.51.100.23` with the same certificate; `api` and `staging` share a wildcard certificate.
 
 Each host's details have a **Look-alikes** part listing what it shares and with whom; click a host to go to it.
+
+## Variant hunting
+
+A bug in one copy of a product is usually in every copy. When you find something on a host, its details have a **Variants** part: **Find variants** looks through every program you have saved for hosts built the same way, so you can try the same thing there, often before anyone else reports it.
+
+It compares what each host's newest run recorded, and sends nothing anywhere:
+
+| Shared | Counts for |
+|---|---|
+| Front page (SHA-256) | 5 |
+| Favicon hash, certificate, software at the same version (`Apache httpd 2.4.49`) | 4 each |
+| Page title | 2 |
+| TLS setup (JARM), product without a version | 1 each |
+
+A host needs 2 to be listed, so a product name or a JARM alone never is. A match shared by many hosts counts for less (the sixtieth `nginx 1.18.0` is not much of a lead), and default page titles (`404 Not Found`, `Welcome to nginx!`) are ignored. Each thing the host carries is a chip you can switch off before searching; after a search each chip says how many hosts share it.
+
+It searches the map on screen, the newest run of every scan history this browser keeps, and the newest run of every scan history in your [projects on disk](using-lattice.md#keeping-your-work). A host that already has a finding of the same name is listed last, as already found there. **Copy the hosts to try** copies the rest, one per line, ready for nuclei or httpx. Hosts on the map on screen are links; the others say which program they are in.
+
+Fingerprints and page titles are kept on the newest run of each history only, so a long history stays small; runs saved before this version have only their software to compare. In the sample, `jenkins.northwind.example` has a finding, and `build.northwind.example` (run 5) has the same favicon and page title and none yet.
 
 ---
 

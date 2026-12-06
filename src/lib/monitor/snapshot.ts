@@ -4,7 +4,7 @@
  * a drawn graph, small enough to keep a history of in the browser. Nothing leaves the machine.
  */
 import { dict, own } from "@/lib/dict";
-import { hostRows, severityRank } from "@/lib/graph/hosttable";
+import { hostRows, severityRank, type HostMarks } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 import { riskyPort } from "@/lib/graph/worthalook";
 
@@ -19,6 +19,12 @@ export type HostState = {
    */
   findings?: string[];
   web?: string[];
+  /**
+   * What variant hunting compares (variants.ts): the fingerprints of its sites and its page
+   * titles. Kept on a history's newest run only, so a long history stays small.
+   */
+  marks?: HostMarks;
+  titles?: string[];
 };
 
 export type Snapshot = {
@@ -42,9 +48,25 @@ export function snapshotFromGraph(graph: GraphData, target: string, kicker?: str
       services: r.services,
       findings: [...new Set(r.findings.map((f) => `${f.severity}|${f.title}`))],
       web: r.web,
+      ...(r.marks ? { marks: r.marks } : {}),
+      ...(r.titles.length ? { titles: r.titles.slice(0, 4).map((t) => t.slice(0, 200)) } : {}),
     };
   }
   return { target, at: Date.now(), kicker, hosts };
+}
+
+/** A run without what only the newest run of a history keeps (see HostState). */
+export function withoutPrints(snap: Snapshot): Snapshot {
+  let changed = false;
+  const hosts = dict<HostState>();
+  for (const [addr, h] of Object.entries(snap.hosts)) {
+    if (h.marks || h.titles) {
+      const { marks: _m, titles: _t, ...rest } = h;
+      hosts[addr] = rest;
+      changed = true;
+    } else hosts[addr] = h;
+  }
+  return changed ? { ...snap, hosts } : snap;
 }
 
 export type ChangedFinding = { severity: string; title: string };

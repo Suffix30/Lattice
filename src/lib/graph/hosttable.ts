@@ -6,6 +6,7 @@
  * which port or finding belongs to which host.
  */
 import { addressFromId } from "@/lib/graph/labels";
+import { LOOKS, type LookKind } from "@/lib/graph/lookalike";
 import type { GraphData, GraphNode } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 
@@ -43,7 +44,12 @@ export type HostRow = {
   /** What the web pages said about themselves: titles and the scanner's notes. */
   titles: string[];
   findings: HostFinding[];
+  /** Fingerprints its sites and ports carry (see lookalike.ts), when the scan recorded any. */
+  marks?: HostMarks;
 };
+
+export type HostMarks = Partial<Record<LookKind, string[]>>;
+const LOOK_KINDS = Object.keys(LOOKS) as LookKind[];
 
 const SEVERITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 const IPV4 = /^\d{1,3}(\.\d{1,3}){3}$/;
@@ -129,6 +135,16 @@ export function hostRowsFromNodes(graph: GraphData): HostRow[] {
     const web = new Set<string>();
     const titles = new Set<string>();
     const findings = new Map<string, HostFinding>();
+    const marks: HostMarks = {};
+    const keepMarks = (node: GraphNode) => {
+      for (const kind of LOOK_KINDS) {
+        const v = fact(node, LOOKS[kind].fact);
+        if (!v) continue;
+        const list = (marks[kind] ??= []);
+        if (!list.includes(v) && list.length < 8) list.push(v);
+      }
+    };
+    keepMarks(n);
     const seen = new Set([n.id]);
     const queue = [n.id];
     while (queue.length) {
@@ -146,6 +162,7 @@ export function hostRowsFromNodes(graph: GraphData): HostRow[] {
         // one belongs to this host only if its id says so.
         if (node.kind === "port" && id !== n.id && !next.startsWith(`port:${address}:`)) continue;
         seen.add(next);
+        if (node.kind === "port" || node.kind === "web") keepMarks(node);
         if (node.kind === "port") {
           const p = portOf(node.label);
           if (p) {
@@ -196,6 +213,7 @@ export function hostRowsFromNodes(graph: GraphData): HostRow[] {
       findings: [...findings.values()].sort(
         (a, b) => severityRank(a.severity) - severityRank(b.severity),
       ),
+      ...(Object.keys(marks).length ? { marks } : {}),
     });
   }
   return rows;
@@ -266,9 +284,19 @@ export function mergeHostRows(base: HostRow[], extra: HostRow[]): HostRow[] {
       findings: [...findings.values()].sort(
         (a, b) => severityRank(a.severity) - severityRank(b.severity),
       ),
+      ...(cur.marks || r.marks ? { marks: joinMarks(cur.marks, r.marks) } : {}),
     });
   }
   return [...out.values()];
+}
+
+function joinMarks(a: HostMarks = {}, b: HostMarks = {}): HostMarks {
+  const out: HostMarks = {};
+  for (const kind of LOOK_KINDS) {
+    const list = [...new Set([...(a[kind] ?? []), ...(b[kind] ?? [])])].slice(0, 8);
+    if (list.length) out[kind] = list;
+  }
+  return out;
 }
 
 /** A host row with where it is, for hosts that are also on the world map. */

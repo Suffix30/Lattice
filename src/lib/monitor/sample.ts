@@ -16,7 +16,17 @@ type Host = {
   cname?: string;
   /** BBOT tags, such as the CDN a name sits behind. */
   tags?: string[];
+  /** A web page it serves, with what httpx would say of it. */
+  site?: Site;
+  /** Something a scanner found on it. */
+  finding?: { severity: string; name: string; description: string };
 };
+
+type Site = { port: number; title: string; favicon: string };
+
+// The build server and a second one that turns up later are the same product, same favicon
+// and title: what was found on the first is worth trying on the second (variant hunting).
+const JENKINS: Site = { port: 8080, title: "Dashboard [Jenkins]", favicon: "81586312" };
 
 // Made-up certificate fingerprints. The API and staging share one (a wildcard certificate),
 // and the shop behind the CDN shares its own with an address that answers outside the CDN.
@@ -53,7 +63,17 @@ const RUN_3: Host[] = [
   ...RUN_2.filter((h) => !h.name.startsWith("ftp.")).map((h) =>
     h.name.startsWith("staging.") ? { ...h, ports: [443] } : h,
   ),
-  { name: "jenkins.northwind.example", ip: "192.0.2.41", ports: [8080] },
+  {
+    name: "jenkins.northwind.example",
+    ip: "192.0.2.41",
+    ports: [8080],
+    site: JENKINS,
+    finding: {
+      severity: "HIGH",
+      name: "Jenkins script console without login",
+      description: "/script answered 200 without a session.",
+    },
+  },
 ];
 
 // Run 4: the mail host opens submission. The FTP host is still missing, which makes two
@@ -76,6 +96,7 @@ const RUN_5: Host[] = [
         : h,
   ),
   { name: "grafana.northwind.example", ip: "192.0.2.42", ports: [3000] },
+  { name: "build.northwind.example", ip: "192.0.2.43", ports: [8080], site: JENKINS },
   { name: "shop.northwind.example", ip: "192.0.2.60", ports: [443], tags: ["cdn-cloudflare"] },
   { name: "198.51.100.23", ip: "198.51.100.23", ports: [443] },
 ];
@@ -133,6 +154,32 @@ function runText(n: number, hosts: Host[]): string {
         tags: ["status-200"],
       });
     }
+    if (h.site && h.ports.includes(h.site.port)) {
+      const url = `http://${h.name}:${h.site.port}/`;
+      events.push({
+        type: "URL",
+        id: `URL:${url}`,
+        data: { url, status_code: 200, title: h.site.title, favicon: h.site.favicon },
+        host: h.name,
+        port: h.site.port,
+        parent: `OPEN_TCP_PORT:${h.name}:${h.site.port}`,
+        scope_distance: 0,
+        module: "sample",
+        tags: ["status-200"],
+      });
+    }
+    if (h.finding) {
+      events.push({
+        type: "VULNERABILITY",
+        id: `VULNERABILITY:${h.name}:${h.finding.name}`,
+        data: { host: h.name, ...h.finding },
+        host: h.name,
+        parent: `DNS_NAME:${h.name}`,
+        scope_distance: 0,
+        module: "sample",
+        tags: [],
+      });
+    }
     if (h.ip && !seen.has(h.ip)) {
       seen.add(h.ip);
       events.push({
@@ -186,6 +233,7 @@ const SPOTS: Record<string, [number, number, string, string]> = {
   "192.0.2.40": [48.86, 2.35, "Paris", "FR"],
   "192.0.2.41": [59.33, 18.07, "Stockholm", "SE"],
   "192.0.2.42": [40.42, -3.7, "Madrid", "ES"],
+  "192.0.2.43": [45.46, 9.19, "Milan", "IT"],
   "198.51.100.23": [52.52, 13.4, "Berlin", "DE"],
   "192.0.2.60": [47.37, 8.54, "Zurich", "CH"],
   "203.0.113.50": [39.04, -77.49, "Ashburn", "US"],

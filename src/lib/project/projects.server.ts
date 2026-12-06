@@ -180,3 +180,36 @@ export async function readProjectRun(id: string, run: string): Promise<string> {
     throw new Error("That run's file is gone from the project folder.");
   }
 }
+
+/** A project's newest run of each scan history, for variant hunting across every project. */
+export type ProjectRuns = {
+  name: string;
+  /** JSON: each history's key → [its newest run]. */ histories: string;
+};
+
+/**
+ * The newest run of each history every project saved. Only runs are read, never the names,
+ * marks or notes; a state that can't be read is passed over. The page checks each run again.
+ */
+export async function newestProjectRuns(): Promise<ProjectRuns[]> {
+  const out: ProjectRuns[] = [];
+  for (const p of await listProjects()) {
+    let state: unknown;
+    try {
+      state = JSON.parse(await readFile(statePath(p.id), "utf8"));
+    } catch {
+      continue;
+    }
+    const all = (state as { histories?: unknown })?.histories;
+    if (!all || typeof all !== "object" || Array.isArray(all)) continue;
+    const histories: Record<string, unknown[]> = {};
+    for (const [key, list] of Object.entries(all)) {
+      if (!Array.isArray(list) || !list.length) continue;
+      const at = (s: unknown) => Number((s as { at?: unknown })?.at) || 0;
+      histories[key] = [list.reduce((a, b) => (at(b) > at(a) ? b : a))];
+    }
+    if (Object.keys(histories).length)
+      out.push({ name: p.name, histories: JSON.stringify(histories) });
+  }
+  return out;
+}

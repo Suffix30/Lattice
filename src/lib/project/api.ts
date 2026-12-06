@@ -4,6 +4,7 @@ import type {
   OpenedProject,
   ProjectInfo,
   ProjectRun,
+  ProjectRuns,
   ProjectSummary,
 } from "@/lib/project/projects.server";
 
@@ -19,6 +20,13 @@ export const getProjects = createServerFn({ method: "POST" })
   .handler(async (): Promise<ProjectSummary[]> => {
     const { listProjects } = await import("@/lib/project/projects.server");
     return listProjects();
+  });
+
+export const getProjectRuns = createServerFn({ method: "POST" })
+  .validator(z.object({}))
+  .handler(async (): Promise<ProjectRuns[]> => {
+    const { newestProjectRuns } = await import("@/lib/project/projects.server");
+    return newestProjectRuns();
   });
 
 export const newProject = createServerFn({ method: "POST" })

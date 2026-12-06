@@ -7,6 +7,7 @@ import {
   cleanProjectName,
   createProject,
   listProjects,
+  newestProjectRuns,
   openProject,
   projectsDir,
   readProjectRun,
@@ -86,5 +87,22 @@ describe("projects on disk", () => {
     expect(cleanProjectName("  a\n\tb  ")).toBe("a b");
     expect(cleanProjectName("x".repeat(200))?.length).toBe(80);
     expect(cleanProjectName("\u001b\u0007 ")).toBeNull();
+  });
+
+  it("gives the newest run of each history every project saved, and nothing else", async () => {
+    const a = await createProject("Client A", 1);
+    const b = await createProject("Client B", 2);
+    await createProject("Empty", 3);
+    const snap = (at: number) => ({ target: "k", at, hosts: {} });
+    await saveProjectState(a.id, {
+      labels: { "192.0.2.1": "secret name" },
+      histories: { k: [snap(1), snap(3), snap(2)], none: [] },
+    });
+    await writeFile(join(projectsDir(), b.id, "state.json"), "not json");
+    const got = await newestProjectRuns();
+    expect(got).toHaveLength(1);
+    expect(got[0].name).toBe("Client A");
+    expect(JSON.parse(got[0].histories)).toEqual({ k: [snap(3)] });
+    expect(got[0].histories).not.toContain("secret name");
   });
 });

@@ -5,6 +5,7 @@ import { stateAt } from "@/lib/monitor/timeline";
 import { takeoverLeads } from "@/lib/graph/takeover";
 import { applyRun, emptyInventory, readRun } from "@/lib/monitor/inventory";
 import { diffSnapshots, snapshotFromGraph } from "@/lib/monitor/snapshot";
+import { findVariants, printRun, signalsOf } from "@/lib/graph/variants";
 
 function snap(text: string) {
   const parsed = parseScan(text);
@@ -53,6 +54,28 @@ describe("sample history", () => {
     runs.slice(0, 4).forEach((t, i) => applyRun(inv, readRun(t), { at: i, quiet: true }));
     const { changes } = applyRun(inv, readRun(runs[4]), { at: 4 });
     expect(changes.some((c) => c.kind === "finding" && c.type === "new")).toBe(true);
+  });
+});
+
+describe("sample variants", () => {
+  it("finds the second Jenkins as a variant of the one with a finding", () => {
+    const last = snap(sampleRuns()[4]);
+    const jenkins = last.hosts["jenkins.northwind.example"];
+    expect(jenkins.findings?.some((f) => f.startsWith("HIGH|Jenkins"))).toBe(true);
+    const r = findVariants(
+      {
+        signals: signalsOf(jenkins),
+        findings: ["Jenkins script console without login"],
+        history: "sample",
+        address: "jenkins.northwind.example",
+      },
+      printRun(last, "Northwind"),
+      1,
+    );
+    expect(r.hits.map((h) => [h.address, h.alreadyFound])).toEqual([
+      ["build.northwind.example", false],
+    ]);
+    expect(r.hits[0].shared.map((s) => s.kind)).toEqual(["favicon", "title"]);
   });
 });
 
