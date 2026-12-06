@@ -80,13 +80,25 @@ import {
 } from "@/lib/graph/scoperules";
 import { CopyAs } from "@/components/lattice/CopyAs";
 import {
+  bySeverity,
   diffSnapshots,
   diffSummary,
+  rankChanges,
   snapshotFromGraph,
   type HostChange,
+  type Snapshot,
   type SnapshotDiff,
 } from "@/lib/monitor/snapshot";
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
+import {
+  addPending,
+  dropHistory,
+  loadPending,
+  markReviewed,
+  type PendingRun,
+} from "@/lib/monitor/review";
+import { CompareWith, ReviewQueue } from "@/components/lattice/ReviewQueue";
+import { combineGeo, combineGraphs } from "@/lib/graph/combine";
 import { getRunText, getUnread, getWatchTimeline } from "@/lib/monitor/api";
 import { diffFromRun } from "@/lib/monitor/rundiff";
 import { sampleRuns, sampleTimeline, SAMPLE_TARGET } from "@/lib/monitor/sample";
@@ -201,6 +213,14 @@ export function LatticeApp() {
   const [unseenChanges, setUnseenChanges] = useState(false);
   /** Changes the background monitor raised that nobody has marked reviewed. */
   const [unreadWatch, setUnreadWatch] = useState(0);
+  /** Runs you scanned whose changes are waiting for review, newest first. */
+  const [pending, setPending] = useState<PendingRun[]>([]);
+  /** The waiting run whose changes are on show. */
+  const [shownPending, setShownPending] = useState<string | null>(null);
+  /** The saved run the map on screen is: its history and when it was taken. */
+  const [mapRun, setMapRun] = useState<{ key: string; at: number } | null>(null);
+  /** What the shown comparison is against, when you picked it with "Compare the map with". */
+  const [compareLabel, setCompareLabel] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>({});
   const [enrichBusy, setEnrichBusy] = useState<string | null>(null);
@@ -585,6 +605,7 @@ export function LatticeApp() {
       window.clearInterval(timer);
     };
   }, []);
+  useEffect(() => setPending(loadPending()), []);
   // Clear the "changes" flag once the Changes panel is open, and let a toast fade on its own.
   useEffect(() => {
     if (section === "changes") setUnseenChanges(false);
@@ -1200,6 +1221,56 @@ export function LatticeApp() {
     setDiffSince(null);
     setChangesNote(note ?? null);
     setUnseenChanges(false);
+    setShownPending(null);
+    setMapRun(null);
+    setCompareLabel(null);
+  }
+
+  /** Show the changes of a run that is waiting for review. */
+  function openPending(run: PendingRun) {
+    setDiff(run.diff);
+    setDiffTarget(run.title);
+    setDiffKey(run.key);
+    setDiffSince(run.since);
+    setShownPending(run.id);
+    setCompareLabel(null);
+    setChangesNote(
+      mapRun && mapRun.key === run.key && mapRun.at === run.at
+        ? null
+        : "These are the changes of an earlier run; the map shows something else.",
+    );
+  }
+
+  function review(ids: string[] | "all") {
+    setPending(markReviewed(ids));
+  }
+
+  /** Compare the map on screen with an earlier snapshot: a stored run, or a scan file. */
+  function compareWith(prev: Snapshot, label: string, since: number | null) {
+    const cur = snapshotFromGraph(graph, mapRun?.key ?? "compare");
+    setDiff(diffSnapshots(prev, cur));
+    setDiffTarget((t) => t ?? graph.title);
+    setDiffKey(mapRun?.key ?? null);
+    setDiffSince(since);
+    setShownPending(null);
+    setCompareLabel(label);
+    setChangesNote(null);
+  }
+
+  async function compareFile(file: File) {
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      setChangesNote(`Couldn't read ${file.name}.`);
+      return;
+    }
+    const result = parseScan(text);
+    if (!result.ok) {
+      setChangesNote(`${file.name}: ${result.error}`);
+      return;
+    }
+    compareWith(snapshotFromGraph(result.graph, "file"), file.name, null);
   }
 
   /** Another map is being loaded: stop every live source from drawing over it. */
@@ -1354,11 +1425,30 @@ export function LatticeApp() {
     if (again) snap.at = list[at].at;
     const d = diffSnapshots(prev, snap);
     const saved = addSnapshot(snap);
+    const summary = diffSummary(d);
+    // A run that changed something waits for review, drawn or not, so the next run of a
+    // Monitor can't push it off the screen.
+    const waiting = Boolean(summary && !again);
+    if (waiting && summary) {
+      setPending(
+        addPending({
+          key: history.key,
+          title,
+          at: snap.at,
+          since: prev?.at ?? null,
+          summary,
+          diff: d,
+        }),
+      );
+    }
     if (show) {
       setDiff(d);
       setDiffTarget(title);
       setDiffKey(history.key);
       setDiffSince(prev?.at ?? null);
+      setMapRun({ key: history.key, at: snap.at });
+      setCompareLabel(null);
+      setShownPending(waiting ? `${history.key}|${snap.at}` : null);
       setChangesNote(
         saved
           ? null
@@ -1366,12 +1456,67 @@ export function LatticeApp() {
       );
     }
     // Only announce what the Changes panel is showing: a run saved without being drawn
-    // would send you to another map's comparison.
-    const summary = diffSummary(d);
+    // would send you to another map's comparison. It still waits in the list for review.
     if (show && summary && !again) {
       setUnseenChanges(true);
       setToast(`${title} · ${summary}`);
     }
+  }
+
+  /**
+   * Layer a file onto the map on screen instead of replacing it. The result is several runs
+   * on one map, so it is not saved as a run or compared with one.
+   */
+  function addText(text: string): boolean {
+    if (!graph.nodes.length && !geo.length) return mapText(text);
+    detachLive();
+    follow.release();
+    const seq = ++geoSeqRef.current;
+    const placed = (hosts: GeoHost[]) => {
+      if (seq === geoSeqRef.current) setGeo((cur) => combineGeo(cur, hosts));
+    };
+    const notSaved =
+      "Several files on one map are not one run, so this map is not saved or compared with earlier runs.";
+    if (looksLikeExposure(text)) {
+      const ex = parseExposure(text);
+      if (!ex.ok) {
+        setImportNote(ex.error);
+        return false;
+      }
+      const { graph: next, added } = combineGraphs(graph, ex.graph);
+      mergeGraph(next);
+      placed(ex.geo);
+      clearChanges(notSaved);
+      setImportNote(`Added ${ex.source} · ${added.nodes} new nodes · ${ex.geo.length} on the map`);
+      return true;
+    }
+    if (looksLikeIpList(text)) {
+      const entries = parseIpList(text);
+      if (!entries.length) {
+        setImportNote("No IP addresses found in that list.");
+        return false;
+      }
+      setImportNote(`Adding an IP list · placing ${entries.length} addresses…`);
+      void geolocateIpList(entries).then(({ hosts, total }) => {
+        placed(hosts);
+        setImportNote(`Added an IP list · ${hosts.length} of ${total} placed`);
+      });
+      clearChanges(notSaved);
+      return true;
+    }
+    const result = parseScan(text);
+    if (!result.ok) {
+      setImportNote(result.error);
+      return false;
+    }
+    const { graph: next, added } = combineGraphs(graph, result.graph);
+    mergeGraph(next);
+    clearChanges(notSaved);
+    setImportNote(
+      `Added ${result.format === "nmap" ? "nmap XML" : "BBOT events"} · ${added.nodes} new nodes, ${added.links} new links`,
+    );
+    void geolocateGraph(next).then(({ hosts }) => placed(hosts));
+    return true;
   }
 
   function mapText(text: string, meta?: MapMeta, opts?: MapOpts): boolean {
@@ -1474,6 +1619,9 @@ export function LatticeApp() {
       setDiff(d);
       setDiffTarget(watch.name);
       setDiffKey(null);
+      setShownPending(null);
+      setCompareLabel(null);
+      setMapRun(null);
       setDiffSince(before?.at ?? null);
       setChangesNote(truncated.trim() || null);
     } else {
@@ -1634,15 +1782,15 @@ export function LatticeApp() {
                   aria-label={`${scansRunning} ${scansRunning === 1 ? "scan" : "scans"} running`}
                 />
               )}
-              {s.id === "changes" && unreadWatch > 0 && (
+              {s.id === "changes" && unreadWatch + pending.length > 0 && (
                 <span
                   className="absolute top-1.5 right-2 min-w-4 rounded-full bg-accent px-1 text-center text-[10px] leading-4 font-medium text-accent-ink"
-                  aria-label={`${unreadWatch} ${unreadWatch === 1 ? "change" : "changes"} to review`}
+                  aria-label={`${unreadWatch + pending.length} to review`}
                 >
-                  {unreadWatch > 99 ? "99+" : unreadWatch}
+                  {unreadWatch + pending.length > 99 ? "99+" : unreadWatch + pending.length}
                 </span>
               )}
-              {s.id === "changes" && unseenChanges && unreadWatch === 0 && (
+              {s.id === "changes" && unseenChanges && unreadWatch + pending.length === 0 && (
                 <span
                   className="absolute top-2 right-3 size-2 animate-pulse rounded-full"
                   style={{ background: "#5ee6a0" }}
@@ -1693,6 +1841,7 @@ export function LatticeApp() {
                 note={importNote}
                 onNote={setImportNote}
                 onMap={mapText}
+                onAdd={graph.nodes.length || geo.length ? addText : undefined}
                 follow={follow.state}
                 onFollow={follow.start}
                 onStopFollow={follow.stop}
@@ -1764,12 +1913,40 @@ export function LatticeApp() {
                   target={diffTarget}
                   since={diffSince}
                   note={changesNote}
+                  against={compareLabel}
                   labels={labels}
+                  scope={scope}
                   onSelect={selectByAddress}
+                  queue={
+                    <ReviewQueue
+                      pending={pending}
+                      shown={shownPending}
+                      onOpen={openPending}
+                      onReview={review}
+                    />
+                  }
+                  compare={
+                    graph.nodes.length > 0 ? (
+                      <CompareWith
+                        runs={
+                          mapRun ? loadSnapshots(mapRun.key).filter((r) => r.at !== mapRun.at) : []
+                        }
+                        onRun={(r) =>
+                          compareWith(
+                            r,
+                            `the run of ${new Date(r.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}`,
+                            r.at,
+                          )
+                        }
+                        onFile={(f) => void compareFile(f)}
+                      />
+                    ) : null
+                  }
                   onClear={
                     diffKey
                       ? () => {
                           clearSnapshots(diffKey);
+                          setPending(dropHistory(diffKey));
                           clearChanges();
                         }
                       : undefined
@@ -2689,6 +2866,71 @@ function Swatch({ kind }: { kind: Kind }) {
   );
 }
 
+const SEVERITY_COLOR: Record<string, string> = {
+  CRITICAL: "#ff6b6b",
+  HIGH: "#ff6b6b",
+  MEDIUM: "#ffa94d",
+  LOW: "#f5c26b",
+  INFO: "#8b95a1",
+};
+
+/** Every new finding since the last run, most severe first, each opening its host. */
+function FindingGroup({
+  hosts,
+  display,
+  onSelect,
+}: {
+  hosts: HostChange[];
+  display: (h: HostChange) => string;
+  onSelect: (addr: string) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const rows = hosts
+    .flatMap((h) => h.newFindings.map((f) => ({ ...f, host: h })))
+    .sort((a, b) => bySeverity(a, b) || a.host.address.localeCompare(b.host.address));
+  if (!rows.length) return null;
+  const shown = all ? rows : rows.slice(0, 25);
+  return (
+    <section className="grid gap-1">
+      <h3 className="flex items-center gap-2 text-[11px] tracking-widest text-muted uppercase">
+        <span aria-hidden className="size-2 rounded-full" style={{ background: "#ff6b6b" }} /> New
+        findings · {rows.length}
+      </h3>
+      <ul className="grid">
+        {shown.map((f, i) => (
+          <li key={`${f.host.address}|${f.severity}|${f.title}|${i}`}>
+            <button
+              type="button"
+              onClick={() => onSelect(f.host.address)}
+              className="flex min-h-9 w-full flex-col justify-center rounded-lg px-2 py-1.5 text-left hover:bg-surface-2"
+            >
+              <span className="flex min-w-0 items-center gap-2 text-sm text-fg">
+                <span
+                  className="shrink-0 text-[10px] font-medium tracking-wider"
+                  style={{ color: SEVERITY_COLOR[f.severity] ?? "#8b95a1" }}
+                >
+                  {f.severity}
+                </span>
+                <span className="truncate">{f.title}</span>
+              </span>
+              <span className="truncate text-muted">{display(f.host)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {rows.length > shown.length && (
+        <button
+          type="button"
+          onClick={() => setAll(true)}
+          className="justify-self-start rounded-full px-2 py-1 text-muted hover:text-fg"
+        >
+          Show all {rows.length}
+        </button>
+      )}
+    </section>
+  );
+}
+
 /** A list of host changes of one kind (new / changed / gone), with a coloured dot. */
 function ChangeGroup({
   title,
@@ -2696,6 +2938,7 @@ function ChangeGroup({
   items,
   kind,
   display,
+  scope,
   onSelect,
 }: {
   title: string;
@@ -2703,16 +2946,22 @@ function ChangeGroup({
   items: HostChange[];
   kind: "new" | "changed" | "gone";
   display: (h: HostChange) => string;
+  scope: ScopeMap;
   onSelect: (addr: string) => void;
 }) {
   if (!items.length) return null;
+  const ranked = rankChanges(items, (a) => scope[a]);
   const detail = (h: HostChange) => {
     if (kind === "gone")
       return h.closedPorts.length ? `had ${h.closedPorts.join(", ")}` : h.address;
+    const found = h.newFindings.length;
     const bits = [
+      scope[h.address] === "out" ? "out of scope" : "",
+      found ? `${found} new finding${found > 1 ? "s" : ""}` : "",
       h.newPorts.length ? `+${h.newPorts.join(", ")}` : "",
       h.closedPorts.length ? `−${h.closedPorts.join(", ")}` : "",
       h.newServices.map((s) => `${s.port} ${s.service}`).join(", "),
+      h.newWeb.length === 1 ? h.newWeb[0] : h.newWeb.length ? `${h.newWeb.length} web origins` : "",
     ].filter(Boolean);
     return bits.join(" · ") || h.address;
   };
@@ -2723,7 +2972,7 @@ function ChangeGroup({
         {items.length}
       </h3>
       <ul className="grid">
-        {items.map((h) => (
+        {ranked.map((h) => (
           <li key={h.address}>
             <button
               type="button"
@@ -2746,8 +2995,12 @@ function ChangesSection({
   target,
   since,
   note,
+  against,
   labels,
+  scope,
   onSelect,
+  queue,
+  compare,
   onClear,
 }: {
   diff: SnapshotDiff | null;
@@ -2756,21 +3009,29 @@ function ChangesSection({
   since: number | null;
   /** Why there is no comparison, or why this run could not be saved. */
   note: string | null;
+  /** What the comparison is against, when it is not simply the run before. */
+  against: string | null;
   labels: Labels;
+  scope: ScopeMap;
   onSelect: (addr: string) => void;
+  /** Runs waiting for review, and the "compare with" controls. */
+  queue: React.ReactNode;
+  compare: React.ReactNode;
   /** Forget this history. Missing for a watch run, whose history the server keeps. */
   onClear?: () => void;
 }) {
   const display = (h: HostChange) => labels[h.address] ?? h.label;
   if (!diff || !target) {
     return (
-      <div className="grid gap-2 text-xs text-pretty">
+      <div className="grid gap-3 text-xs text-pretty">
+        {queue}
         {note && <p className="text-fg">{note}</p>}
         <p className="text-muted">
           Run a scan to the end, then scan the same target the same way again — Lattice remembers
-          each finished run and shows what changed: new hosts, new or closed ports, and services
-          that appeared. History stays on your machine.
+          each finished run and shows what changed: new findings, new hosts, new or closed ports,
+          web origins and services that appeared. History stays on your machine.
         </p>
+        {compare}
       </div>
     );
   }
@@ -2788,26 +3049,39 @@ function ChangesSection({
     diff.hasPrev && !diff.newHosts.length && !diff.goneHosts.length && !diff.changedHosts.length;
   return (
     <div className="grid gap-3 text-xs">
+      {queue}
       <div>
         <p className="font-display text-sm break-all text-fg">{target}</p>
         <p className="text-pretty text-muted">
-          {diff.hasPrev
-            ? summary
-              ? `Since the last scan${when ? ` (${when})` : ""} · ${summary}`
-              : `No changes since the last scan${when ? ` (${when})` : ""}.`
-            : `Baseline recorded · ${diff.newHosts.length} host${diff.newHosts.length === 1 ? "" : "s"}. Scan this target again to see changes.`}
+          {against
+            ? `Compared with ${against} · ${summary ?? "no differences"}`
+            : diff.hasPrev
+              ? summary
+                ? `Since the last scan${when ? ` (${when})` : ""} · ${summary}`
+                : `No changes since the last scan${when ? ` (${when})` : ""}.`
+              : `Baseline recorded · ${diff.newHosts.length} host${diff.newHosts.length === 1 ? "" : "s"}. Scan this target again to see changes.`}
         </p>
       </div>
       {note && <p className="text-pretty text-fg">{note}</p>}
-      {nothing && <p className="text-muted">Everything matches the previous scan.</p>}
+      {nothing && (
+        <p className="text-muted">
+          {against ? "Everything matches." : "Everything matches the previous scan."}
+        </p>
+      )}
       {diff.hasPrev && (
         <>
+          <FindingGroup
+            hosts={[...diff.newHosts, ...diff.changedHosts]}
+            display={display}
+            onSelect={onSelect}
+          />
           <ChangeGroup
             title="New"
             color="#5ee6a0"
             items={diff.newHosts}
             kind="new"
             display={display}
+            scope={scope}
             onSelect={onSelect}
           />
           <ChangeGroup
@@ -2816,6 +3090,7 @@ function ChangesSection({
             items={diff.changedHosts}
             kind="changed"
             display={display}
+            scope={scope}
             onSelect={onSelect}
           />
           <ChangeGroup
@@ -2824,6 +3099,7 @@ function ChangesSection({
             items={diff.goneHosts}
             kind="gone"
             display={display}
+            scope={scope}
             onSelect={onSelect}
           />
         </>
@@ -2837,6 +3113,7 @@ function ChangesSection({
           <Trash2 className="size-3.5" /> Clear history for this target
         </button>
       )}
+      {compare}
     </div>
   );
 }

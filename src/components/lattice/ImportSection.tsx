@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FileUp, Loader2, Radio, Square } from "lucide-react";
+import { FileUp, Layers, Loader2, Radio, Square } from "lucide-react";
 import type { MapMeta } from "@/components/lattice/RunTab";
 import type { FollowState } from "@/components/lattice/useFollow";
 import { getRunnerInfo } from "@/lib/scan/api";
@@ -16,6 +16,7 @@ export function ImportSection({
   note,
   onNote,
   onMap,
+  onAdd,
   follow,
   onFollow,
   onStopFollow,
@@ -26,13 +27,16 @@ export function ImportSection({
   onNote: (note: string | null) => void;
   /** Parse and draw text. Returns false when nothing could be drawn. */
   onMap: (text: string, meta?: MapMeta) => boolean;
+  /** Layer text onto the map on screen. Missing when the map is empty. */
+  onAdd?: (text: string) => boolean;
   follow: FollowState | null;
   onFollow: (location: string, path: string) => void;
   onStopFollow: () => void;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const addRef = useRef<HTMLInputElement>(null);
 
-  function openFile(file: File | undefined) {
+  function openFile(file: File | undefined, add = false) {
     if (!file) return;
     if (file.size > MAX_FILE_BYTES) {
       onNote("That file is too large to draw. Export a smaller run first.");
@@ -41,7 +45,8 @@ export function ImportSection({
     file
       .text()
       .then((text) => {
-        if (onMap(text)) onDraft(text.length > 200_000 ? text.slice(0, 200_000) : text);
+        const drawn = add && onAdd ? onAdd(text) : onMap(text);
+        if (drawn && !add) onDraft(text.length > 200_000 ? text.slice(0, 200_000) : text);
       })
       .catch(() => onNote("Lattice couldn't read that file. Try pasting its contents instead."));
   }
@@ -79,6 +84,20 @@ export function ImportSection({
         <span className="text-sm text-fg">Open a file</span>
         <span>or drop one here</span>
       </button>
+      {onAdd && (
+        <button
+          type="button"
+          onClick={() => addRef.current?.click()}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            openFile(e.dataTransfer.files?.[0], true);
+          }}
+          className="inline-flex h-9 items-center gap-2 justify-self-start rounded-full border border-line px-3 text-fg hover:border-accent"
+        >
+          <Layers className="size-3.5" /> Add a file to this map
+        </button>
+      )}
 
       <label className="grid gap-1.5">
         <span className="text-muted">Or paste it</span>
@@ -91,13 +110,25 @@ export function ImportSection({
         />
       </label>
       {note && <p className="text-pretty text-muted">{note}</p>}
-      <button
-        type="submit"
-        disabled={!draft.trim()}
-        className="h-11 justify-self-start rounded-full bg-accent px-5 text-sm text-accent-ink disabled:opacity-50"
-      >
-        Map it
-      </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="submit"
+          disabled={!draft.trim()}
+          className="h-11 rounded-full bg-accent px-5 text-sm text-accent-ink disabled:opacity-50"
+        >
+          Map it
+        </button>
+        {onAdd && (
+          <button
+            type="button"
+            disabled={!draft.trim()}
+            onClick={() => onAdd(draft)}
+            className="h-11 rounded-full border border-line px-4 text-sm text-fg hover:border-accent disabled:opacity-50"
+          >
+            Add to this map
+          </button>
+        )}
+      </div>
 
       <FollowFile follow={follow} onFollow={onFollow} onStop={onStopFollow} />
 
@@ -110,6 +141,17 @@ export function ImportSection({
           const file = e.target.files?.[0];
           e.target.value = "";
           openFile(file);
+        }}
+      />
+      <input
+        ref={addRef}
+        type="file"
+        accept=".json,.ndjson,.txt,.xml,.csv,application/json,text/xml,application/xml,text/csv"
+        className="sr-only"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          openFile(file, true);
         }}
       />
     </form>

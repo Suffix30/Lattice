@@ -48,6 +48,33 @@ describe("diffFromRun", () => {
     expect(d?.goneHosts.map((h) => [h.address, h.closedPorts])).toEqual([
       ["old.example.com", [21]],
     ]);
-    expect(d?.counts).toEqual({ newHosts: 2, goneHosts: 1, newPorts: 2, closedPorts: 1 });
+    expect(d?.counts).toMatchObject({ newHosts: 2, goneHosts: 1, newPorts: 2, closedPorts: 1 });
+  });
+
+  it("puts new findings and web origins on their host", () => {
+    const d = diffFromRun(
+      run([
+        {
+          type: "new",
+          kind: "finding",
+          key: "finding:finding:www.example.com/admin|default login",
+          label: "Default login on www.example.com",
+          severity: "HIGH",
+        },
+        {
+          type: "new",
+          kind: "web",
+          key: "web:https://www.example.com:8443",
+          label: "https://www.example.com:8443",
+        },
+      ]),
+    );
+    expect(d?.changedHosts).toHaveLength(1);
+    expect(d?.changedHosts[0]).toMatchObject({
+      address: "www.example.com",
+      newFindings: [{ severity: "HIGH", title: "Default login on www.example.com" }],
+      newWeb: ["https://www.example.com:8443"],
+    });
+    expect(d?.counts).toMatchObject({ newFindings: 1, highFindings: 1, newWeb: 1 });
   });
 });

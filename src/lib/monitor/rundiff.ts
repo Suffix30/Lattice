@@ -1,4 +1,4 @@
-import type { HostChange, SnapshotDiff } from "@/lib/monitor/snapshot";
+import { bySeverity, type HostChange, type SnapshotDiff } from "@/lib/monitor/snapshot";
 import type { RunRecord } from "@/lib/monitor/watches.server";
 
 /** The address in a host key (`dns:www.example.com` → `www.example.com`). */
@@ -8,6 +8,21 @@ const addressOf = (key: string) => key.replace(/^(dns|ip):/, "");
 function portOf(key: string): { host: string; port: number } | null {
   const m = key.match(/^port:(.+):(\d{1,5})\/(?:tcp|udp)$/);
   return m ? { host: m[1], port: Number(m[2]) } : null;
+}
+
+/** `finding:<type>:www.example.com/path|about` → `www.example.com`. */
+function findingHost(key: string): string | null {
+  const m = key.match(/^finding:[^:]*:([^/|]+)/);
+  return m ? m[1].replace(/:\d+$/, "") : null;
+}
+
+/** `web:https://www.example.com:8443` → `www.example.com`. */
+function webHost(key: string): string | null {
+  try {
+    return new URL(key.slice(4)).hostname.replace(/^\[|\]$/g, "") || null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -20,7 +35,16 @@ export function diffFromRun(run: RunRecord): SnapshotDiff | null {
   const entry = (address: string, label: string, status: HostChange["status"]) => {
     let h = hosts.get(address);
     if (!h) {
-      h = { address, label, status, newPorts: [], closedPorts: [], newServices: [] };
+      h = {
+        address,
+        label,
+        status,
+        newPorts: [],
+        closedPorts: [],
+        newServices: [],
+        newFindings: [],
+        newWeb: [],
+      };
       hosts.set(address, h);
     }
     return h;
@@ -39,6 +63,15 @@ export function diffFromRun(run: RunRecord): SnapshotDiff | null {
     if (c.type === "gone") h.closedPorts.push(p.port);
     else h.newPorts.push(p.port);
   }
+  for (const c of run.changes) {
+    if (c.type === "gone" || (c.kind !== "finding" && c.kind !== "web")) continue;
+    const host = c.kind === "finding" ? findingHost(c.key) : webHost(c.key);
+    if (!host) continue;
+    const h = entry(host, host, "changed");
+    if (c.kind === "web") h.newWeb.push(c.label);
+    else h.newFindings.push({ severity: c.severity ?? "MEDIUM", title: c.label });
+  }
+  for (const h of hosts.values()) h.newFindings.sort(bySeverity);
   const all = [...hosts.values()];
   const newHosts = all.filter((h) => h.status === "new");
   const goneHosts = all.filter((h) => h.status === "gone");
@@ -55,6 +88,13 @@ export function diffFromRun(run: RunRecord): SnapshotDiff | null {
       goneHosts: goneHosts.length,
       newPorts: sum(all, (h) => h.newPorts.length),
       closedPorts: sum(all, (h) => h.closedPorts.length),
+      newFindings: sum(all, (h) => h.newFindings.length),
+      highFindings: sum(
+        all,
+        (h) =>
+          h.newFindings.filter((f) => f.severity === "HIGH" || f.severity === "CRITICAL").length,
+      ),
+      newWeb: sum(all, (h) => h.newWeb.length),
     },
   };
 }

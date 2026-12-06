@@ -54,6 +54,8 @@ Click **Import**, then paste the file's contents or choose **Open file**. Lattic
 - **A plain list of names, `host:port` pairs and URLs**, one per line: the default output of subfinder, amass, naabu and httpx. Only the first word of each line is read (so `https://a.example.com [200]` works), `#` lines are skipped, and a text where fewer than four lines in five are one of these is turned away. Each line becomes a host, an open port or a web site, drawn like BBOT events with nothing known about how they relate. A list that is only IP addresses goes to the map below instead.
 - **A plain list of IP addresses** (one per line, optionally `ip:port` or `ip, port, name`): placed on the world map by the bundled offline database — no API key, nothing sent anywhere. Bring IPs from any source and map them.
 
+**Add to this map.** With something already on the map, **Add a file to this map** (or **Add to this map** under the pasted text) layers another file onto it instead of replacing it: a BBOT subdomain run and an nmap service scan of the same target become one map. The same host, port or finding found by both is one node, keeping what the first file said and adding what the second knows; links are joined, and world-map points are kept one per address with their ports joined. The layout of what was already drawn stays put. Several files on one map are not one run, so the result is not saved for **Changes** or compared with earlier runs.
+
 The map shows hosts, open ports, one node per website origin (paths on the same site fold together), technologies, mail addresses (BBOT) and findings with the severity, confidence and description the tool recorded.
 
 Big BBOT scans, such as a port scan over whole address ranges, are drawn too, up to 6,000 nodes:
@@ -133,7 +135,7 @@ A VM whose disk file is missing shows **can't start**, with the missing path. If
 
 ## Monitoring — what changed
 
-Every scan that runs to the end is saved in your browser. Scan the same target again, with the same scanner and profile from the same place, and the **Changes** panel shows what's different since last time: hosts that are new or gone, ports that opened or closed, and services that appeared. On the graph, a new host gets a green ring and a changed host an amber ring; click an entry in the panel to jump to it.
+Every scan that runs to the end is saved in your browser. Scan the same target again, with the same scanner and profile from the same place, and the **Changes** panel shows what's different since last time: new findings (high and critical first), hosts that are new or gone, ports that opened or closed, new web origins, and services that appeared. Each group is ordered by what matters: a host with a new high finding, then any new finding, then a new host you marked in scope, then a new remote-access, database, file-sharing or management port, then the rest; out-of-scope hosts sink to the bottom. The toast and the summary line say it the same way, for example "+1 high finding · +2 hosts · +3 ports". Runs saved by earlier versions didn't keep findings or web origins, so the first comparison with one of them reports only hosts and ports. On the graph, a new host gets a green ring and a changed host an amber ring; click an entry in the panel to jump to it.
 
 Runs are only compared like with like:
 
@@ -144,6 +146,10 @@ Runs are only compared like with like:
 - A scan that finished while Lattice wasn't open is saved when you next open **Run scan**, even if it isn't drawn because you have something else on the map.
 
 Turn on **Monitor** in the Run tab to re-run the current scan automatically, every 5 to 60 minutes, while Lattice is open. Monitor remembers the scan it was turned on with (place, scanner, target and settings), so editing the form afterwards doesn't change what it runs; the line beside it says what it re-runs. A run waits while that place is still busy. Runs that Monitor starts draw once, when they finish, so the map you're comparing against isn't wiped at the start of each run. When a run turns up something new, a toast pops up and the **Changes** tab is badged, so you notice without watching. Monitor keeps running while the Run panel is closed. History stays on your machine (up to 30 runs per history; when the browser's storage fills up, the oldest runs are dropped first); **Clear history** forgets the one on screen.
+
+**Changes wait for you.** Every run that changed something is listed at the top of **Changes** under **runs to review**, newest first, whether it was drawn or not, and the **Changes** icon counts them. An overnight Monitor that scans again at 03:00 doesn't push the 02:00 run off the screen: click a run to see its changes, and mark it reviewed (or **Mark all reviewed**) when you have looked. Reviewing changes nothing on the map or in the history. The 50 newest waiting runs are kept, in the browser.
+
+**Compare with.** Under the changes, **Compare the map with** compares the map on screen with any earlier run of the same history (pick it by time) or with **a scan file** you choose, BBOT or nmap. The panel then says what it was compared with. Nothing is saved by comparing.
 
 ## Watching a folder: the background monitor
 
@@ -375,7 +381,7 @@ The icon bar on the left has five sections. Click one to open its panel; click i
 
 - **Run** / **Import**: get data in (see above). A dot on **Run** pulses while a scan is going.
 - **Nodes**: search, and browse everything on the map grouped by kind. Searching also highlights matches on the map, and you can **save a search** as a chip to re-apply later. In a world view (globe or map) you can paste a public IP to **look it up** and drop it on the map, or use **Locate my connection** to place your own public exit (your VPN exit, if one is on).
-- **Changes**: what a re-scan of the same target added, dropped or altered (see Monitoring). The tab is badged when there's something new.
+- **Changes**: what a re-scan of the same target added, dropped or altered, the runs waiting for review, and **Compare the map with** (see Monitoring). The tab is badged with how many runs and watch changes wait for review.
 - **Layout**: the title and counts, a legend, the force sliders (**Repel**, **Links**, **Distance**, **Center**, plus **Reset layout**), and a key-shortcut reminder.
 
 On the map itself:
@@ -416,10 +422,10 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
-| `src/lib/graph/` | BBOT and nmap readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
+| `src/lib/graph/` | BBOT and nmap readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/auth/` | The launch key in the page, and the check every server request passes |
-| `src/lib/monitor/` | Scan snapshots and the diff between runs; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
+| `src/lib/monitor/` | Scan snapshots and the diff between runs, with findings and web origins, and the runs waiting for review; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
 | `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
 | `src/lib/report.ts` | Builds the self-contained HTML report |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, and safety checks |

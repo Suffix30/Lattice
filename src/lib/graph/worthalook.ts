@@ -55,6 +55,11 @@ const MANAGEMENT: Record<number, string> = {
   15672: "RabbitMQ admin",
 };
 const WEB_DEFAULT = new Set([80, 443]);
+
+/** What a port is, when it is one worth noticing: remote access, a database, file sharing or a management interface. */
+export function riskyPort(port: number): string | null {
+  return REMOTE[port] ?? DATABASE[port] ?? SHARING[port] ?? MANAGEMENT[port] ?? null;
+}
 const LOGIN = /\b(log ?in|sign ?in|admin|administrator|dashboard|console|control panel|portal)\b/i;
 
 /** Whether a host is reachable from outside: a public address, or a name not pinned to a private one. */
