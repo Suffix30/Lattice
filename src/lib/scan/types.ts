@@ -163,8 +163,8 @@ export type RunLogEntry = {
   id: string;
   startedAt: number;
   endedAt?: number;
-  /** You, the Run panel's Monitor timer, or a scan watch. */
-  by: "you" | "monitor" | "watch";
+  /** You, the Run panel's Monitor timer, a scan watch, or an AI tool (docs/ai.md). */
+  by: "you" | "monitor" | "watch" | "ai";
   watch?: string;
   engine: Engine;
   command: string;

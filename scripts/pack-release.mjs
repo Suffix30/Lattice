@@ -23,7 +23,7 @@ if (!existsSync(join(root, ".output", "server", "index.mjs"))) {
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(join(dir, "scripts"), { recursive: true });
 cpSync(join(root, ".output"), join(dir, ".output"), { recursive: true });
-for (const f of ["start.mjs", "launch-key.mjs", "listen.mjs"]) {
+for (const f of ["start.mjs", "launch-key.mjs", "listen.mjs", "lattice-mcp.mjs"]) {
   cpSync(join(root, "scripts", f), join(dir, "scripts", f));
 }
 for (const f of ["LICENSE", "README.md"]) cpSync(join(root, f), join(dir, f));
@@ -64,6 +64,7 @@ the scan runs (see docs/running-scans.md for install commands per OS).
 
 Only scan networks and systems you own or have permission to test.
 On Linux, run Lattice as your normal user, not as root.
+To let an AI tool (Claude Code, Codex, Cursor...) read your scans, see docs/ai.md.
 See README.md and the docs folder for everything else.
 `,
 );

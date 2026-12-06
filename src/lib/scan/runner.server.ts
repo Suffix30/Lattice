@@ -296,7 +296,7 @@ export type LaunchOpts = {
   /** A hand scan: whether the person ticked the permission box. A scope-file rule can stand in. */
   permission?: boolean;
   /** Who started it, for the run log. Watches are always "watch". */
-  by?: "you" | "monitor";
+  by?: "you" | "monitor" | "ai";
   /**
    * Called and awaited just before the scanner starts, with where it will really run (a This
    * PC tool runs in a WSL distro): a watch writes this down first, so a scanner orphaned by a
@@ -774,6 +774,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
       viaDistro ? ` (via ${viaDistro}, WSL)` : ""
     } against ${targets.map((t) => t.value).join(", ")}`,
   );
+  if (opts.by === "ai") logLine(job, "Started by an AI tool, through Lattice's AI connection.");
   if (input.engine !== "builtin") logLine(job, `Command: ${p.display}`);
   if (p.scopeRule) logLine(job, `Inside the scope file: ${p.scopeRule}`);
   // The run log has the scan before it starts, so one cut off by a crash is still there.

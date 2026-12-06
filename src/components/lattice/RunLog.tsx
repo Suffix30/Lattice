@@ -6,6 +6,7 @@ const BY: Record<RunLogEntry["by"], string> = {
   you: "You",
   monitor: "Monitor timer",
   watch: "Watch",
+  ai: "An AI tool",
 };
 
 const RESULT: Record<RunLogEntry["result"], string> = {

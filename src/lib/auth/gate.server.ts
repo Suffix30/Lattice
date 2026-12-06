@@ -12,14 +12,14 @@ import { KEY_HEADER, KEY_REFUSAL } from "@/lib/auth/key";
 
 export type Refusal = { status: number; message: string };
 
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+export const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
 export function isLoopbackIp(ip: string | undefined | null): boolean {
   const bare = (ip ?? "").replace(/^::ffff:/i, "");
   return bare === "127.0.0.1" || bare === "::1";
 }
 
-function parseHost(value: string): URL | null {
+export function parseHost(value: string): URL | null {
   try {
     return new URL(`http://${value}`);
   } catch {
@@ -27,7 +27,7 @@ function parseHost(value: string): URL | null {
   }
 }
 
-function sameKey(given: string, expected: string): boolean {
+export function sameKey(given: string, expected: string): boolean {
   // Hash both so they are the same length; timingSafeEqual then compares without leaking where
   // they differ.
   const a = createHash("sha256").update(given).digest();

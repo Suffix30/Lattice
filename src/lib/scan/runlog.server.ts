@@ -52,7 +52,7 @@ export async function readRunLog(running: Set<string>, limit = 100): Promise<Run
     if (!l || typeof l.id !== "string") continue;
     if (l.event === "start") {
       const engine = l.engine === "nmap" || l.engine === "bbot" ? l.engine : "builtin";
-      const by = l.by === "monitor" || l.by === "watch" ? l.by : "you";
+      const by = l.by === "monitor" || l.by === "watch" || l.by === "ai" ? l.by : "you";
       byId.set(l.id, {
         id: text(l.id, 60),
         startedAt: num(l.startedAt) ?? 0,

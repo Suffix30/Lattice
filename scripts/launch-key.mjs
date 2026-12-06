@@ -71,6 +71,16 @@ export function launchKey() {
   return key;
 }
 
+/**
+ * The key Lattice already uses, without making one: LATTICE_KEY, or the saved file. Null when
+ * Lattice hasn't started here yet. For programs that talk to a running Lattice.
+ */
+export function savedKey() {
+  const fromEnv = process.env.LATTICE_KEY?.trim();
+  if (fromEnv) return KEY_PATTERN.test(fromEnv) ? fromEnv : null;
+  return readKeyFile(keyPath());
+}
+
 /** The address to open, with the key in the fragment (never sent to the server in the URL). */
 export function keyedAddress(port, host = "localhost") {
   return `http://${host}:${port}/#k=${launchKey()}`;

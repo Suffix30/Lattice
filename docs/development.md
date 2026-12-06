@@ -16,11 +16,13 @@
 | `src/lib/graph/exports.ts` | CSV and JSON of services and findings (formula-safe), and a finding as Markdown |
 | `src/lib/backup.ts` | What the browser holds, and the backup file: making it, reading it back checked, restoring it |
 | `src/lib/share.ts` | The shared map: taking out what shouldn't travel, counting it, and reading one back checked |
+| `src/lib/ai/` | The AI connection: the MCP messages at `/mcp` (`mcp.server.ts`, routed by `src/routes/mcp.ts`), who may use it (`access.server.ts`) and the read-only tools (`tools.server.ts`) |
 | `src/lib/project/` | Projects on disk: the folders on the server and the page's side of an open project |
 | `src/lib/storage.ts` | Every read and write of the browser's storage, each value checked before it is used |
 | `src/lib/diagnostics.ts` | The version and the counts-only diagnostics block |
 | `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox) and the readers of `wsl -l -v`, VBoxManage and the location probe (`osparse.ts`, tested against recorded outputs in `fixtures/`), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, a program's rate and header (`program.ts`), and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
+| `scripts/lattice-mcp.mjs` | The AI connection over stdio, for tools that start a program: passes each message to `/mcp` with the launch key |
 | `scripts/start.mjs` | Runs the production build on localhost |
 | `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |
 | `scripts/launch-key.mjs` | Makes and reads the launch key |

@@ -148,6 +148,26 @@ try {
       `the page's own call gets through (${good.status})`,
     );
   }
+
+  // The AI connection (docs/ai.md): the same key and the same refusals.
+  const mcp = (headers) =>
+    send(port, {
+      method: "POST",
+      path: "/mcp",
+      headers: { host: `localhost:${port}`, "content-type": "application/json", ...headers },
+      body: '{"jsonrpc":"2.0","id":1,"method":"ping"}',
+    });
+  const mcpNoKey = await mcp({});
+  check(mcpNoKey.status === 401, `/mcp without the key is refused (${mcpNoKey.status})`);
+  const mcpSite = await mcp({ origin: "http://site.example", "x-lattice-key": KEY });
+  check(mcpSite.status === 403, `/mcp from another site is refused (${mcpSite.status})`);
+  const mcpName = await mcp({ host: `lattice.example:${port}`, "x-lattice-key": KEY });
+  check(mcpName.status === 403, `/mcp at another name is refused (${mcpName.status})`);
+  const mcpOk = await mcp({ authorization: `Bearer ${KEY}` });
+  check(
+    mcpOk.status === 200 && mcpOk.text.includes('"result":{}'),
+    `/mcp with the key answers (${mcpOk.status})`,
+  );
 } catch (e) {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {
