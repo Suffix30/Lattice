@@ -68,6 +68,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
 | [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, a target's ship rhythm and scanning just after it, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |
+| [Reporting a vulnerability](SECURITY.md) | How to report a security problem in Lattice privately |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and what to do |
 | [Development](docs/development.md) | Project layout, scripts, tests and CI, releases, remaking the screenshots |
 
