@@ -18,6 +18,7 @@ import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 import type { ScopeMap, ScopeState } from "@/lib/graph/scope";
 import { parseScopeFile, type ScopeRule } from "@/lib/scan/scopefile";
 import { toInt } from "@/lib/scan/target";
+import { readText, removeKey, writeText } from "@/lib/storage";
 
 export type ScopeVerdictState = ScopeState | "unlisted";
 
@@ -110,20 +111,15 @@ export function scopeCounts(info: Record<string, ScopeInfo>, addresses: string[]
   return counts;
 }
 
+/** The rules are kept as typed (plain text, not JSON), up to this many characters. */
+const RULES_MAX = 20_000;
+
 export function loadRules(set = DEFAULT_SET): string {
-  try {
-    const v = localStorage.getItem(storageKey("rules", set));
-    return typeof v === "string" ? v.slice(0, 20_000) : "";
-  } catch {
-    return "";
-  }
+  return readText(storageKey("rules", set), "").slice(0, RULES_MAX);
 }
 
+/** With storage off, the rules just won't persist. */
 export function saveRules(text: string, set = DEFAULT_SET): void {
-  try {
-    if (text.trim()) localStorage.setItem(storageKey("rules", set), text.slice(0, 20_000));
-    else localStorage.removeItem(storageKey("rules", set));
-  } catch {
-    /* storage off — the rules just won't persist. */
-  }
+  if (text.trim()) writeText(storageKey("rules", set), text.slice(0, RULES_MAX));
+  else removeKey(storageKey("rules", set));
 }

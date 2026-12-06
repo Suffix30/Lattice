@@ -1,0 +1,4 @@
+"Kali Lab" {5f1d2c3a-0b4e-4c6d-9a7f-1a2b3c4d5e01}
+"ubuntu-server" {7c9e6679-7425-40de-944b-e07fc1f90ae7}
+"<inaccessible>" {0d6f1a52-3b8e-4f10-8c2a-9e4b7d5a6c33}
+"win11 test" {a3bb189e-8bf9-3888-9912-ace4e6543002}

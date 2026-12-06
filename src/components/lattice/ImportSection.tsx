@@ -6,6 +6,7 @@ import { getRunnerInfo, listRecent } from "@/lib/scan/api";
 import type { RecentScan, RunnerInfo } from "@/lib/scan/types";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
 import { isKeyRefusal } from "@/lib/auth/key";
+import { isRecord, readJson, writeJson } from "@/lib/storage";
 
 /** Matches the BBOT reader's 64M-character cap. A bigger, growing file can be followed. */
 const MAX_FILE_BYTES = 64_000_000;
@@ -159,6 +160,11 @@ export function ImportSection({
 }
 
 const LS_FOLLOW = "lattice.follow";
+type SavedFollow = { path?: string; location?: string };
+const isSavedFollow = (v: unknown): v is SavedFollow =>
+  isRecord(v) &&
+  (v.path === undefined || typeof v.path === "string") &&
+  (v.location === undefined || typeof v.location === "string");
 
 /** A POSIX path (/home/…, ~/…) on a Windows PC most likely lives inside WSL. */
 function looksPosix(path: string): boolean {
@@ -208,16 +214,10 @@ function FollowFile({
   const [recentAsked, setRecentAsked] = useState(0);
 
   useEffect(() => {
-    try {
-      const saved = JSON.parse(window.localStorage.getItem(LS_FOLLOW) ?? "null") as {
-        path?: string;
-        location?: string;
-      } | null;
-      if (saved?.path) setPath(saved.path);
-      if (saved?.location) setLocation(saved.location);
-    } catch {
-      // Nothing saved, or storage is off: start empty.
-    }
+    // Nothing saved, a wrong shape, or storage off: start empty.
+    const saved = readJson(LS_FOLLOW, isSavedFollow, null);
+    if (saved?.path) setPath(saved.path);
+    if (saved?.location) setLocation(saved.location);
     let gone = false;
     getRunnerInfo({ data: {} })
       .then((next) => {
@@ -278,11 +278,8 @@ function FollowFile({
   function begin() {
     const clean = path.trim();
     if (!clean || !info?.enabled) return;
-    try {
-      window.localStorage.setItem(LS_FOLLOW, JSON.stringify({ path: clean, location }));
-    } catch {
-      // Private windows can refuse storage; following still works.
-    }
+    // Private windows can refuse storage; following still works.
+    writeJson(LS_FOLLOW, { path: clean, location });
     onFollow(location, clean);
   }
 

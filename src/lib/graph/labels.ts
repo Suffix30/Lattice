@@ -3,26 +3,19 @@
  * Stored per address (IP, or hostname) in the browser, inside the set in use (see sets.ts), so
  * they stick across scans without leaking onto another network's hosts.
  */
-import { dict, ownDict, own } from "@/lib/dict";
+import { own } from "@/lib/dict";
 import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
+import { isString, readDict, writeJson } from "@/lib/storage";
 
 export type Labels = Record<string, string>;
 
 export function loadLabels(set = DEFAULT_SET): Labels {
-  try {
-    const v = JSON.parse(localStorage.getItem(storageKey("labels", set)) ?? "{}") as unknown;
-    return ownDict(v, (s): s is string => typeof s === "string");
-  } catch {
-    return dict();
-  }
+  return readDict(storageKey("labels", set), isString);
 }
 
+/** Storage can be unavailable (private window, blocked): then names just won't persist. */
 export function saveLabels(labels: Labels, set = DEFAULT_SET): void {
-  try {
-    localStorage.setItem(storageKey("labels", set), JSON.stringify(labels));
-  } catch {
-    /* storage unavailable (private window, blocked) — names just won't persist. */
-  }
+  writeJson(storageKey("labels", set), labels);
 }
 
 /** The key a host is labelled under: its IP, or its hostname. Null for ports, tech, etc. */

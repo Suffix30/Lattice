@@ -1,0 +1,13 @@
+
+Interface: 192.0.2.10 --- 0x7
+  Internet Address      Physical Address      Type
+  192.0.2.1             52-54-00-aa-bb-01     dynamic
+  192.0.2.20            52-54-00-aa-bb-14     dynamic
+  192.0.2.255           ff-ff-ff-ff-ff-ff     static
+  224.0.0.22            01-00-5e-00-00-16     static
+  239.255.255.250       01-00-5e-7f-ff-fa     static
+
+Interface: 198.51.100.4 --- 0x12
+  Internet Address      Physical Address      Type
+  198.51.100.1          52-54-00-cc-dd-01     dynamic
+  198.51.100.255        ff-ff-ff-ff-ff-ff     static

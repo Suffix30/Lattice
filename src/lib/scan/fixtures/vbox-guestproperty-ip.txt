@@ -1,0 +1,2 @@
+Value: 192.0.2.57
+Flags: TRANSIENT, RDONLYGUEST

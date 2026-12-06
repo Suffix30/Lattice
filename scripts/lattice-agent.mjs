@@ -10,11 +10,13 @@
  */
 import { spawn } from "node:child_process";
 import { promises as dns } from "node:dns";
+import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 import os from "node:os";
+import { pathToFileURL } from "node:url";
 export const COMMON_PORTS = [
   21, 22, 23, 25, 53, 80, 110, 135, 139, 143, 443, 445, 548, 554, 631, 1883, 3000, 3306, 3389, 5000,
   5432, 5900, 7000, 8000, 8008, 8009, 8080, 8443, 8888, 9000, 9100, 32400, 49152, 62078,
@@ -590,4 +592,17 @@ async function main() {
   // Open sockets from cancelled probes must not keep a stopped agent alive.
   setTimeout(() => process.exit(), 50).unref();
 }
-void main();
+/**
+ * Run when started as a program: piped to `node -` (how Lattice sends it) or run as this file.
+ * Importing it, for example from a test, only loads the functions.
+ */
+function startedAsProgram() {
+  const entry = process.argv[1];
+  if (entry === "-") return true;
+  try {
+    return Boolean(entry) && pathToFileURL(realpathSync(entry)).href === import.meta.url;
+  } catch {
+    return false;
+  }
+}
+if (startedAsProgram()) void main();

@@ -9,12 +9,23 @@ import { constants as fsConstants, existsSync } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { homedir, hostname, networkInterfaces } from "node:os";
 import { join } from "node:path";
-import { isPrivate, networkOf } from "@/lib/scan/target";
+import {
+  diskPaths,
+  guestAddress,
+  natSshRoute,
+  parseMachineReadable,
+  parseProbe,
+  parseRunningIds,
+  parseVmList,
+  parseWslList,
+  sortNetworks,
+  toNetwork,
+  userHintFor,
+} from "@/lib/scan/osparse";
 import type {
   HostOs,
   LocationDetail,
   LocationNetwork,
-  NetworkKind,
   ScanLocation,
   SshKeyInfo,
   ToolStatus,
@@ -380,28 +391,7 @@ async function wslLocations(): Promise<ScanLocation[]> {
   if (process.platform !== "win32") return [];
   const res = await capture("wsl", ["-l", "-v"], 10_000);
   if (res.code !== 0) return [];
-  const out: ScanLocation[] = [];
-  for (const raw of res.out.split(/\r?\n/).slice(1)) {
-    const m = raw.replace(/^\s*\*?\s*/, "").match(/^(\S+)\s+(\S+)\s+\d+\s*$/);
-    if (!m || /^docker-desktop/i.test(m[1])) continue;
-    out.push({
-      id: `wsl:${m[1]}`,
-      kind: "wsl",
-      name: m[1],
-      label: `WSL · ${m[1]}`,
-      state: /running/i.test(m[2]) ? "running" : "stopped",
-    });
-  }
-  return out;
-}
-
-function parseMachineReadable(text: string): Map<string, string> {
-  const map = new Map<string, string>();
-  for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^"?([^"=]+)"?="?(.*?)"?$/);
-    if (m) map.set(m[1], m[2]);
-  }
-  return map;
+  return parseWslList(res.out);
 }
 
 async function vboxLocations(): Promise<ScanLocation[]> {
@@ -411,10 +401,8 @@ async function vboxLocations(): Promise<ScanLocation[]> {
     capture(exe, ["list", "vms"], 15_000),
     capture(exe, ["list", "runningvms"], 15_000),
   ]);
-  const runningIds = new Set([...running.out.matchAll(/\{([0-9a-f-]+)\}/gi)].map((m) => m[1]));
-  const vms = [...all.out.matchAll(/^"(.+)" \{([0-9a-f-]+)\}$/gim)]
-    .map((m) => ({ name: m[1], uuid: m[2] }))
-    .filter((vm) => vm.name !== "<inaccessible>");
+  const runningIds = parseRunningIds(running.out);
+  const vms = parseVmList(all.out);
 
   return Promise.all(
     vms.map(async (vm): Promise<ScanLocation> => {
@@ -423,18 +411,7 @@ async function vboxLocations(): Promise<ScanLocation[]> {
         (await capture(exe, ["showvminfo", vm.uuid, "--machinereadable"], 15_000)).out,
       );
       // 1. A NAT rule that forwards a host port to the guest's SSH port.
-      let ssh: ScanLocation["ssh"] = null;
-      for (const [key, value] of info) {
-        if (!/^Forwarding\(\d+\)$/.test(key)) continue;
-        const [, proto, hostIp, hostPort, , guestPort] = value.split(",");
-        if (proto === "tcp" && guestPort === "22" && hostPort) {
-          ssh = {
-            host: hostIp && hostIp !== "0.0.0.0" ? hostIp : "127.0.0.1",
-            port: Number(hostPort),
-          };
-          break;
-        }
-      }
+      let ssh: ScanLocation["ssh"] = natSshRoute(info);
       // 2. Otherwise a host-only or bridged address the guest reports (needs Guest Additions).
       if (!ssh && isRunning) {
         for (let i = 0; i < 4 && !ssh; i++) {
@@ -443,21 +420,18 @@ async function vboxLocations(): Promise<ScanLocation[]> {
             ["guestproperty", "get", vm.uuid, `/VirtualBox/GuestInfo/Net/${i}/V4/IP`],
             10_000,
           );
-          const ip = prop.out.match(/Value:\s*(\d+\.\d+\.\d+\.\d+)/)?.[1];
-          if (ip && !ip.startsWith("10.0.2.")) ssh = { host: ip, port: 22 };
+          const ip = guestAddress(prop.out);
+          if (ip) ssh = { host: ip, port: 22 };
         }
       }
       // A VM whose disk file is gone can't boot; say so before anyone presses Start.
       let problem: string | undefined;
-      for (const [key, value] of info) {
-        if (!/^[A-Za-z]+-\d+-\d+$/.test(key) || !/\.(vdi|vmdk|vhdx?)$/i.test(value)) continue;
-        const disk = value.replace(/\\\\/g, "\\");
+      for (const disk of diskPaths(info)) {
         if (!existsSync(disk)) {
           problem = `${vm.name}'s disk file is missing (${disk}). Restore that file, or attach another disk to the VM in VirtualBox, then look again.`;
           break;
         }
       }
-      const lower = `${vm.name} ${info.get("ostype") ?? ""}`.toLowerCase();
       return {
         id: `vbox:${vm.uuid}`,
         kind: "vbox",
@@ -465,7 +439,7 @@ async function vboxLocations(): Promise<ScanLocation[]> {
         label: `VM · ${vm.name}`,
         state: isRunning ? "running" : "stopped",
         ssh,
-        userHint: lower.includes("kali") ? "kali" : lower.includes("parrot") ? "user" : undefined,
+        userHint: userHintFor(vm.name, info.get("ostype")),
         problem,
       };
     }),
@@ -536,47 +510,6 @@ export async function startLocation(id: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------- what a location can do
-
-const VPN_NAME =
-  /^(tun|tap|wg|ppp|ipsec|utun|zt|tailscale)|vpn|wireguard|openvpn|tailscale|zerotier|wintun/i;
-const VIRTUAL_NAME =
-  /vethernet|wsl|docker|virtualbox|vmware|hyper-v|loopback|^br-|^virbr|^veth|^vboxnet|^vmnet|^lxc|^lxd|^incus|^podman|^cni|^flannel|^cali|^kube|^bridge|^awdl|^llw|^anpi/i;
-
-function kindOf(name: string): NetworkKind {
-  if (VPN_NAME.test(name)) return "vpn";
-  if (VIRTUAL_NAME.test(name)) return "virtual";
-  return "lan";
-}
-
-/**
- * Host-side virtual adapters, by MAC prefix: VirtualBox host-only (0a:00:27), VMware host
- * vmnets (00:50:56:c0) and Docker bridges (02:42). Windows often names these "Ethernet 4",
- * so the name alone can't tell them from a real network card. A VM's own card (08:00:27,
- * 00:0c:29) is that machine's real LAN and is not matched.
- */
-const HOST_VIRTUAL_MAC = /^(0a:00:27|00:50:56:c0|02:42)/i;
-
-function toNetwork(
-  name: string,
-  address: string,
-  prefix: number,
-  mac?: string,
-): LocationNetwork | null {
-  if (address.startsWith("127.") || address.startsWith("169.254.") || address === "10.255.255.254")
-    return null;
-  const kind = mac && HOST_VIRTUAL_MAC.test(mac) ? "virtual" : kindOf(name);
-  if (kind === "lan" && !isPrivate(address)) return null;
-  const p = Math.max(24, Math.min(32, prefix));
-  return { name, address, cidr: `${networkOf(address, p)}/${p}`, kind };
-}
-
-function sortNetworks(list: LocationNetwork[]): LocationNetwork[] {
-  const order: Record<NetworkKind, number> = { lan: 0, vpn: 1, virtual: 2 };
-  const seen = new Set<string>();
-  return list
-    .filter((n) => (seen.has(n.name + n.cidr) ? false : (seen.add(n.name + n.cidr), true)))
-    .sort((a, b) => order[a.kind] - order[b.kind]);
-}
 
 function localNetworks(): LocationNetwork[] {
   const out: LocationNetwork[] = [];
@@ -670,45 +603,6 @@ const PROBE = [
   'ip -o -4 addr show 2>/dev/null | while read -r _ name _ cidr _; do printf "if=%s %s\\n" "$name" "$cidr"; done',
   "true",
 ].join("\n");
-
-function parseProbe(out: string): LocationDetail {
-  const kv = new Map<string, string>();
-  const networks: LocationNetwork[] = [];
-  for (const line of out.split(/\r?\n/)) {
-    const m = line.match(/^(\w+)=(.*)$/);
-    if (!m) continue;
-    if (m[1] === "if") {
-      const [name, cidr] = m[2].trim().split(/\s+/);
-      const [address, prefix] = (cidr ?? "").split("/");
-      const net = name && address ? toNetwork(name, address, Number(prefix ?? 24)) : null;
-      if (net) networks.push(net);
-    } else kv.set(m[1], m[2].trim());
-  }
-  const nodeMajor = Number(kv.get("nodever")?.match(/^v(\d+)/)?.[1] ?? 0);
-  const version = (s: string | undefined) => s?.match(/v?\d+(\.\d+)+\S*/)?.[0];
-  const tools: Record<"builtin" | "nmap" | "bbot", ToolStatus> = {
-    builtin:
-      nodeMajor >= 18
-        ? { available: true, version: `Node ${kv.get("nodever")}` }
-        : {
-            available: false,
-            missing: kv.get("node")
-              ? `Node ${kv.get("nodever")} is too old; the built-in scanner needs Node 18 or newer here.`
-              : "The built-in scanner needs Node.js here. Install it with sudo apt install nodejs (Debian, Ubuntu, Kali) or sudo pacman -S nodejs (Arch).",
-          },
-    nmap: kv.get("nmap")
-      ? { available: true, version: version(kv.get("nmapver")) }
-      : {
-          available: false,
-          missing:
-            "Install nmap here with sudo apt install nmap, sudo pacman -S nmap or sudo dnf install nmap.",
-        },
-    bbot: kv.get("bbot")
-      ? { available: true, version: version(kv.get("bbotver")) }
-      : { available: false, missing: "Install BBOT here with pipx install bbot." },
-  };
-  return { ok: true, os: "linux", tools, networks: sortNetworks(networks) };
-}
 
 function classifySshFailure(text: string, loc: ScanLocation): LocationDetail {
   const t = text.toLowerCase();

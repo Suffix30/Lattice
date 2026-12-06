@@ -44,6 +44,7 @@ import {
 import type { LiveOpts, LiveResult } from "@/components/lattice/useFollow";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
 import { isKeyRefusal } from "@/lib/auth/key";
+import { isString, readDict, readJson, writeJson } from "@/lib/storage";
 
 export type MapMeta = { title: string; kicker: string };
 export type MapOpts = {
@@ -108,23 +109,6 @@ function authKey(location: string, target: string): string {
 
 const LS_LOCATION = "lattice.location";
 const LS_USERS = "lattice.sshUsers";
-
-function readStore<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStore(key: string, value: unknown) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Private windows can refuse storage; the panel still works without it.
-  }
-}
 
 /** The newest job per location, preferring one that is still running. */
 function latestByLocation(jobs: JobView[]): Record<string, JobView> {
@@ -226,8 +210,8 @@ export function RunTab({
 
   // Restore the last location and VM login names.
   useEffect(() => {
-    setLocId(readStore(LS_LOCATION, "local"));
-    setUsers(readStore<Record<string, string>>(LS_USERS, {}));
+    setLocId(readJson(LS_LOCATION, isString, "local"));
+    setUsers(readDict(LS_USERS, isString));
   }, []);
 
   const loadInfo = useCallback((recheck: boolean) => {
@@ -414,7 +398,7 @@ export function RunTab({
   function choose(id: string) {
     setLocId(id);
     setError(null);
-    writeStore(LS_LOCATION, id);
+    writeJson(LS_LOCATION, id); // private windows can refuse storage; the panel still works
     const picked = locations.find((l) => l.id === id);
     setUserDraft(users[id] ?? picked?.userHint ?? "");
   }
@@ -451,7 +435,7 @@ export function RunTab({
     const clean = name.trim();
     const next = { ...users, [loc.id]: clean };
     setUsers(next);
-    writeStore(LS_USERS, next);
+    writeJson(LS_USERS, next);
     void loadDetail(loc, clean, true);
   }
 

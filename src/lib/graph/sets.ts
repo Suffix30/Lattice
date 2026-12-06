@@ -3,6 +3,8 @@
  * other box on a client's network, so names and marks belong to a set, not to the bare
  * address. One set is in use at a time; "Default" keeps what was stored before sets existed.
  */
+import { isRecord, isString, readJson, removeKey, writeJson } from "@/lib/storage";
+
 export const DEFAULT_SET = "Default";
 const SETS_KEY = "lattice.sets";
 
@@ -21,40 +23,23 @@ export function cleanSetName(raw: string): string | null {
 }
 
 export function loadSets(): SetList {
-  try {
-    const v = JSON.parse(localStorage.getItem(SETS_KEY) ?? "null") as unknown;
-    if (v && typeof v === "object") {
-      const o = v as Record<string, unknown>;
-      const names = Array.isArray(o.names)
-        ? o.names.filter((n): n is string => typeof n === "string" && n.length > 0)
-        : [];
-      if (!names.includes(DEFAULT_SET)) names.unshift(DEFAULT_SET);
-      const current =
-        typeof o.current === "string" && names.includes(o.current) ? o.current : DEFAULT_SET;
-      return { current, names };
-    }
-  } catch {
-    /* fall through */
-  }
-  return { current: DEFAULT_SET, names: [DEFAULT_SET] };
+  const o = readJson(SETS_KEY, isRecord, null);
+  if (!o) return { current: DEFAULT_SET, names: [DEFAULT_SET] };
+  const names = Array.isArray(o.names)
+    ? o.names.filter((n): n is string => isString(n) && n !== "")
+    : [];
+  if (!names.includes(DEFAULT_SET)) names.unshift(DEFAULT_SET);
+  const current = isString(o.current) && names.includes(o.current) ? o.current : DEFAULT_SET;
+  return { current, names };
 }
 
+/** With storage off, the set just won't be remembered. */
 export function saveSets(sets: SetList): void {
-  try {
-    localStorage.setItem(SETS_KEY, JSON.stringify(sets));
-  } catch {
-    /* storage off — the set just won't be remembered. */
-  }
+  writeJson(SETS_KEY, sets);
 }
 
 /** Drop a set's stored names, marks, scope rules, statuses and notes. */
 export function clearSet(set: string): void {
-  try {
-    localStorage.removeItem(storageKey("labels", set));
-    localStorage.removeItem(storageKey("scope", set));
-    localStorage.removeItem(storageKey("rules", set));
-    localStorage.removeItem(storageKey("notes", set));
-  } catch {
-    /* storage off */
-  }
+  for (const kind of ["labels", "scope", "rules", "notes"] as const)
+    removeKey(storageKey(kind, set));
 }

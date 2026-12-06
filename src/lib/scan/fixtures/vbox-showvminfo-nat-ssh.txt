@@ -1,0 +1,16 @@
+name="Kali Lab"
+groups="/"
+ostype="Debian (64-bit)"
+UUID="5f1d2c3a-0b4e-4c6d-9a7f-1a2b3c4d5e01"
+CfgFile="C:\\Lab\\VMs\\Kali Lab\\Kali Lab.vbox"
+memory=4096
+cpus=2
+"SATA-0-0"="C:\\Lab\\VMs\\Kali Lab\\Kali Lab.vdi"
+"SATA-ImageUUID-0-0"="2b1c8e0d-6f3a-4a57-9c1e-0d8f7a6b5c44"
+"IDE-1-0"="emptydrive"
+nic1="nat"
+macaddress1="080027A1B2C3"
+Forwarding(0)="web,tcp,,8080,,80"
+Forwarding(1)="ssh,tcp,,2222,,22"
+nic2="none"
+VMState="running"

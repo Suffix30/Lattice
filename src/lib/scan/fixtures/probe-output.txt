@@ -1,0 +1,12 @@
+nmap=/usr/bin/nmap
+bbot=
+node=/usr/bin/node
+nodever=v20.11.1
+nmapver=Nmap version 7.94SVN ( https://nmap.org )
+if=lo 127.0.0.1/8
+if=eth0 192.0.2.57/24
+if=ens4 10.77.0.5/24
+if=docker0 172.17.0.1/16
+if=tun0 198.51.100.200/24
+if=eth1 203.0.113.9/24
+if=eth0 192.0.2.57/24

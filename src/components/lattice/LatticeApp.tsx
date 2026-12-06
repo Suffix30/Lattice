@@ -134,6 +134,7 @@ import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
 import { enrichIp, type Enrichment } from "@/lib/enrich";
 import { buildReportHtml, reportFileName } from "@/lib/report";
 import { isPublicIp } from "@/lib/scan/target";
+import { isFiniteNumber, isStringList, readJson, writeJson, type Check } from "@/lib/storage";
 import {
   ForceSim,
   hitTest,
@@ -183,21 +184,19 @@ const DETAILS = { min: 280, max: 640, initial: 380 };
 /** The map always keeps at least this much width when panels are dragged wider. */
 const MAP_MIN = 360;
 
-function readPref<T>(key: string, fallback: T): T {
-  try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
+const SECTION_IDS: readonly string[] = SECTIONS.map((s) => s.id);
+const isSectionPref = (v: unknown): v is Section | null =>
+  v === null || (typeof v === "string" && SECTION_IDS.includes(v));
+const isWidthPref = (v: unknown): v is number => isFiniteNumber(v) && v > 0;
+
+/** A saved layout choice, or `fallback` when it is missing or the wrong shape. */
+function readPref<T>(key: string, check: Check<T>, fallback: T): T {
+  return readJson(key, check, fallback);
 }
 
+/** Storage can be off in private windows; the layout just won't be remembered. */
 function writePref(key: string, value: unknown) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Storage can be off in private windows; the layout just won't be remembered.
-  }
+  writeJson(key, value);
 }
 
 export function LatticeApp() {
@@ -699,16 +698,16 @@ export function LatticeApp() {
 
   // Remember the open section and panel sizes between visits.
   useEffect(() => {
-    setSection(readPref<Section | null>("lattice.section", null));
-    setPanelW(readPref("lattice.panelWidth", PANEL.initial));
-    setDetailsW(readPref("lattice.detailsWidth", DETAILS.initial));
+    setSection(readPref("lattice.section", isSectionPref, null));
+    setPanelW(readPref("lattice.panelWidth", isWidthPref, PANEL.initial));
+    setDetailsW(readPref("lattice.detailsWidth", isWidthPref, DETAILS.initial));
     const sets = loadSets();
     setMarkSets(sets);
     setLabels(loadLabels(sets.current));
     setNotes(loadNotes(sets.current));
     setScopeMap(loadScope(sets.current));
     setRulesText(loadRules(sets.current));
-    setSavedQueries(readPref<string[]>("lattice.queries", []));
+    setSavedQueries(readPref("lattice.queries", isStringList, []));
   }, []);
   useEffect(() => writePref("lattice.section", section), [section]);
   useEffect(() => writePref("lattice.panelWidth", panelW), [panelW]);

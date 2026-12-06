@@ -5,6 +5,7 @@
  * function call as the `x-lattice-key` header (see src/start.ts).
  */
 import { useSyncExternalStore } from "react";
+import { readText, removeKey, writeText } from "@/lib/storage";
 
 export const KEY_HEADER = "x-lattice-key";
 
@@ -19,12 +20,8 @@ let current: string | null | undefined;
 
 function read(): string | null {
   if (current !== undefined) return current;
-  try {
-    const saved = window.localStorage.getItem(STORE);
-    current = saved && PATTERN.test(saved) ? saved : null;
-  } catch {
-    current = null;
-  }
+  // Only a well-formed key is believed; anything else stored there is ignored.
+  current = readText(STORE, null, (text) => PATTERN.test(text));
   return current;
 }
 
@@ -42,22 +39,14 @@ export function setKey(text: string): boolean {
   const key = trimmed.match(/#k=([A-Za-z0-9_-]+)/)?.[1] ?? trimmed;
   if (!PATTERN.test(key)) return false;
   current = key;
-  try {
-    window.localStorage.setItem(STORE, key);
-  } catch {
-    /* kept for this visit only */
-  }
+  writeText(STORE, key); // when refused, kept for this visit only
   for (const fn of listeners) fn();
   return true;
 }
 
 export function forgetKey(): void {
   current = null;
-  try {
-    window.localStorage.removeItem(STORE);
-  } catch {
-    /* nothing kept */
-  }
+  removeKey(STORE);
   for (const fn of listeners) fn();
 }
 

@@ -4,9 +4,10 @@
  * and scope marks: a host by its address, so the status follows it from scan to scan; anything
  * else by its node id.
  */
-import { dict, own, ownDict } from "@/lib/dict";
+import { dict, own } from "@/lib/dict";
 import { addressFromId } from "@/lib/graph/labels";
 import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
+import { readDict, writeJson } from "@/lib/storage";
 import type { GraphNode } from "@/lib/graph/types";
 import { cleanScanText } from "@/lib/text";
 
@@ -57,21 +58,11 @@ const isNote = (v: unknown): v is Note => {
 };
 
 export function loadNotes(set = DEFAULT_SET): Notes {
-  try {
-    const v = JSON.parse(localStorage.getItem(storageKey("notes", set)) ?? "{}") as unknown;
-    return ownDict(v, isNote);
-  } catch {
-    return dict();
-  }
+  return readDict(storageKey("notes", set), isNote);
 }
 
 export function saveNotes(notes: Notes, set = DEFAULT_SET): boolean {
-  try {
-    localStorage.setItem(storageKey("notes", set), JSON.stringify(notes));
-    return true;
-  } catch {
-    return false;
-  }
+  return writeJson(storageKey("notes", set), notes);
 }
 
 /**

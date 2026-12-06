@@ -4,6 +4,7 @@
  * does not replace what the 02:00 run found. Watches have their own list on the server.
  */
 import type { SnapshotDiff } from "@/lib/monitor/snapshot";
+import { readList, writeJson } from "@/lib/storage";
 
 export type PendingRun = {
   /** The history and the run's time, so the same run is kept once. */
@@ -21,29 +22,24 @@ export type PendingRun = {
 const KEY = "lattice.review.v1";
 const MAX = 50;
 
+const isPending = (p: unknown): p is PendingRun =>
+  typeof p === "object" &&
+  p !== null &&
+  typeof (p as PendingRun).id === "string" &&
+  Boolean((p as PendingRun).diff);
+
 function read(): PendingRun[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(KEY) ?? "[]") as unknown;
-    return Array.isArray(v)
-      ? (v as PendingRun[]).filter((p) => p && typeof p.id === "string" && p.diff)
-      : [];
-  } catch {
-    return [];
-  }
+  return readList(KEY, isPending);
 }
 
 /** Write the list; when storage is full, the oldest are dropped until it fits. */
 function write(list: PendingRun[]): PendingRun[] {
   const next = [...list];
-  for (;;) {
-    try {
-      localStorage.setItem(KEY, JSON.stringify(next));
-      return next;
-    } catch {
-      if (!next.length) return next;
-      next.pop();
-    }
+  while (!writeJson(KEY, next)) {
+    if (!next.length) break;
+    next.pop();
   }
+  return next;
 }
 
 /** Runs waiting for review, newest first. */
