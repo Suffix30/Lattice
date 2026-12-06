@@ -2,7 +2,7 @@
 
 # Bug bounty work
 
-Lattice can keep you inside a program's rules (what you may touch, how fast, and with which header) and points out names that may be open to subdomain takeover. Only scan systems you own or have written permission to test.
+Lattice can keep you inside a program's rules (what you may touch, how fast, and with which header) points out names that may be open to subdomain takeover, and links hosts that share a certificate or a page. Only scan systems you own or have written permission to test.
 
 ## A program's scope
 
@@ -81,6 +81,24 @@ Names that are likely open get a red ring on the graph. Press **Try a sample** o
 **Checking them:** open **Nodes → Takeover**, tick that you have permission and press **Check**. For each name Lattice follows its CNAME chain and looks at where it ends: a name that doesn't exist (NXDOMAIN) on a service that gives names away, or a page with the service's "no such site" text, is **likely open**; a real site is **in use**; a name that no longer points at a service on the list is **no longer a lead**. Each answer says what was seen, and the name's details show the chain and what to do next. The check asks DNS about each name and sends one or two web requests to it, keeping to the program's rate and header. It leaves alone names your scope rules exclude, doesn't fetch a name that resolves to a private address, checks up to 200 names at a time and stops after a minute. `LATTICE_SCAN=off` turns it off.
 
 Lattice only looks. It never creates anything on a service. To confirm a lead, see whether the name it points at can be created with your own account, following the program's rules; programs usually want that proof without serving content to their users. Shopify, Fastly, Netlify, Vercel, Webflow and Unbounce only sometimes let a name be taken, and the answer says so.
+
+## Hidden links
+
+Two hosts that present the same certificate, serve the same front page, show the same favicon or answer TLS the same way (JARM) usually belong together, even when DNS doesn't say so. Lattice draws a dashed blue line between them. A name and the address it resolves to already belong together, so they get none; a group of ten draws nine lines, not forty-five.
+
+The fingerprints come from what the scanners already recorded; nothing is sent to find them:
+
+| From | Certificate | Front page | Favicon | TLS setup (JARM) |
+|---|---|---|---|---|
+| httpx JSON | with `-tls-grab` | with `-hash sha256` | with `-favicon` | with `-jarm` |
+| nmap | the **Certificates and page titles** profile (ssl-cert) | | | |
+| The built-in scanner | yes | yes, for a page under 64 KB | | |
+
+BBOT's output.json leaves out its HTTP responses by default, so a BBOT run usually brings none; run httpx with those flags over its names and lay that on the same map ([Add a file to this map](getting-data-in.md)). The certificate is compared by its SHA-1, which all of them give. Each fingerprint is listed in its site's details. An empty page, an all-zero JARM and a missing favicon say nothing and are ignored. A fingerprint shared by more than 40 hosts is most likely a default page or a CDN's own certificate, so it isn't drawn; **Nodes → Look-alikes** says how many.
+
+**Possible real server:** when a name behind a CDN shares its certificate, front page or favicon with an address outside the CDN, that address may be the server the CDN hides. It gets a dashed blue ring, it is listed first under **Look-alikes** and in **Worth a look**, and its details say which names it may serve. (A TLS setup alone is too common to say so.) Ask it for the name directly to be sure: **Find the real servers** on the [world map](world-map.md) does that. In the sample, the last run has `shop.northwind.example` behind a CDN and `198.51.100.23` with the same certificate; `api` and `staging` share a wildcard certificate.
+
+Each host's details have a **Look-alikes** part listing what it shares and with whom; click a host to go to it.
 
 ---
 

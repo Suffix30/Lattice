@@ -8,7 +8,24 @@ import { applyRun, emptyInventory, readRun } from "@/lib/monitor/inventory";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 
 /** A host; one with a CNAME points at a hosting service, and has no address once the site there is deleted. */
-type Host = { name: string; ip?: string; ports: number[]; cname?: string };
+type Host = {
+  /** The host name; for an address no name points at, the address itself. */
+  name: string;
+  ip?: string;
+  ports: number[];
+  cname?: string;
+  /** BBOT tags, such as the CDN a name sits behind. */
+  tags?: string[];
+};
+
+// Made-up certificate fingerprints. The API and staging share one (a wildcard certificate),
+// and the shop behind the CDN shares its own with an address that answers outside the CDN.
+const CERTS: Record<string, string> = {
+  "api.northwind.example": "5c1f0e9a7b3d2c4e6f8a1b0c9d2e3f4a5b6c7d8e",
+  "staging.northwind.example": "5c1f0e9a7b3d2c4e6f8a1b0c9d2e3f4a5b6c7d8e",
+  "shop.northwind.example": "a9e4c27d1f05b8336e0d4c9a2b71f8e5d3c6a0b4",
+  "198.51.100.23": "a9e4c27d1f05b8336e0d4c9a2b71f8e5d3c6a0b4",
+};
 
 // Made-up names on the services' own domains: a service is known only by its domain.
 const PROMO_APP = "northwind-promo-example.herokuapp.com";
@@ -47,7 +64,8 @@ const RUN_4: Host[] = [
   { name: "docs.northwind.example", ip: "203.0.113.60", ports: [443], cname: DOCS_SITE },
 ];
 
-// Run 5: a monitoring host appears and the API closes its second port. The promo app was
+// Run 5: a monitoring host appears and the API closes its second port. A shop goes live
+// behind a CDN, and the server behind it answers on its own address too. The promo app was
 // deleted on Heroku but its name still points there: open to takeover.
 const RUN_5: Host[] = [
   ...RUN_4.map((h) =>
@@ -58,6 +76,8 @@ const RUN_5: Host[] = [
         : h,
   ),
   { name: "grafana.northwind.example", ip: "192.0.2.42", ports: [3000] },
+  { name: "shop.northwind.example", ip: "192.0.2.60", ports: [443], tags: ["cdn-cloudflare"] },
+  { name: "198.51.100.23", ip: "198.51.100.23", ports: [443] },
 ];
 
 function scanEvent(id: string, status: string) {
@@ -83,17 +103,36 @@ function runText(n: number, hosts: Host[]): string {
   for (const h of hosts) {
     // BBOT lists where a name points with its addresses, and the CNAME on its own.
     const children = h.cname ? { CNAME: [h.cname], ...(h.ip ? { A: [h.ip] } : {}) } : null;
-    events.push({
-      type: "DNS_NAME",
-      id: `DNS_NAME:${h.name}`,
-      data: h.name,
-      host: h.name,
-      resolved_hosts: [h.ip, h.cname].filter(Boolean),
-      ...(children ? { dns_children: children } : {}),
-      scope_distance: 0,
-      module: "sample",
-      tags: h.cname ? ["cname-record", ...(h.ip ? [] : ["a-error"])] : [],
-    });
+    const named = h.name !== h.ip;
+    if (named)
+      events.push({
+        type: "DNS_NAME",
+        id: `DNS_NAME:${h.name}`,
+        data: h.name,
+        host: h.name,
+        resolved_hosts: [h.ip, h.cname].filter(Boolean),
+        ...(children ? { dns_children: children } : {}),
+        scope_distance: 0,
+        module: "sample",
+        tags: [
+          ...(h.tags ?? []),
+          ...(h.cname ? ["cname-record", ...(h.ip ? [] : ["a-error"])] : []),
+        ],
+      });
+    const cert = CERTS[h.name];
+    if (cert && h.ports.includes(443)) {
+      events.push({
+        type: "URL",
+        id: `URL:https://${h.name}/`,
+        data: { url: `https://${h.name}/`, status_code: 200, cert_sha1: cert },
+        host: h.name,
+        port: 443,
+        parent: `OPEN_TCP_PORT:${h.name}:443`,
+        scope_distance: 0,
+        module: "sample",
+        tags: ["status-200"],
+      });
+    }
     if (h.ip && !seen.has(h.ip)) {
       seen.add(h.ip);
       events.push({
@@ -147,6 +186,10 @@ const SPOTS: Record<string, [number, number, string, string]> = {
   "192.0.2.40": [48.86, 2.35, "Paris", "FR"],
   "192.0.2.41": [59.33, 18.07, "Stockholm", "SE"],
   "192.0.2.42": [40.42, -3.7, "Madrid", "ES"],
+  "198.51.100.23": [52.52, 13.4, "Berlin", "DE"],
+  "192.0.2.60": [47.37, 8.54, "Zurich", "CH"],
+  "203.0.113.50": [39.04, -77.49, "Ashburn", "US"],
+  "203.0.113.60": [37.77, -122.42, "San Francisco", "US"],
 };
 
 export type SampleTimeline = {

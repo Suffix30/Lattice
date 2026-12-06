@@ -2,6 +2,7 @@ import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/ty
 import { cleanParse } from "@/lib/graph/clean";
 import { hostRows, undrawnHosts } from "@/lib/graph/hosttable";
 import { isList, listEvent, readList } from "@/lib/graph/plainlist";
+import { marksOf, withLookAlikes } from "@/lib/graph/lookalike";
 import { cnamesOf, takeoverEvents } from "@/lib/graph/takeover";
 import { toolEvents } from "@/lib/graph/toolfeeds";
 import { pageOfLine, slimResponse, WebEvidence } from "@/lib/graph/webevidence";
@@ -273,7 +274,12 @@ export class BbotFeed {
     const title = typeof data?.title === "string" ? data.title : undefined;
     // A bare URL event says only where a page is; one with a status or title says more.
     if (type === "URL" || title || code) {
-      this.web.add({ url, title, status: Number.isFinite(code) ? code : undefined });
+      this.web.add({
+        url,
+        title,
+        status: Number.isFinite(code) ? code : undefined,
+        marks: marksOf(data),
+      });
     }
   }
 
@@ -563,12 +569,13 @@ function drawAt(
       ok: true,
       cut,
       note: noteParts.join(" · "),
-      graph: {
+      // Hosts that share a certificate, page, favicon or TLS setup get a dashed link.
+      graph: withLookAlikes({
         title: "Scan map",
         kicker: "BBOT events · drawn in Lattice",
         nodes: [...nodes.values()],
         links,
-      },
+      }),
     },
   };
 }

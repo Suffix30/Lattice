@@ -86,9 +86,12 @@ describe("sample timeline", () => {
   });
 
   it("places every address on the globe, with documentation addresses only", () => {
-    expect(sample.geo.length).toBe(8);
-    expect(
-      sample.geo.every((h) => h.ip.startsWith("192.0.2.") || h.ip.startsWith("198.51.100.")),
-    ).toBe(true);
+    const ips = new Set(
+      sampleRuns()
+        .join("")
+        .match(/[0-9]{1,3}([.][0-9]{1,3}){3}/g),
+    );
+    expect(new Set(sample.geo.map((h) => h.ip))).toEqual(ips);
+    expect(sample.geo.every((h) => /^(192.0.2|198.51.100|203.0.113)./.test(h.ip))).toBe(true);
   });
 });

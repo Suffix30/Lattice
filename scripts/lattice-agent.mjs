@@ -9,6 +9,7 @@
  * Needs only Node.js 18+ and the system ping command. SIGINT/SIGTERM stop it early.
  */
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { promises as dns } from "node:dns";
 import { realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -285,7 +286,8 @@ export async function runBuiltin(target, hooks) {
     once({
       type: "URL",
       id: urlId,
-      data: url,
+      // The certificate and page fingerprints let the map link hosts that share them.
+      data: page.cert || page.hash ? { url, cert_sha1: page.cert, body_sha256: page.hash } : url,
       host: hostHeader,
       port,
       parent: portId,
@@ -475,13 +477,25 @@ function fetchPage(ip, port, hostHeader, extra, pace = () => Promise.resolve()) 
               servername: net.isIP(hostHeader) ? undefined : hostHeader,
             },
             (res) => {
-              let body = "";
-              res.setEncoding("utf8");
+              const chunks = [];
+              let size = 0;
+              let cut = false;
+              const cert =
+                scheme === "https" ? res.socket.getPeerCertificate?.()?.fingerprint : undefined;
               res.on("data", (chunk) => {
-                body += chunk;
-                if (body.length > 65_536) res.destroy();
+                chunks.push(chunk);
+                size += chunk.length;
+                if (size > 65_536) {
+                  cut = true;
+                  res.destroy();
+                }
               });
+              let done = false;
               const finish = () => {
+                if (done) return;
+                done = true;
+                const raw = Buffer.concat(chunks);
+                const body = raw.toString("utf8");
                 const title = body
                   .match(/<title[^>]*>([^<]{1,200})/i)?.[1]
                   ?.replace(/\s+/g, " ")
@@ -495,6 +509,15 @@ function fetchPage(ip, port, hostHeader, extra, pace = () => Promise.resolve()) 
                   status: res.statusCode ?? 0,
                   title: title ? decodeEntities(title) : undefined,
                   tech: [...new Set(tech)],
+                  // SHA-1 as httpx and nmap give it; a page hash only when the whole page came.
+                  cert:
+                    typeof cert === "string" && cert
+                      ? cert.replace(/:/g, "").toLowerCase()
+                      : undefined,
+                  hash:
+                    !cut && raw.length && res.complete
+                      ? createHash("sha256").update(raw).digest("hex")
+                      : undefined,
                 });
               };
               res.on("end", finish);

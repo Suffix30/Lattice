@@ -1,3 +1,4 @@
+import { isLookAlikeLink } from "@/lib/graph/lookalike";
 import type { Kind } from "@/lib/graph/types";
 import { nameFor, type Labels } from "@/lib/graph/labels";
 import type { Camera, ForceSim, SimLink, SimNode } from "@/lib/graph/simulation";
@@ -21,6 +22,8 @@ const CHANGED_COLOR = "#ffb703";
 const GHOST_EMPHASIS = 0.42;
 /** A host with a known CVE from an exposure check. */
 const VULN_COLOR = "#ff5a6a";
+/** Hosts that share a certificate, page, favicon or TLS setup: a dashed link. */
+const LOOK_COLOR = "#7cc4ff";
 
 export const FALLBACK_PALETTE: Palette = {
   bg: "#05080c",
@@ -51,6 +54,8 @@ export type DrawInput = {
   vulnIds?: Set<string>;
   /** Names that look open to takeover: a red ring. */
   takeoverIds?: Set<string>;
+  /** Addresses that may be the real server behind a CDN name: a dashed blue ring. */
+  originIds?: Set<string>;
   /** Out-of-scope host nodes: dimmed, or hidden when hideOut is set. */
   outIds?: Set<string>;
   hideOut?: boolean;
@@ -80,7 +85,17 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
-  const { newIds, changedIds, vulnIds, takeoverIds, outIds, hideOut, hiddenIds, ghostIds } = input;
+  const {
+    newIds,
+    changedIds,
+    vulnIds,
+    takeoverIds,
+    originIds,
+    outIds,
+    hideOut,
+    hiddenIds,
+    ghostIds,
+  } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -122,11 +137,17 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
     const e = Math.min(emphasis(link.source.id), emphasis(link.target.id));
     if (e < 0.05) continue;
     const hot = e > 0.72 && (selectedId != null || matchIds != null);
+    const look = isLookAlikeLink(link.label);
     ctx.beginPath();
     strokeLink(ctx, link);
-    ctx.strokeStyle = withAlpha(hot ? palette.accent : palette.fg, 0.1 + 0.62 * e);
-    ctx.lineWidth = (hot ? 1.7 : 1) / cam.k;
+    ctx.strokeStyle = withAlpha(
+      look ? LOOK_COLOR : hot ? palette.accent : palette.fg,
+      0.1 + 0.62 * e,
+    );
+    ctx.lineWidth = (hot ? 1.7 : look ? 1.3 : 1) / cam.k;
+    if (look) ctx.setLineDash([6 / cam.k, 4 / cam.k]);
     ctx.stroke();
+    if (look) ctx.setLineDash([]);
   }
 
   const drawOrder = [...sim.nodes].sort((a, b) => {
@@ -169,6 +190,16 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       ctx.arc(n.x - n.r * 0.72, n.y - n.r * 0.72, Math.max(2.6, 3.4 / cam.k), 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
+    }
+    if (originIds?.has(n.id)) {
+      ctx.save();
+      ctx.setLineDash([5 / cam.k, 3 / cam.k]);
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + 7 / cam.k, 0, Math.PI * 2);
+      ctx.strokeStyle = LOOK_COLOR;
+      ctx.lineWidth = 1.8 / cam.k;
+      ctx.stroke();
+      ctx.restore();
     }
     if (takeoverIds?.has(n.id)) {
       ctx.beginPath();

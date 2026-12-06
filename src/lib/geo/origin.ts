@@ -51,7 +51,7 @@ export function originTargets(graph: GraphData): OriginTargets {
       factsById
         .get(r.id)
         ?.find((f) => f.k === "Addresses")
-        ?.v.split(/,s*/)
+        ?.v.split(/,\s*/)
         .filter(Boolean) ?? [];
     const addresses = [...new Set([...r.names, ...resolved])];
     const cdn =

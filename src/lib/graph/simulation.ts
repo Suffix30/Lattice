@@ -1,3 +1,4 @@
+import { isLookAlikeLink } from "@/lib/graph/lookalike";
 import type { GraphData, GraphNode, Kind } from "@/lib/graph/types";
 
 export type SimNode = GraphNode & {
@@ -68,6 +69,8 @@ const BASE_R: Record<Kind, number> = {
 function restFor(label: string): number {
   if (label === "open" || label === "runs" || label === "banner" || label === "flags") return 96;
   if (label === "resolves" || label === "reverse-dns") return 108;
+  // Hosts that only share a fingerprint sit near each other, not on top of each other.
+  if (isLookAlikeLink(label)) return 170;
   return 124;
 }
 

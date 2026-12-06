@@ -4,6 +4,7 @@
  * (`ip:…`, `dns:…`, `port:host:443/tcp`), so the same thing found twice is one node.
  */
 import { hostRows, mergeHostRows } from "@/lib/graph/hosttable";
+import { withLookAlikes } from "@/lib/graph/lookalike";
 import type { GraphData, GraphNode } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 
@@ -65,6 +66,8 @@ export function combineGraphs(
   // both tables, and a host drawn in one and only listed in the other becomes one row.
   const hosts =
     base.hosts || extra.hosts ? mergeHostRows(hostRows(base), hostRows(extra)) : undefined;
+  // Two files can each hold one host of a pair that share a certificate: link them again.
+  const joined = withLookAlikes({ ...base, nodes: [...nodes.values()], links });
   return {
     graph: {
       title:
@@ -73,10 +76,10 @@ export function combineGraphs(
           : base.title || extra.title,
       kicker: base.kicker || extra.kicker,
       nodes: [...nodes.values()],
-      links,
+      links: joined.links,
       ...(hosts ? { hosts } : {}),
     },
-    added: { nodes: addedNodes, links: links.length - base.links.length },
+    added: { nodes: addedNodes, links: joined.links.length - base.links.length },
   };
 }
 

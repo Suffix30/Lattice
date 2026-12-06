@@ -149,6 +149,8 @@ import {
   type TakeoverLead,
 } from "@/lib/graph/takeover";
 import { TakeoverList, TakeoverPanel } from "@/components/lattice/TakeoverList";
+import { LookAlikePanel, LookAlikes } from "@/components/lattice/LookAlikes";
+import { lookGroups, originLeads, sharedBy, type OriginLead } from "@/lib/graph/lookalike";
 import { Locations } from "@/components/lattice/Locations";
 import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
 import type { ProjectInfo } from "@/lib/project/projects.server";
@@ -278,6 +280,7 @@ export function LatticeApp() {
     changedIds: new Set<string>(),
     vulnIds: new Set<string>(),
     takeoverIds: new Set<string>(),
+    originIds: new Set<string>(),
     outIds: new Set<string>(),
     hideOut: false,
     hiddenIds: new Set<string>(),
@@ -795,6 +798,17 @@ export function LatticeApp() {
     }
     return ids;
   }, [leads, takeoverChecks]);
+  // Hosts that share a fingerprint, and addresses that may be the real server behind a CDN.
+  const looks = useMemo(() => {
+    const groups = lookGroups(graph);
+    return { groups, origins: originLeads(graph, groups) };
+  }, [graph]);
+  const originIds = useMemo(() => new Set(looks.origins.map((o) => o.hostId)), [looks]);
+  const originsByAddress = useMemo(
+    () =>
+      new Map(looks.origins.map((o) => [o.hostId.replace(/^(dns|ip):/, ""), o.fronted.join(", ")])),
+    [looks],
+  );
   const takeoverNames = useMemo(
     () => new Set(leads.filter((l) => takeoverIds.has(l.nodeId)).map((l) => l.name)),
     [leads, takeoverIds],
@@ -813,12 +827,13 @@ export function LatticeApp() {
   stateRef.current.ghostIds = tv.vis?.ghost ?? EMPTY_SET;
   stateRef.current.vulnIds = vulnIds;
   stateRef.current.takeoverIds = takeoverIds;
+  stateRef.current.originIds = originIds;
   stateRef.current.outIds = outIds;
   stateRef.current.hideOut = hideOut;
   // Repaint the canvas when names, change/vuln sets, or scope shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds, vulnIds, takeoverIds, outIds, hideOut, tv.vis, view]);
+  }, [labels, changeIds, vulnIds, takeoverIds, originIds, outIds, hideOut, tv.vis, view]);
   // Sliding to a run the selected node isn't in yet puts the selection away.
   useEffect(() => {
     if (selectedId && tv.vis?.hidden.has(selectedId)) setSelectedId(null);
@@ -1012,6 +1027,7 @@ export function LatticeApp() {
         changedIds: stateRef.current.changedIds,
         vulnIds: stateRef.current.vulnIds,
         takeoverIds: stateRef.current.takeoverIds,
+        originIds: stateRef.current.originIds,
         outIds: stateRef.current.outIds,
         hideOut: stateRef.current.hideOut,
         hiddenIds: stateRef.current.hiddenIds,
@@ -2276,6 +2292,16 @@ export function LatticeApp() {
                 }}
               />
             )}
+            {section === "nodes" && !worldView && (
+              <LookAlikes
+                groups={looks.groups}
+                origins={looks.origins}
+                onSelect={(id) => {
+                  setView("graph");
+                  selectFromSearch(id);
+                }}
+              />
+            )}
             {section === "nodes" &&
               (worldView ? (
                 <GeoNodes
@@ -2712,6 +2738,7 @@ export function LatticeApp() {
                 fresh={tableFresh.fresh}
                 changed={tableFresh.changed}
                 takeover={takeoverNames}
+                origins={originsByAddress}
                 undrawn={undrawnHosts(graph)}
                 onOpen={openTableHost}
                 onScope={(addresses, state) => {
@@ -2889,6 +2916,10 @@ export function LatticeApp() {
                     check: selected.id.startsWith("dns:")
                       ? own(takeoverChecks, selected.id.slice(4))
                       : undefined,
+                  }}
+                  looks={{
+                    shared: sharedBy(selected.id, looks.groups),
+                    origin: looks.origins.find((o) => o.hostId === selected.id),
                   }}
                 />
               )
@@ -3910,6 +3941,7 @@ function Inspector({
   onHold,
   onTag,
   takeover,
+  looks,
 }: {
   width: number;
   graph: GraphData;
@@ -3930,6 +3962,7 @@ function Inspector({
   onHold: () => void;
   onTag: (tag: string) => void;
   takeover: { lead?: TakeoverLead; check?: TakeoverCheck };
+  looks: { shared: ReturnType<typeof sharedBy>; origin?: OriginLead };
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
@@ -4069,6 +4102,12 @@ function Inspector({
           onEnrich={() => enrichIpAddr && onEnrich(enrichIpAddr)}
         />
         <TakeoverPanel lead={takeover.lead} check={takeover.check} />
+        <LookAlikePanel
+          hostId={node.id}
+          shared={looks.shared}
+          origin={looks.origin}
+          onSelect={onSelect}
+        />
         <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">
           Connected · {neighbors.length}
         </h3>

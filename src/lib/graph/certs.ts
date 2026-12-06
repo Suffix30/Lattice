@@ -19,6 +19,8 @@ export type CertInfo = {
   wildcards: string[];
   notBefore?: string;
   notAfter?: string;
+  /** The certificate's SHA-1 fingerprint, lower-case hex: what tells two copies apart. */
+  sha1?: string;
 };
 
 const MAX_NAMES = 60;
@@ -53,6 +55,9 @@ export function readCert(script: XmlElement): CertInfo | null {
   const notBefore = find(validity, "notBefore")?.value || text(/Not valid before:\s*(\S+)/);
   const notAfter = find(validity, "notAfter")?.value || text(/Not valid after:\s*(\S+)/);
   if (!cn && !sanText && !notAfter) return null;
+  const sha1 = (find(data, "sha1")?.value || text(/SHA-1:\s*([0-9a-f ]{40,49})/i))
+    .replace(/\s/g, "")
+    .toLowerCase();
 
   const names = new Set<string>();
   const wildcards = new Set<string>();
@@ -74,6 +79,7 @@ export function readCert(script: XmlElement): CertInfo | null {
     wildcards: [...wildcards].slice(0, MAX_NAMES),
     ...(notBefore ? { notBefore } : {}),
     ...(notAfter ? { notAfter } : {}),
+    ...(/^[0-9a-f]{40}$/.test(sha1) ? { sha1 } : {}),
   };
 }
 

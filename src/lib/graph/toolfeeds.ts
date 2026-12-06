@@ -4,6 +4,7 @@
  * tools end up on the map the way a BBOT run does. A record that is none of these is left
  * for the BBOT reader (`toolEvents` says null).
  */
+import { marksOf } from "@/lib/graph/lookalike";
 import { hostKind } from "@/lib/graph/plainlist";
 
 /** The BBOT event fields these readers fill in. */
@@ -129,12 +130,18 @@ function httpx(o: Rec): ToolEvent[] {
     .filter((c) => hostKind(c) === "name");
   const events = hostEvents(host, ips, "httpx", cnames);
   events.push(portEvent(host, port, "httpx"));
+  // Its certificate, page, favicon and TLS fingerprints, when httpx was asked for them.
+  const marks = marksOf(o);
   events.push({
     type: "URL",
     data: {
       url,
       title: str(o.title) || undefined,
       status_code: typeof status === "number" ? status : undefined,
+      cert_sha1: marks.cert,
+      body_sha256: marks.page,
+      favicon: marks.favicon,
+      jarm: marks.jarm,
     },
     host,
     port,

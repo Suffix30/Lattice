@@ -5,6 +5,7 @@ import { isPrivate } from "@/lib/scan/target";
 import { parseXml, XmlElement, type XmlDocument } from "@/lib/graph/xml";
 import { cveLine, nseFindingOf, type NseFinding } from "@/lib/graph/nsefinding";
 import { certDay, certExpiry, readCert } from "@/lib/graph/certs";
+import { LOOKS } from "@/lib/graph/lookalike";
 
 /**
  * Most nodes drawn, the same as for BBOT. Past this, the open ports that don't fit are
@@ -320,6 +321,8 @@ export function parseNmap(raw: string): ParseResult {
             "Names",
             clip([...cert.names, ...cert.wildcards].join(", "), 200),
           );
+          // Another host with the same certificate gets a dashed link (lookalike.ts).
+          if (cert.sha1) pushFact(portNode.facts, LOOKS.cert.fact, cert.sha1);
           if (cert.notAfter) {
             const left = expiry
               ? expiry.expired

@@ -6,6 +6,7 @@
  *
  * The fact named "Title" is what the host table's login-page check reads; keep that name.
  */
+import { marksAsFacts, marksOf, type Marks } from "@/lib/graph/lookalike";
 import type { Fact } from "@/lib/graph/types";
 
 /** Most sites that keep evidence, and most things kept per site. */
@@ -18,6 +19,8 @@ export type WebPage = {
   url: string;
   title?: string;
   status?: number;
+  /** Its certificate, page, favicon and TLS fingerprints (lookalike.ts). */
+  marks?: Marks;
 };
 
 type Site = {
@@ -27,6 +30,8 @@ type Site = {
   titles: Map<string, number>;
   /** The title of the site's front page, which stands for the site. */
   front?: string;
+  /** Fingerprints: the certificate, favicon and TLS setup from any page, the page hash from the front page. */
+  marks: Marks;
 };
 
 export function originOfUrl(url: string): string | null {
@@ -59,7 +64,7 @@ export class WebEvidence {
     let site = this.sites.get(origin);
     if (!site) {
       if (this.sites.size >= MAX_SITES) return;
-      site = { paths: new Map(), titles: new Map() };
+      site = { paths: new Map(), titles: new Map(), marks: {} };
       this.sites.set(origin, site);
     }
     const path = url.pathname || "/";
@@ -67,6 +72,9 @@ export class WebEvidence {
     if (site.paths.has(path)) {
       if (status && !site.paths.get(path)) site.paths.set(path, status);
     } else if (site.paths.size < MAX_PATHS) site.paths.set(path, status);
+    const { page: body, ...rest } = page.marks ?? {};
+    site.marks = { ...rest, ...site.marks };
+    if (body && path === "/" && !site.marks.page) site.marks.page = body;
     const title = page.title ? clip(page.title, 120) : "";
     if (title && (site.titles.has(title) || site.titles.size < MAX_TITLES)) {
       site.titles.set(title, (site.titles.get(title) ?? 0) + 1);
@@ -106,6 +114,7 @@ export class WebEvidence {
           .join(", "),
       });
     }
+    facts.push(...marksAsFacts(site.marks));
     const paths = [...site.paths.keys()];
     // Only the front page: the node's own URL already says it.
     if (paths.length > 1 || paths[0] !== "/") {
@@ -145,19 +154,37 @@ export function pageOfLine(line: string): WebPage | null {
   if (typeof url !== "string") return null;
   const title = field(line, "title");
   const status = field(line, "status_code");
+  // httpx's fingerprints, where it was asked for them: tls.fingerprint_hash.sha1 is the only
+  // "sha1" in its records. Lattice's slim line keeps them under its own names.
+  const marks = marksOf({
+    cert_sha1: field(line, "cert_sha1") ?? field(line, "sha1"),
+    body_sha256: field(line, "body_sha256"),
+    favicon: field(line, "favicon"),
+    jarm: field(line, "jarm") ?? field(line, "jarm_hash"),
+  });
   return {
     url,
     ...(typeof title === "string" && title ? { title } : {}),
     ...(typeof status === "number" ? { status } : {}),
+    ...(Object.keys(marks).length ? { marks } : {}),
   };
 }
 
 /** The small line kept in place of an HTTP_RESPONSE line, or null when it says nothing wanted. */
 export function slimResponse(line: string): string | null {
   const page = pageOfLine(line);
-  if (!page || (!page.title && !page.status)) return null;
+  if (!page || (!page.title && !page.status && !page.marks)) return null;
+  const m = page.marks ?? {};
   return JSON.stringify({
     type: "HTTP_RESPONSE",
-    data: { url: page.url, title: page.title, status_code: page.status },
+    data: {
+      url: page.url,
+      title: page.title,
+      status_code: page.status,
+      cert_sha1: m.cert,
+      body_sha256: m.page,
+      favicon: m.favicon,
+      jarm: m.jarm,
+    },
   });
 }

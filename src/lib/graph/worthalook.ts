@@ -84,6 +84,8 @@ export type LookContext = {
   hostCount?: number;
   /** Names that look open to subdomain takeover (takeover.ts). */
   takeover?: Set<string>;
+  /** Addresses that may be the real server behind CDN names, with those names. */
+  origins?: Map<string, string>;
 };
 
 /** Why a host is worth a look, most important first. Empty when nothing stands out. */
@@ -104,6 +106,9 @@ export function reasonsFor(h: MapHost, ctx: LookContext = {}): Reason[] {
 
   const open = [h.address, ...h.names].find((n) => ctx.takeover?.has(n));
   if (open) add("takeover", 95, `${open} may be open to subdomain takeover`);
+
+  const behind = ctx.origins?.get(h.address);
+  if (behind) add("origin", 70, `May be the real server behind ${behind}`);
 
   const cves = own(ctx.vulns, h.address) ?? [];
   if (cves.length) add("cve", 90, `${cves.length} known ${cves.length === 1 ? "CVE" : "CVEs"}`);
