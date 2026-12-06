@@ -62,14 +62,38 @@ const MiniMap = lazy(() =>
 );
 import { RunTab, type MapMeta, type MapOpts } from "@/components/lattice/RunTab";
 import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
-import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
+import {
+  EMPTY_GRAPH,
+  pivots,
+  searchNodes,
+  softwareByHost,
+  techHosts,
+  type Pivot,
+} from "@/lib/graph/search";
+import {
+  STATUSES,
+  STATUS_COLOR,
+  STATUS_KEY,
+  STATUS_LABEL,
+  NOTE_MAX,
+  loadNotes,
+  marked,
+  noteFor,
+  noteKey,
+  saveNotes,
+  stepFrom,
+  withNote,
+  type Note,
+  type Notes,
+  type Status,
+} from "@/lib/graph/notes";
 import { copyDict, dict, dictFrom, own } from "@/lib/dict";
 import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/lib/graph/labels";
 import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
 import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
 import { MarkSets } from "@/components/lattice/MarkSets";
 import { ScopeRulesEditor } from "@/components/lattice/ScopeRulesEditor";
-import { mapHosts, type MapHost } from "@/lib/graph/hosttable";
+import { hostRows, mapHosts, type HostRow, type MapHost } from "@/lib/graph/hosttable";
 import { HostTableView } from "@/components/lattice/HostTableView";
 import {
   effectiveScope,
@@ -283,6 +307,15 @@ export function LatticeApp() {
       return next;
     });
   };
+  const [notes, setNotes] = useState<Notes>(dict);
+  /** Set a node's status (null clears it) or note, stored in the browser with the set. */
+  const setNote = (id: string, change: { status?: Status | null; note?: string }) => {
+    setNotes((cur) => {
+      const next = withNote(cur, noteKey(id), change);
+      saveNotes(next, markSet);
+      return next;
+    });
+  };
   /** Use another set of names and marks (creating it if new). */
   const switchMarkSet = (name: string) => {
     const next: SetList = {
@@ -292,6 +325,7 @@ export function LatticeApp() {
     setMarkSets(next);
     saveSets(next);
     setLabels(loadLabels(name));
+    setNotes(loadNotes(name));
     setScopeMap(loadScope(name));
     setRulesText(loadRules(name));
   };
@@ -304,6 +338,7 @@ export function LatticeApp() {
   const clearMarkSet = () => {
     clearSet(markSet);
     setLabels(dict());
+    setNotes(dict());
     setScopeMap(dict());
     setRulesText("");
     if (markSet !== DEFAULT_SET) {
@@ -314,6 +349,7 @@ export function LatticeApp() {
       setMarkSets(next);
       saveSets(next);
       setLabels(loadLabels(DEFAULT_SET));
+      setNotes(loadNotes(DEFAULT_SET));
       setScopeMap(loadScope(DEFAULT_SET));
       setRulesText(loadRules(DEFAULT_SET));
     }
@@ -526,10 +562,52 @@ export function LatticeApp() {
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
   // A node the slider hasn't reached yet is not searched, listed or clicked.
+  // The host table of what is drawn, for `port:`, `service:` and the counts by port and software.
+  const shownRows = useMemo(() => hostRows(tv.shownGraph), [tv.shownGraph]);
+  const software = useMemo(() => softwareByHost(techHosts(tv.shownGraph)), [tv.shownGraph]);
   const matches = useMemo(
-    () => searchNodes(tv.shownGraph.nodes, query, labels),
-    [tv.shownGraph, query, labels],
+    () =>
+      searchNodes(tv.shownGraph.nodes, query, labels, {
+        rows: new Map(shownRows.map((r) => [r.id, r])),
+        notes,
+        scope,
+        software,
+      }),
+    [tv.shownGraph, shownRows, software, query, labels, notes, scope],
   );
+  // Working through the map from the keyboard: t, i, d and x set the selected node's status
+  // (the same key again clears it); ] and [ step through the search matches, or, with no
+  // search, through everything that has a status.
+  const workKeys = useRef<(e: KeyboardEvent) => void>(() => {});
+  workKeys.current = (e) => {
+    const t = e.target;
+    const typing =
+      t instanceof HTMLElement &&
+      (t.tagName === "INPUT" ||
+        t.tagName === "TEXTAREA" ||
+        t.tagName === "SELECT" ||
+        t.isContentEditable);
+    if (typing || e.ctrlKey || e.metaKey || e.altKey) return;
+    const status = STATUSES.find((s) => STATUS_KEY[s] === e.key.toLowerCase());
+    if (status && selectedId) {
+      e.preventDefault();
+      const cur = noteFor(notes, selectedId)?.status;
+      setNote(selectedId, { status: cur === status ? null : status });
+    } else if (e.key === "]" || e.key === "[") {
+      e.preventDefault();
+      const list = matches ?? marked(tv.shownGraph.nodes, notes);
+      const next = stepFrom(list, selectedId, e.key === "]" ? 1 : -1);
+      if (next) {
+        setSelectedId(next);
+        apiRef.current?.centerOn(next, false);
+      }
+    }
+  };
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => workKeys.current(e);
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
+  }, []);
   // Which drawn host nodes are new / changed since the last scan, for the graph badges.
   const changeIds = useMemo(() => {
     const isNew = new Set<string>();
@@ -627,6 +705,7 @@ export function LatticeApp() {
     const sets = loadSets();
     setMarkSets(sets);
     setLabels(loadLabels(sets.current));
+    setNotes(loadNotes(sets.current));
     setScopeMap(loadScope(sets.current));
     setRulesText(loadRules(sets.current));
     setSavedQueries(readPref<string[]>("lattice.queries", []));
@@ -1897,6 +1976,8 @@ export function LatticeApp() {
                   matches={matches}
                   selectedId={selectedId}
                   labels={labels}
+                  notes={notes}
+                  rows={shownRows}
                   savedQueries={savedQueries}
                   onSaveQuery={() => saveQuery(query)}
                   onRemoveQuery={removeQuery}
@@ -2385,6 +2466,8 @@ export function LatticeApp() {
                   held={holds.has(selected.id)}
                   labels={labels}
                   onRename={setLabel}
+                  note={noteFor(notes, selected.id)}
+                  onNote={(change) => setNote(selected.id, change)}
                   scopeInfo={scopeInfo}
                   rulesOn={scopeRules.rules.length > 0}
                   onScope={setScope}
@@ -2563,6 +2646,8 @@ function NodesSection({
   matches,
   selectedId,
   labels,
+  notes,
+  rows,
   savedQueries,
   onSaveQuery,
   onRemoveQuery,
@@ -2575,6 +2660,8 @@ function NodesSection({
   matches: GraphNode[] | null;
   selectedId: string | null;
   labels: Labels;
+  notes: Notes;
+  rows: HostRow[];
   savedQueries: string[];
   onSaveQuery: () => void;
   onRemoveQuery: (q: string) => void;
@@ -2587,6 +2674,17 @@ function NodesSection({
     kind,
     nodes: list.filter((n) => n.kind === kind).sort((a, b) => display(a).localeCompare(display(b))),
   })).filter((g) => g.nodes.length > 0);
+  const [rare, setRare] = useState(true);
+  const counts = useMemo(() => pivots(rows, graph, rare), [rows, graph, rare]);
+  const statusCounts = useMemo(() => {
+    const c = Object.fromEntries(STATUSES.map((s) => [s, 0])) as Record<Status, number>;
+    for (const n of graph.nodes) {
+      const s = noteFor(notes, n.id)?.status;
+      if (s) c[s]++;
+    }
+    return c;
+  }, [graph, notes]);
+  const statusQuery = (s: Status) => (s === "false-positive" ? "status:fp" : `status:${s}`);
 
   return (
     <div className="grid gap-3 text-xs">
@@ -2605,7 +2703,7 @@ function NodesSection({
               onQuery("");
             }
           }}
-          placeholder="Search names, ports, tags, findings"
+          placeholder="Search, or port:3389  service:ssh  sev:high  -status:tested"
           aria-label="Search the map"
           autoComplete="off"
           spellCheck={false}
@@ -2653,6 +2751,59 @@ function NodesSection({
           ))}
         </div>
       )}
+      {STATUSES.some((s) => statusCounts[s] > 0) && (
+        <div className="flex flex-wrap items-center gap-1.5" aria-label="Statuses">
+          {STATUSES.filter((s) => statusCounts[s] > 0).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => onQuery(statusQuery(s))}
+              className="inline-flex h-7 items-center gap-1.5 rounded-full border border-line px-2.5 text-[11px] text-fg hover:border-accent"
+            >
+              <StatusDot status={s} /> {STATUS_LABEL[s]} · {statusCounts[s]}
+            </button>
+          ))}
+          <span className="text-[11px] text-muted">
+            ] and [ step through them, or through the matches when you search.
+          </span>
+        </div>
+      )}
+      {rows.length > 0 && (
+        <details className="rounded-xl border border-line px-3 py-2">
+          <summary className="cursor-pointer text-[11px] tracking-widest text-muted uppercase">
+            Counts by port and software
+          </summary>
+          <div className="mt-2 grid gap-3">
+            <div className="flex items-center gap-1.5" role="group" aria-label="Order">
+              {[
+                { on: true, label: "Rare first" },
+                { on: false, label: "Common first" },
+              ].map((o) => (
+                <button
+                  key={o.label}
+                  type="button"
+                  aria-pressed={rare === o.on}
+                  onClick={() => setRare(o.on)}
+                  className={
+                    "h-7 rounded-full border px-2.5 text-[11px] " +
+                    (rare === o.on
+                      ? "border-accent bg-accent text-accent-ink"
+                      : "border-line text-muted hover:text-fg")
+                  }
+                >
+                  {o.label}
+                </button>
+              ))}
+              <span className="text-[11px] text-muted">
+                Hosts per item. The odd one out is often the one to look at.
+              </span>
+            </div>
+            <PivotGroup title="Ports" items={counts.ports} query={query} onQuery={onQuery} />
+            <PivotGroup title="Services" items={counts.services} query={query} onQuery={onQuery} />
+            <PivotGroup title="Software" items={counts.tech} query={query} onQuery={onQuery} />
+          </div>
+        </details>
+      )}
       <p className="text-muted tabular-nums">
         {graph.nodes.length === 0
           ? "Nothing on the map yet."
@@ -2676,7 +2827,12 @@ function NodesSection({
                     (n.id === selectedId ? "bg-surface-2 text-fg" : "text-fg")
                   }
                 >
-                  <span className="min-w-0 truncate text-sm">{display(n)}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    {noteFor(notes, n.id)?.status && (
+                      <StatusDot status={noteFor(notes, n.id)!.status!} />
+                    )}
+                    <span className="min-w-0 truncate text-sm">{display(n)}</span>
+                  </span>
                   <span className="shrink-0 truncate text-muted">
                     {nameFor(labels, n.id) ? n.label : n.role}
                   </span>
@@ -2692,6 +2848,63 @@ function NodesSection({
         </section>
       ))}
     </div>
+  );
+}
+
+function StatusDot({ status }: { status: Status }) {
+  return (
+    <span
+      title={STATUS_LABEL[status]}
+      aria-label={STATUS_LABEL[status]}
+      className="inline-block size-2 shrink-0 rounded-full"
+      style={{ background: STATUS_COLOR[status] }}
+    />
+  );
+}
+
+const PIVOT_SHOWN = 24;
+
+/** One row of counts: each item a button that searches for it. */
+function PivotGroup({
+  title,
+  items,
+  query,
+  onQuery,
+}: {
+  title: string;
+  items: Pivot[];
+  query: string;
+  onQuery: (q: string) => void;
+}) {
+  if (!items.length) return null;
+  return (
+    <section className="grid gap-1.5">
+      <h4 className="text-[11px] text-muted">
+        {title} · {items.length}
+      </h4>
+      <div className="flex flex-wrap gap-1.5">
+        {items.slice(0, PIVOT_SHOWN).map((p) => (
+          <button
+            key={p.key}
+            type="button"
+            aria-pressed={query.trim() === p.query}
+            onClick={() => onQuery(query.trim() === p.query ? "" : p.query)}
+            className={
+              "inline-flex h-7 max-w-full items-center gap-1 rounded-full border px-2.5 text-[11px] " +
+              (query.trim() === p.query
+                ? "border-accent text-fg"
+                : "border-line text-fg hover:border-accent")
+            }
+          >
+            <span className="truncate">{p.key}</span>
+            <span className="text-muted tabular-nums">{p.count}</span>
+          </button>
+        ))}
+      </div>
+      {items.length > PIVOT_SHOWN && (
+        <p className="text-[11px] text-muted">{items.length - PIVOT_SHOWN} more.</p>
+      )}
+    </section>
   );
 }
 
@@ -2779,7 +2992,11 @@ function MapSection({
         <h3 className="text-[11px] tracking-widest uppercase">Getting around</h3>
         <p>Drag a node to move it, drag empty space to pan, scroll or pinch to zoom.</p>
         <p>Double-click a node to hold it in place. Held nodes stay put when you reheat.</p>
-        <p>Keys: / search, R reheat, F freeze, 0 fit, Esc close details.</p>
+        <p>
+          Keys: / search, R reheat, F freeze, 0 fit, Esc close details. On the selected node: T to
+          do, I interesting, D tested, X false positive (again to clear). ] and [ step through the
+          matches, or through everything with a status.
+        </p>
       </section>
     </div>
   );
@@ -3128,6 +3345,8 @@ function Inspector({
   held,
   labels,
   onRename,
+  note,
+  onNote,
   scopeInfo,
   rulesOn,
   onScope,
@@ -3145,6 +3364,8 @@ function Inspector({
   held: boolean;
   labels: Labels;
   onRename: (address: string, name: string) => void;
+  note: Note | undefined;
+  onNote: (change: { status?: Status | null; note?: string }) => void;
   scopeInfo: Record<string, ScopeInfo>;
   rulesOn: boolean;
   onScope: (address: string, state: ScopeState | null) => void;
@@ -3222,6 +3443,40 @@ function Inspector({
             />
           </label>
         )}
+        <div className="mt-4 grid gap-1.5">
+          <span className="text-xs tracking-widest text-muted uppercase">Status</span>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Status">
+            {STATUSES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={note?.status === s}
+                onClick={() => onNote({ status: note?.status === s ? null : s })}
+                title={`${STATUS_LABEL[s]} (key ${STATUS_KEY[s]})`}
+                className={
+                  "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs " +
+                  (note?.status === s
+                    ? "border-accent bg-surface-2 text-fg"
+                    : "border-line text-muted hover:text-fg")
+                }
+              >
+                <StatusDot status={s} /> {STATUS_LABEL[s]}
+                <kbd className="text-[10px] text-muted">{STATUS_KEY[s]}</kbd>
+              </button>
+            ))}
+          </div>
+          <textarea
+            key={node.id}
+            defaultValue={note?.note ?? ""}
+            onChange={(e) => onNote({ note: e.target.value })}
+            maxLength={NOTE_MAX}
+            rows={3}
+            placeholder="A note: what you tried, what to try next"
+            aria-label={`Note for ${node.label}`}
+            spellCheck={false}
+            className="w-full resize-y rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg outline-none placeholder:text-muted focus-visible:border-accent"
+          />
+        </div>
         {address && (
           <ScopeControl
             info={own(scopeInfo, address)}

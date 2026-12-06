@@ -9,7 +9,7 @@ const SETS_KEY = "lattice.sets";
 export type SetList = { current: string; names: string[] };
 
 /** Where a set's names or marks are kept. Default uses the original keys. */
-export function storageKey(kind: "labels" | "scope" | "rules", set: string): string {
+export function storageKey(kind: "labels" | "scope" | "rules" | "notes", set: string): string {
   return set === DEFAULT_SET ? `lattice.${kind}` : `lattice.${kind}.${set}`;
 }
 
@@ -47,12 +47,13 @@ export function saveSets(sets: SetList): void {
   }
 }
 
-/** Drop a set's stored names, marks and scope rules. */
+/** Drop a set's stored names, marks, scope rules, statuses and notes. */
 export function clearSet(set: string): void {
   try {
     localStorage.removeItem(storageKey("labels", set));
     localStorage.removeItem(storageKey("scope", set));
     localStorage.removeItem(storageKey("rules", set));
+    localStorage.removeItem(storageKey("notes", set));
   } catch {
     /* storage off */
   }
