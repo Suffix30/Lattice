@@ -1,0 +1,65 @@
+# Running scans
+
+[← Back to the README](../README.md)
+
+Click **Run scan**, pick where the scan runs and which scanner to use, enter a target, tick the permission box and click **Start**. The tick is for that one target from that place: change the target and it needs ticking again (unless a scope file covers it, below). A BBOT or built-in scan draws live: new hosts, ports and findings join the map within a couple of seconds of the scanner reporting them, without moving what's already drawn. When the scan finishes, the map updates in place and the run is saved for **Changes**. nmap scans draw when they finish. Importing or following something else while a scan runs takes the map over; **Draw so far** puts the running scan back and keeps drawing it live. **Stop** ends a scan early and keeps what it found on the map; a scan that was stopped, timed out or failed is not saved for **Changes**.
+
+Under the target are the same safeguards a scan watch has. **Skip**, **Ports**, **Speed**, **Only through** and **Monitor** sit under **More options**, which stays open, and says what is set, while any of them is in use:
+
+- **Skip** leaves things alone. For nmap and the built-in scanner it takes addresses and ranges (`192.0.2.1, 192.0.2.64/26`; nmap gets `--exclude`, the built-in scanner never contacts them); for BBOT it takes names, addresses or ranges and is passed as BBOT's blacklist (`-b`). The server checks every entry, and refuses a skip list that covers the whole target.
+- **Ports** and **Speed** (nmap only) replace the profile's port list (`-p 22,80,8000-8100`) and its `-T4` with a slower `-T3` or `-T2`, for programs with a rate limit. Ports are numbers and ranges from 1 to 65535, checked on the server.
+- **Only through** pins the scan to one network interface, usually a VPN. nmap is told to send from it (`-e`). The server won't start the scan while the interface is down, and stops it if the interface goes down mid-scan, so it never carries on over your ordinary connection. BBOT and the built-in scanner can't be bound to one network, so for them the pin only guards the scan.
+- **Will run:** under Start shows the exact command and where it runs, as the server will run it (nothing goes through a shell). If the scan can't start, the same line says why.
+- The **run log** (below the scan log) lists every scan Lattice has started, newest first: when, who started it (you, the Monitor timer in the page, or a scan watch), how it ended, where it ran, the networks it could leave from, and the command. It is kept in the data folder (`runlog.jsonl`, about a quarter of a megabyte, one older copy) and holds no scan results, so "was that you, at 02:14?" has an answer. A scan that Lattice never saw end (it was stopped or crashed) shows as *cut off*.
+- **A scope file locks hand scans too.** When Lattice was started with `LATTICE_SCOPE=<file>` (see [scan watches](watches.md#scan-watches-lattice-runs-the-scans)), a scan started by hand must be inside it: the server refuses a target outside the file and quotes the rule, whatever the page says. A public target the file covers needs no permission box, since the file is the permission, and the Run panel shows which rule covers it. A private or local target is always allowed by the file, but still needs the box. Without a scope file nothing changes: a public target needs the box.
+
+A finished scan stays available for half an hour. After a page reload, opening **Run scan** puts the last one back on an empty map; if you have loaded something else since, it leaves your map alone, and **Show this scan on the map** brings the scan back when you want it.
+
+## Scanners
+
+| Scanner | Needs | What it does |
+|---|---|---|
+| **Built-in** | Node.js on the machine it runs on | Pings the range, reads the neighbour (ARP) table, checks 34 common TCP ports, grabs SSH/FTP/mail banners, and reads web page titles and `Server` headers. Ranges up to /24. A host counts as up only if it answers ping or on a port, a single address included. |
+| **nmap** | nmap installed there | Runs nmap with XML output. **Quick** checks the top 100 ports; **Services** checks the top 200 and identifies versions. **Certificates and page titles** is Services plus the `ssl-cert` and `http-title` scripts, for the names certificates reveal and the titles the login-page check reads. Ranges up to /16. |
+| **BBOT** | BBOT installed there | Runs BBOT with a preset: **Subdomains**, **Web basics**, or both. Subdomain presets query public sources and take several minutes. BBOT's first run installs its module dependencies. |
+
+Installing the scanners:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| **nmap** | [nmap.org](https://nmap.org) installer, or inside WSL | `sudo apt install nmap` (Debian, Ubuntu, Kali), `sudo pacman -S nmap` (Arch), `sudo dnf install nmap` (Fedora) | `brew install nmap` |
+| **BBOT** | Inside WSL only: `pipx install bbot` | `pipx install bbot` | `pipx install bbot` |
+
+Lattice finds tools on the PATH, and also in `~/.local/bin` (where pipx installs), `/usr/local/bin`, `/snap/bin` and Homebrew's folders. Click ↻ to look again after installing something.
+
+nmap and BBOT have no native Windows build. If you pick one on **This PC** running Windows and a WSL distro has it, Lattice runs it through that distro (shown as *via Ubuntu*) and the Start button reads **Start on this PC (via Ubuntu)**. WSL reaches your Windows network over its NAT, so you still scan your own range.
+
+## Run on: where the scan comes from
+
+The **Run on** row lists every place Lattice can scan from, found automatically:
+
+- **This PC**: the computer running Lattice.
+- **WSL distros** (Windows): each distro, such as Ubuntu, Kali or Arch. Picking a stopped distro starts it.
+- **VirtualBox VMs**: each VM. A VM that's off gets a **Start** button, which boots it in the background.
+
+Pick one, and Lattice shows what that machine has installed and which networks it's on, including VPNs such as a `tun0` lab VPN. Scans then run **on that machine**, through its network and VPN. Each location runs one scan at a time, and different locations can scan at once. A pulsing dot marks the ones that are scanning.
+
+For the built-in scanner on another machine, Lattice sends it one self-contained script (`scripts/lattice-agent.mjs`) and runs it with that machine's Node.js. nmap and BBOT simply need to be installed there.
+
+**Networks** lists the selected machine's networks, its LAN first, then VPNs. Click one to fill in its range. Container and VM bridges are hidden.
+
+## VirtualBox VMs
+
+Lattice reaches a VM over SSH, using the route in the VM's own settings: a NAT port-forwarding rule to guest port 22 (for example host `127.0.0.1:2222` → guest `22`), or a host-only or bridged address reported by Guest Additions. The first time:
+
+1. Enter your login name in the VM. Lattice remembers it in this browser.
+2. If your usual SSH key already gets you in, you're done. Otherwise Lattice shows one command to paste into a terminal in the VM. It adds Lattice's own key (`~/.ssh/lattice_ed25519` on your computer). Lattice never asks for or handles your password.
+3. If SSH is off in the VM, turn it on there once with `sudo systemctl enable --now ssh`.
+
+The SSH connection to a VM is sealed: no agent, X11, port or tunnel forwarding, no shared connections, no proxy or local command from your own SSH settings, and never a password or keyboard prompt, so a VM can't reach back into your computer through it. When Lattice's own key exists, only that key is offered. What a VM sends back is read as scan output and nothing else. Lattice keeps VM host keys in its own file, `~/.ssh/lattice_known_hosts`, filed under each VM's VirtualBox ID. VMs that share a forwarded port each keep their own key, a VM whose key changes is refused, and your own `known_hosts` is never touched. VMs that share a forwarded port can't run at the same time; give each its own host port in VirtualBox if you want them up together.
+
+A VM whose disk file is missing shows **can't start**, with the missing path. If you moved a VM, add it again in VirtualBox (**Machine → Add**) and point its disk at the new location.
+
+---
+
+[← Back to the README](../README.md)

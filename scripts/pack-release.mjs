@@ -27,6 +27,7 @@ for (const f of ["start.mjs", "launch-key.mjs", "listen.mjs"]) {
   cpSync(join(root, "scripts", f), join(dir, "scripts", f));
 }
 for (const f of ["LICENSE", "README.md"]) cpSync(join(root, f), join(dir, f));
+cpSync(join(root, "docs"), join(dir, "docs"), { recursive: true });
 writeFileSync(
   join(dir, "package.json"),
   JSON.stringify(
@@ -59,11 +60,11 @@ To use another port: PORT=8090 node scripts/start.mjs
 (PowerShell: $env:PORT=8090; node scripts/start.mjs)
 
 Scanners: Built-in needs nothing extra. nmap and BBOT must be installed where
-the scan runs (see README.md for install commands per OS).
+the scan runs (see docs/running-scans.md for install commands per OS).
 
 Only scan networks and systems you own or have permission to test.
 On Linux, run Lattice as your normal user, not as root.
-See README.md for everything else.
+See README.md and the docs folder for everything else.
 `,
 );
 console.log(dir);

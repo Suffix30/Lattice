@@ -259,7 +259,7 @@ export function WatchesPanel({
             <p className="text-pretty text-muted">
               Point Lattice at a folder where your BBOT scans are written, or have it run a scan on
               a timer, and it compares each finished run with everything it has seen, even with this
-              page closed. See “Watching a folder” and “Scan watches” in the README.
+              page closed. See docs/watches.md in Lattice’s folder for how to set one up.
             </p>
           )}
           <WebhookSettings view={view.webhook} onChanged={() => void refresh()} />

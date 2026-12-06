@@ -15,8 +15,8 @@ you already have. Run scan starts a scan from this computer, a WSL distro
 or a VirtualBox VM (pick it under "Run on").
 
 Scanners: Built-in needs nothing extra. nmap and BBOT must be installed
-where the scan runs (see README.md for install commands per OS).
+where the scan runs (see docs/running-scans.md for install commands per OS).
 
 Only scan networks and systems you own or have permission to test.
 On Linux, run Lattice as your normal user, not as root.
-See README.md for everything else.
+See README.md and the docs folder for everything else.

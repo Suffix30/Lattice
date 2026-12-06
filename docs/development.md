@@ -1,0 +1,35 @@
+# Development
+
+[← Back to the README](../README.md)
+
+## Project layout
+
+| Path | What it is |
+|---|---|
+| `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
+| `src/lib/graph/` | BBOT, nmap, httpx/nuclei/naabu and certificate readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), what a node's details list (`facts.ts`), what the right-click menu copies and opens (`nodemenu.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
+| `src/lib/geo/` | Geolocation (city database, online lookups, bundled country table), CDN marks, finding real servers, IP lookup and list import |
+| `src/lib/auth/` | The launch key in the page, the check every server request passes, and the security headers and outbound host list |
+| `src/lib/monitor/` | Which history a run is saved in and what it is compared with (`history.ts`), scan snapshots and the diff between runs, with findings and web origins, and the runs waiting for review; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
+| `src/lib/enrich.ts` | Opt-in exposure lookup (Shodan InternetDB): CVEs, software, tags |
+| `src/lib/report.ts` | Builds the self-contained HTML report |
+| `src/lib/graph/exports.ts` | CSV and JSON of services and findings (formula-safe), and a finding as Markdown |
+| `src/lib/backup.ts` | What the browser holds, and the backup file: making it, reading it back checked, restoring it |
+| `src/lib/share.ts` | The shared map: taking out what shouldn't travel, counting it, and reading one back checked |
+| `src/lib/project/` | Projects on disk: the folders on the server and the page's side of an open project |
+| `src/lib/storage.ts` | Every read and write of the browser's storage, each value checked before it is used |
+| `src/lib/diagnostics.ts` | The version and the counts-only diagnostics block |
+| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox) and the readers of `wsl -l -v`, VBoxManage and the location probe (`osparse.ts`, tested against recorded outputs in `fixtures/`), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, and safety checks |
+| `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
+| `scripts/start.mjs` | Runs the production build on localhost |
+| `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |
+| `scripts/launch-key.mjs` | Makes and reads the launch key |
+| `scripts/check-startup.mjs` | Starts the build and proves from outside that it listens on loopback only and refuses calls without the key, from another site or to another name |
+| `scripts/check-outbound.mjs` | Checks every outside host named in the built page against the list it may reach |
+| `scripts/pack-release.mjs` | Puts together the release folder that needs only Node |
+
+Other scripts: `npm run typecheck`, `npm run lint`, `npm run format`, `npm test` (Vitest), `npm run check:startup` and `npm run check:outbound` (after `npm run build`), and `npm run release` (the release folder, in `release/`). CI runs the type check, lint, tests, build and both checks on Linux, Windows and macOS. The release workflow builds the zip and its checksums for a version tag (`v1.2.3`, matching `package.json`) and attaches them to the GitHub release; run by hand from the Actions tab, it keeps them as a download on the run.
+
+---
+
+[← Back to the README](../README.md)
