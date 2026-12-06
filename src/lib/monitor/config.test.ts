@@ -15,6 +15,35 @@ const scan = (source: Record<string, unknown>, name = "Lab") => ({
 });
 
 describe("watch settings", () => {
+  it("reads quiet hours and an nmap exclusion list, and refuses them where they don't fit", () => {
+    const scan = (extra: Record<string, unknown>, engine = "nmap") => ({
+      name: "W",
+      source: {
+        kind: "scan",
+        location: "local",
+        engine,
+        targets: ["127.0.0.1"],
+        every: "1h",
+        ...extra,
+      },
+    });
+    const ok = parseWatches([
+      scan({ quietHours: "22:00-07:00", exclude: ["127.0.0.9", "127.0.2.0/24"] }),
+    ]);
+    expect(ok.problems).toEqual([]);
+    expect(ok.scans[0]).toMatchObject({
+      exclude: ["127.0.0.9", "127.0.2.0/24"],
+      quiet: { from: 1320, to: 420 },
+      quietText: "22:00-07:00",
+    });
+    for (const bad of [
+      scan({ quietHours: "late" }),
+      scan({ exclude: ["example.com"] }),
+      scan({ exclude: ["127.0.0.9"] }, "builtin"),
+    ])
+      expect(parseWatches([bad]).scans).toEqual([]);
+  });
+
   it("reads folder watches both ways, and scan watches", () => {
     const out = parseWatches([
       { location: "wsl:lab-distro", folder: "~/.bbot/scans" },

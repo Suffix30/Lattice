@@ -20,10 +20,12 @@ import {
   logEvent,
   outputPath,
   pruneOutputs,
+  rotateIfLarge,
   writeText,
 } from "@/lib/monitor/disk.server";
 import type { ScanWatch } from "@/lib/monitor/config";
-import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
+import { InterfaceDownError, type JobEnd, type LaunchOpts } from "@/lib/scan/runner.server";
+import { quietEnd } from "@/lib/monitor/quiet";
 import type { LaunchInput } from "@/lib/scan/schema";
 import { monitorOff, scanOff } from "@/lib/scan/switches";
 import type { JobView } from "@/lib/scan/types";
@@ -193,10 +195,15 @@ function inputFor(w: ScanWatch, via: string | undefined): LaunchInput {
     blacklist: w.blacklist.length ? w.blacklist : undefined,
     timeLimitMs: w.timeLimitMs,
     iface: w.iface,
+    exclude: w.exclude.length ? w.exclude : undefined,
   };
 }
 
+/** A watch's run log is kept to about this many bytes, and one older copy. */
+const ATTEMPTS_MAX = 512 * 1024;
+
 async function record(w: ScanWatch, entry: Record<string, unknown>): Promise<void> {
+  await rotateIfLarge(pathFor("attempts", w.id), ATTEMPTS_MAX).catch(() => undefined);
   await appendLine(pathFor("attempts", w.id), { at: Date.now(), ...entry }).catch((e) =>
     logEvent({ watch: w.name, event: "attempts-failed", message: message(e) }),
   );
@@ -257,7 +264,8 @@ async function conclude(
 
 function outcomeOf(end: JobEnd): Outcome | null {
   if (end.reason === "preempted") return "preempted";
-  if (end.reason === "interrupted" || end.reason === "stopped") return "interrupted";
+  if (end.reason === "interrupted" || end.reason === "stopped" || end.reason === "interface-down")
+    return "interrupted";
   if (end.reason === "timeout") return "timed-out";
   if (end.state !== "done" || end.partial || end.exitCode !== 0) return "failed";
   return null;
@@ -306,7 +314,9 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
           ? end.error
           : outcome === "timed-out"
             ? "Time limit reached."
-            : undefined),
+            : end.reason === "interface-down"
+              ? end.error
+              : undefined),
       hosts: found.hosts,
       ports: found.ports,
       output,
@@ -405,10 +415,13 @@ async function start(w: ScanWatch, state: ScanState, deps: Deps): Promise<void> 
       await saveState(w.id, state).catch(() => undefined);
     }
   } catch (e) {
+    // A required interface that isn't there is not a failure to back off from: the watch
+    // waits for it, and says so once.
+    const outcome = e instanceof InterfaceDownError ? "skipped" : "failed";
     await conclude(
       w,
       state,
-      { runId, outcome: "failed", startedAt: now, endedAt: deps.now(), reason: message(e) },
+      { runId, outcome, startedAt: now, endedAt: deps.now(), reason: message(e) },
       deps,
     );
   }
@@ -517,6 +530,15 @@ export async function scheduleScans(watches: ScanWatch[], deps: Deps): Promise<v
   }
   due.sort((a, b) => (a.state.nextDue ?? 0) - (b.state.nextDue ?? 0));
   for (const { w, state } of due) {
+    // Quiet hours: nothing starts until the window ends.
+    const quietUntil = w.quiet ? quietEnd(w.quiet, now) : null;
+    if (quietUntil != null) {
+      state.nextDue = quietUntil;
+      await saveState(w.id, state).catch((e) =>
+        logEvent({ watch: w.name, event: "save-failed", message: message(e) }),
+      );
+      continue;
+    }
     if (l.launching.has(w.location) || deps.runningAt(w.location)) {
       l.queued.add(w.id);
       continue;

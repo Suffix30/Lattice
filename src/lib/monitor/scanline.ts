@@ -34,7 +34,10 @@ export function scanWhat(w: ScanWatchView): string {
         : w.location.replace(/^vbox:/, "VM · ");
   const targets =
     w.targets.length > 2 ? `${w.targets[0]} +${w.targets.length - 1}` : w.targets.join(", ");
-  return [ENGINE[w.engine], where, targets, every(w.everyMs)].join(" · ");
+  const parts = [ENGINE[w.engine], where, targets, every(w.everyMs)];
+  if (w.quiet) parts.push(`quiet ${w.quiet}`);
+  if (w.excluded) parts.push(`${w.excluded} left out`);
+  return parts.join(" · ");
 }
 
 /** The watch's state now, its last outcome and its next run, as one or two sentences. */

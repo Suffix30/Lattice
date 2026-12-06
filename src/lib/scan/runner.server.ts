@@ -46,7 +46,21 @@ const TIMEOUT: Record<Engine, number> = {
 };
 
 /** Why a scan ended, as far as the runner knows. */
-export type EndReason = "exited" | "timeout" | "stopped" | "preempted" | "interrupted";
+export type EndReason =
+  | "exited"
+  | "timeout"
+  | "stopped"
+  | "preempted"
+  | "interrupted"
+  /** The network interface the scan had to send from went away mid-scan. */
+  | "interface-down";
+
+/** A scan that needs a network interface (a VPN) was asked to start without it. */
+export class InterfaceDownError extends Error {}
+
+/** How often a required interface is looked at while a scan runs, and misses before stopping. */
+const IFACE_CHECK_MS = 15_000;
+const IFACE_MISSES = 2;
 
 /** What a watch learns when its scan ends. */
 export type JobEnd = {
@@ -321,6 +335,15 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   }
   if (input.engine === "builtin" && targets.length > 1)
     throw new Error("The built-in scanner takes one target per scan.");
+  // Only nmap takes an exclusion list, and only addresses and ranges.
+  const exclusions: string[] = [];
+  for (const text of input.exclude ?? []) {
+    if (input.engine !== "nmap") throw new Error("Only nmap takes an exclusion list.");
+    const parsed = parseTarget(text);
+    if (!parsed.ok || parsed.target.kind === "host")
+      throw new Error(`${text.slice(0, 80)}: leave out an address or a range.`);
+    if (!exclusions.includes(parsed.target.value)) exclusions.push(parsed.target.value);
+  }
 
   // A watch on a public target must be wholly inside the scope file, checked at every run.
   const blacklist = new Set(input.blacklist ?? []);
@@ -378,7 +401,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     const now = await locationDetail(sendsFrom.id, sendsFrom.sshUser, true);
     if (!now.ok) throw new Error(now.reason);
     if (!now.networks.some((n) => n.name === input.iface))
-      throw new Error(
+      throw new InterfaceDownError(
         `The network interface ${input.iface} isn't up on ${sendsFrom.label}, so the scan did not start.`,
       );
   }
@@ -406,6 +429,7 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     args = [...profile.args, "--stats-every", "3s", "-oX", "-"];
     if (targets.every((t) => t.kind !== "cidr")) args.push("-Pn");
     if (input.iface) args.push("-e", input.iface);
+    if (exclusions.length) args.push("--exclude", exclusions.join(","));
     // "--" ends nmap's options: nothing after it is read as a flag.
     args.push("--", ...targets.map((t) => t.value));
   } else {
@@ -516,6 +540,32 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
     job.endReason ??= "timeout";
     job.stop?.();
   }, timeLimit);
+
+  // A scan that must send from an interface (a VPN) is stopped if it goes away, so it never
+  // carries on over the ordinary connection.
+  if (input.iface) {
+    let misses = 0;
+    const watcher = setInterval(() => {
+      if (job.state !== "running") {
+        clearInterval(watcher);
+        return;
+      }
+      void locationDetail(sendsFrom.id, sendsFrom.sshUser, true)
+        .then((now) => {
+          // A check that couldn't be made says nothing about the interface.
+          if (!now.ok || job.state !== "running") return;
+          misses = now.networks.some((n) => n.name === input.iface) ? 0 : misses + 1;
+          if (misses < IFACE_MISSES) return;
+          clearInterval(watcher);
+          job.error = `The network interface ${input.iface} went down during the scan, so it was stopped.`;
+          logLine(job, job.error);
+          job.endReason ??= "interface-down";
+          void job.stop?.();
+        })
+        .catch(() => undefined);
+    }, IFACE_CHECK_MS);
+    watcher.unref?.();
+  }
 
   proc.child.stdout?.on(
     "data",

@@ -251,16 +251,19 @@ export async function readLines<T = unknown>(path: string): Promise<T[]> {
   return out;
 }
 
+/** Move a log that has grown past `max` bytes aside (one copy kept), so it starts over small. */
+export async function rotateIfLarge(path: string, max: number): Promise<void> {
+  const size = await stat(path)
+    .then((s) => s.size)
+    .catch(() => 0);
+  if (size > max) await enqueue(() => renameWithRetry(path, `${path}.1`).catch(() => undefined));
+}
+
 /** The general log: errors and notable events, one JSON line each, with a size limit. */
 export async function logEvent(entry: Record<string, unknown>): Promise<void> {
   const path = logPath();
   try {
-    const size = await stat(path)
-      .then((s) => s.size)
-      .catch(() => 0);
-    if (size > LOG_MAX) {
-      await enqueue(() => renameWithRetry(path, `${path}.1`).catch(() => undefined));
-    }
+    await rotateIfLarge(path, LOG_MAX);
     await appendLine(path, { at: new Date().toISOString(), ...entry });
   } catch {
     /* logging must never break the monitor */

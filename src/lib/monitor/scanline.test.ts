@@ -35,6 +35,12 @@ describe("scan watch lines", () => {
     expect(every(6 * 3_600_000)).toBe("every 6 hours");
   });
 
+  it("mentions quiet hours and what is left out", () => {
+    expect(scanWhat(view({ quiet: "22:00-07:00", excluded: 2 }))).toBe(
+      "nmap · This PC · 127.0.0.1 · every 30 minutes · quiet 22:00-07:00 · 2 left out",
+    );
+  });
+
   it("says what it is doing, how the last run ended, and when it runs next", () => {
     expect(scanLine(view(), t, 0)).toBe("No run yet. Runs at the next check.");
     expect(scanLine(view({}, { state: "running", runningSince: 5 }), t, 0)).toBe(

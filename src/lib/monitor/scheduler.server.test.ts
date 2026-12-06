@@ -12,7 +12,7 @@ import {
   type Deps,
   type Stray,
 } from "@/lib/monitor/scheduler.server";
-import type { JobEnd, LaunchOpts } from "@/lib/scan/runner.server";
+import { InterfaceDownError, type JobEnd, type LaunchOpts } from "@/lib/scan/runner.server";
 import type { LaunchInput } from "@/lib/scan/schema";
 import type { JobView } from "@/lib/scan/types";
 
@@ -125,6 +125,65 @@ afterEach(async () => {
 });
 
 describe("scan watch scheduler", () => {
+  it("holds a run that falls due in quiet hours until the window ends", async () => {
+    const w = watch({ quietHours: "00:00-23:59" });
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(0);
+    const state = await loadState(w.id);
+    expect(state.nextDue).toBeGreaterThan(clock);
+    expect(state.last).toBeUndefined();
+    // Once the window is over, the run goes.
+    clock = state.nextDue! + 1;
+    await scheduleScans([w], deps());
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops a scan whose interface went down and goes again at once", async () => {
+    const w = watch({ interface: "tun9" });
+    await scheduleScans([w], deps());
+    end(0, {
+      state: "stopped",
+      reason: "interface-down",
+      exitCode: null,
+      error: "The network interface tun9 went down during the scan, so it was stopped.",
+    });
+    await flush();
+    const state = await loadState(w.id);
+    expect(state.last).toMatchObject({
+      outcome: "interrupted",
+      reason: expect.stringContaining("tun9"),
+    });
+    expect(state.failStreak).toBe(0);
+    expect(state.nextDue).toBe(clock);
+  });
+
+  it("skips, without backing off, a run whose interface isn't up, and says so once", async () => {
+    const w = watch({ interface: "tun9" });
+    const down = deps({
+      launch: async () => {
+        throw new InterfaceDownError(
+          "The network interface tun9 isn't up, so the scan did not start.",
+        );
+      },
+    });
+    await scheduleScans([w], down);
+    let state = await loadState(w.id);
+    expect(state.last).toMatchObject({ outcome: "skipped" });
+    expect(state.failStreak).toBe(0);
+    expect(alerts).toHaveLength(1);
+    clock = state.nextDue! + 1;
+    await scheduleScans([w], down);
+    state = await loadState(w.id);
+    expect(state.last?.outcome).toBe("skipped");
+    expect(alerts).toHaveLength(1);
+  });
+
+  it("gives nmap the addresses to leave out", async () => {
+    const w = watch({ exclude: ["127.0.0.5", "127.0.1.0/24", "127.0.0.5"] });
+    await scheduleScans([w], deps());
+    expect(calls[0].input.exclude).toEqual(["127.0.0.5", "127.0.1.0/24"]);
+  });
+
   it("runs a new watch at once, then times the next run from the end of the last", async () => {
     const w = watch({
       targets: ["127.0.0.1", "127.0.0.2"],

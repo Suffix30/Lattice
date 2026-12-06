@@ -53,6 +53,8 @@ export const launchSchema = z.object({
     .optional(),
   /** For This PC on Windows: the WSL distro a Linux-only tool runs through. */
   via: z.string().regex(DISTRO).optional(),
+  /** Addresses and ranges nmap leaves out (`--exclude`). */
+  exclude: z.array(targetText).max(200).optional(),
   /** Network interface nmap must send from (`-e`). */
   iface: z.string().regex(INTERFACE).optional(),
 });

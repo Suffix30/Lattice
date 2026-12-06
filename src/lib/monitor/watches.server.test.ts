@@ -18,9 +18,10 @@ import {
   totalUnread,
   watchChanges,
   watchId,
+  watchRunLog,
   watchRuns,
 } from "@/lib/monitor/watches.server";
-import { webhookPath } from "@/lib/monitor/disk.server";
+import { appendLine, pathFor, webhookPath } from "@/lib/monitor/disk.server";
 import { readFile } from "node:fs/promises";
 import { maskUrl } from "@/lib/monitor/webhook";
 
@@ -539,6 +540,63 @@ describe("the webhook settings", () => {
       setWebhook({ url: "not an address", kind: "auto", names: false, digest: false }),
     ).rejects.toThrow();
     expect((await monitorView(true)).webhook.stored).toBeNull();
+  });
+});
+
+describe("a scan watch's run log", () => {
+  it("lists the scans that ended, newest first, with why one did not complete", async () => {
+    process.env.LATTICE_WATCHES = JSON.stringify([
+      {
+        name: "Lab",
+        source: {
+          kind: "scan",
+          location: "local",
+          engine: "nmap",
+          targets: ["127.0.0.1"],
+          every: "1h",
+          quietHours: "22:00-07:00",
+          exclude: ["127.0.0.9"],
+        },
+      },
+    ]);
+    restart();
+    const view = await monitorView(true);
+    const w = view.scans[0];
+    expect(w).toMatchObject({ quiet: "22:00-07:00", excluded: 1 });
+    const file = pathFor("attempts", w.id);
+    await appendLine(file, { at: 1, event: "launch", runId: "a" });
+    await appendLine(file, {
+      at: 2,
+      event: "end",
+      runId: "a",
+      outcome: "complete",
+      startedAt: 1,
+      endedAt: 2,
+      hosts: 1,
+      ports: 6,
+    });
+    await appendLine(file, {
+      at: 4,
+      event: "end",
+      runId: "b",
+      outcome: "interrupted",
+      startedAt: 3,
+      endedAt: 4,
+      reason: "The network interface tun0 went down during the scan, so it was stopped.",
+    });
+    await appendLine(file, { at: 5, event: "end", runId: "c", outcome: "something-new" });
+    const log = await watchRunLog(w.id);
+    expect(log.map((e) => e.runId)).toEqual(["b", "a"]);
+    expect(log[0]).toMatchObject({
+      outcome: "interrupted",
+      reason: expect.stringContaining("tun0"),
+    });
+    expect(log[1]).toMatchObject({ outcome: "complete", hosts: 1, ports: 6 });
+  });
+
+  it("is only for scan watches", async () => {
+    const view = await monitorView(true);
+    await expect(watchRunLog(view.watches[0].id)).rejects.toThrow(/scan watch/);
   });
 });
 

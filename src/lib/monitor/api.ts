@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { InboxItem } from "@/lib/monitor/inbox";
 import type {
   MonitorView,
+  LogEntry,
   RunRecord,
   RunText,
   WatchTimeline,
@@ -33,6 +34,13 @@ export const getWatchRuns = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<RunRecord[]> => {
     const { watchRuns } = await import("@/lib/monitor/watches.server");
     return watchRuns(data.watch);
+  });
+
+export const getRunLog = createServerFn({ method: "POST" })
+  .validator(watchSchema)
+  .handler(async ({ data }): Promise<LogEntry[]> => {
+    const { watchRunLog } = await import("@/lib/monitor/watches.server");
+    return watchRunLog(data.watch);
   });
 
 export const getRunText = createServerFn({ method: "POST" })

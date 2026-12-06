@@ -165,6 +165,23 @@ describe("launch re-checks everything a request would", () => {
     expect(run.args.slice(-3)).toEqual(["--", "127.0.0.1", "127.0.0.2"]);
   });
 
+  it("gives nmap its exclusions before the targets, and refuses them for other engines", async () => {
+    await launch(
+      { ...base, location: "local", exclude: ["127.0.0.9", "127.0.5.0/24", "127.0.0.9"] },
+      { origin: "watch", watchId: WATCH },
+    );
+    const run = launched.at(-1)!;
+    const at = run.args.indexOf("--exclude");
+    expect(run.args[at + 1]).toBe("127.0.0.9,127.0.5.0/24");
+    expect(at).toBeLessThan(run.args.indexOf("--"));
+    await expect(
+      launch({ ...base, engine: "builtin", exclude: ["127.0.0.9"] }, { origin: "hand" }),
+    ).rejects.toThrow(/Only nmap/);
+    await expect(launch({ ...base, exclude: ["example.com"] }, { origin: "hand" })).rejects.toThrow(
+      /address or a range/,
+    );
+  });
+
   it("still asks a person to confirm permission", async () => {
     await expect(
       startJob({ location: "local", engine: "nmap", target: "127.0.0.1", authorized: false }),

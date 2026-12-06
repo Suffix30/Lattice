@@ -307,6 +307,10 @@ export type ScanWatchView = {
   ports: number;
   pending: number;
   unread: number;
+  /** Quiet hours as written, when the watch has them. */
+  quiet?: string;
+  /** How many addresses and ranges nmap leaves out. */
+  excluded?: number;
 };
 
 /** The webhook as the page sees it: never the address itself, only a masked form. */
@@ -822,6 +826,8 @@ export async function monitorView(ticking: boolean): Promise<MonitorView> {
         ports: file?.last?.ports ?? 0,
         pending: file?.outbox.length ?? 0,
         unread: unreadCount(file?.changes),
+        quiet: w.quietText,
+        excluded: w.exclude.length || undefined,
       });
     }
   }
@@ -958,6 +964,53 @@ export async function watchRuns(id: string, limit = 100): Promise<RunRecord[]> {
     .filter((r) => r && typeof r.key === "string")
     .reverse()
     .slice(0, limit);
+}
+
+/** One line of a scan watch's run log: a scan that ended, and how. */
+export type LogEntry = {
+  runId: string;
+  outcome: string;
+  startedAt: number;
+  endedAt: number;
+  reason?: string;
+  hosts?: number;
+  ports?: number;
+};
+
+const OUTCOMES = new Set([
+  "complete",
+  "empty",
+  "timed-out",
+  "interrupted",
+  "preempted",
+  "failed",
+  "skipped",
+]);
+
+/**
+ * Every run a scan watch has ended, newest first: when, how it ended and why, what it found.
+ * Read from the watch's attempts file (the newest few days; older ones are rotated out).
+ */
+export async function watchRunLog(id: string, limit = 100): Promise<LogEntry[]> {
+  await ensureConfig();
+  if (known(id).kind !== "scan") throw new Error("Only a scan watch has a run log.");
+  const all = await readLines<Record<string, unknown>>(pathFor("attempts", id));
+  const out: LogEntry[] = [];
+  for (const e of all) {
+    if (!e || e.event !== "end" || typeof e.outcome !== "string" || !OUTCOMES.has(e.outcome))
+      continue;
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+    out.push({
+      runId: typeof e.runId === "string" ? e.runId.slice(0, 40) : "",
+      outcome: e.outcome,
+      startedAt: num(e.startedAt) ?? num(e.at) ?? 0,
+      endedAt: num(e.endedAt) ?? num(e.at) ?? 0,
+      reason: typeof e.reason === "string" ? e.reason.slice(0, 300) : undefined,
+      hosts: num(e.hosts),
+      ports: num(e.ports),
+    });
+  }
+  return out.reverse().slice(0, limit);
 }
 
 export type RunText = { text: string; truncated: boolean };

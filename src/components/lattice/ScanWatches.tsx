@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { getWatchRuns } from "@/lib/monitor/api";
+import { getRunLog, getWatchRuns } from "@/lib/monitor/api";
 import { ChangeList, UnreadBadge } from "@/components/lattice/ChangeList";
 import { scanLine, scanTrouble, scanWhat } from "@/lib/monitor/scanline";
 import { summaryParts } from "@/lib/monitor/webhook";
-import type { RunRecord, ScanWatchView } from "@/lib/monitor/watches.server";
+import type { LogEntry, RunRecord, ScanWatchView } from "@/lib/monitor/watches.server";
 
 const clock = (ms: number) =>
   new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -19,6 +19,71 @@ function runLine(run: RunRecord): string {
   if (run.baseline) return "Baseline";
   const parts = summaryParts(run.tally);
   return parts.length ? parts.join(" · ") : "No changes";
+}
+
+const OUTCOME_WORDS: Record<string, string> = {
+  complete: "complete",
+  empty: "complete, nothing found",
+  "timed-out": "hit its time limit",
+  interrupted: "interrupted",
+  preempted: "stopped for a scan started by hand",
+  failed: "failed",
+  skipped: "skipped",
+};
+
+function logLine(e: LogEntry): string {
+  const found =
+    e.hosts != null || e.ports != null ? ` · ${e.hosts ?? 0} hosts, ${e.ports ?? 0} ports` : "";
+  const secs = Math.max(0, Math.round((e.endedAt - e.startedAt) / 1000));
+  const took = secs >= 60 ? `${Math.round(secs / 60)} min` : `${secs} s`;
+  return `${OUTCOME_WORDS[e.outcome] ?? e.outcome} · ${took}${found}`;
+}
+
+/** Every scan this watch has ended, newest first, with why when it didn't complete. */
+function RunLog({ watch }: { watch: string }) {
+  const [entries, setEntries] = useState<LogEntry[] | null>(null);
+  const [shown, setShown] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  function toggle() {
+    const next = !shown;
+    setShown(next);
+    if (next) {
+      setProblem(null);
+      void getRunLog({ data: { watch } })
+        .then(setEntries)
+        .catch((e) => setProblem(e instanceof Error ? e.message : "Couldn't read the run log."));
+    }
+  }
+
+  return (
+    <div className="grid gap-1">
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={shown}
+        className="justify-self-start text-muted underline-offset-2 hover:underline"
+      >
+        {shown ? "Hide" : "Show"} the run log
+      </button>
+      {shown && problem && <p className="text-pretty text-muted">{problem}</p>}
+      {shown && !problem && entries && entries.length === 0 && (
+        <p className="text-pretty text-muted">No scan has ended yet.</p>
+      )}
+      {shown && entries && entries.length > 0 && (
+        <ul className="grid" aria-label="Run log">
+          {entries.slice(0, 40).map((e, i) => (
+            <li key={`${e.runId}-${i}`} className="grid px-1 py-1">
+              <span className="truncate text-sm text-fg">
+                {stamp(e.endedAt)} · {logLine(e)}
+              </span>
+              {e.reason && <span className="text-pretty text-muted">{e.reason}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 const DOT = { running: "#7aa7ff", queued: "#f5c26b", ok: "#5ee6a0", trouble: "#ff6b6b" };
@@ -94,6 +159,7 @@ export function ScanWatches({
             {open === w.id && (
               <div className="grid gap-2 border-t border-line px-3 py-2">
                 <ChangeList watch={w.id} onChanged={onChanged} />
+                <RunLog watch={w.id} />
                 {runs.length === 0 ? (
                   <p className="text-pretty text-muted">No complete runs yet.</p>
                 ) : (

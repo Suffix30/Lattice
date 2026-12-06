@@ -21,6 +21,7 @@ import {
   sshUser,
   targetText,
 } from "@/lib/scan/schema";
+import { parseQuiet, type Quiet } from "@/lib/monitor/quiet";
 import { MIN_PREFIX, parseTarget } from "@/lib/scan/target";
 import type { Engine } from "@/lib/scan/types";
 
@@ -50,6 +51,12 @@ export type ScanWatch = {
   startVm: boolean;
   /** The network interface that must be up at run start; nmap sends from it (`-e`). */
   iface?: string;
+  /** Addresses and ranges nmap leaves out of the scan (`--exclude`). */
+  exclude: string[];
+  /** A window of the day (the computer's time) in which no scan of this watch starts. */
+  quiet?: Quiet;
+  /** The window as it was written, to show back. */
+  quietText?: string;
 };
 
 const MINUTE = 60_000;
@@ -112,6 +119,8 @@ const scanSource = z
       .optional(),
     startVm: z.boolean().optional(),
     interface: z.string().regex(INTERFACE).optional(),
+    exclude: z.array(targetText).max(200).optional(),
+    quietHours: z.string().max(20).optional(),
   })
   .strict()
   .superRefine((s, ctx) => {
@@ -159,6 +168,17 @@ const scanSource = z
     if (kind !== "local" && s.via) say("Only a This PC watch runs through another distro.", "via");
     if (s.engine !== "bbot" && s.blacklist?.length)
       say("Only BBOT takes a blacklist.", "blacklist");
+    if (s.exclude?.length) {
+      if (s.engine !== "nmap") say("Only nmap takes an exclusion list.", "exclude");
+      s.exclude.forEach((text, i) => {
+        const parsed = parseTarget(text);
+        if (!parsed.ok) return say(parsed.error, `exclude.${i}`);
+        if (parsed.target.kind === "host")
+          say("Leave out addresses or ranges, not names.", `exclude.${i}`);
+      });
+    }
+    if (s.quietHours != null && !parseQuiet(s.quietHours))
+      say('Write quiet hours as "22:00-07:00", in this computer\'s time.', "quietHours");
   });
 
 const watchItem = z.preprocess(
@@ -273,6 +293,9 @@ export function parseWatches(list: unknown): ParsedWatches {
       blacklist: source.blacklist ?? [],
       startVm: source.startVm ?? false,
       iface: source.interface,
+      exclude: [...new Set((source.exclude ?? []).map((t) => t.trim().toLowerCase()))],
+      quiet: source.quietHours ? (parseQuiet(source.quietHours) ?? undefined) : undefined,
+      quietText: source.quietHours?.trim() || undefined,
     });
   });
   return out;
