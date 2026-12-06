@@ -196,6 +196,7 @@ describe("the scan switch", () => {
     try {
       expect(() => call("startScan")).toThrow(SCAN_OFF);
       expect(() => call("tailFile")).toThrow(SCAN_OFF);
+      expect(() => call("listRecent")).toThrow(SCAN_OFF);
       expect(call("getMonitor")).toBe(PASSED);
     } finally {
       delete process.env.LATTICE_SCAN;
