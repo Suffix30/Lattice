@@ -56,7 +56,7 @@ import {
   type WebhookConfig,
   type WebhookKind,
 } from "@/lib/monitor/webhook";
-import { bbotLineDrawn } from "@/lib/graph/bbot";
+import { bbotKeepLine } from "@/lib/graph/bbot";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 import { readFile } from "node:fs/promises";
 import { parseWatches, watchId, type FolderWatch, type ScanWatch } from "@/lib/monitor/config";
@@ -1032,13 +1032,14 @@ export async function runText(id: string, key: string, maxChars = 32_000_000): P
     for (const line of lines) {
       if (!line) continue;
       const scanLine = /^\{\s*"type"\s*:\s*"SCAN"/i.test(line);
-      if (!scanLine && !bbotLineDrawn(line)) continue;
-      if (size + line.length + 1 > maxChars) {
+      const kept = scanLine ? line : bbotKeepLine(line);
+      if (kept === null) continue;
+      if (size + kept.length + 1 > maxChars) {
         truncated = true;
         return;
       }
-      out.push(line);
-      size += line.length + 1;
+      out.push(kept);
+      size += kept.length + 1;
     }
   };
   if (w.kind === "scan") {

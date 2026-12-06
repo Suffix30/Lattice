@@ -16,7 +16,7 @@ import {
   startLocation,
   type Proc,
 } from "@/lib/scan/locations.server";
-import { bbotLineDrawn } from "@/lib/graph/bbot";
+import { bbotKeepLine } from "@/lib/graph/bbot";
 import { randomBytes } from "node:crypto";
 import { MIN_PREFIX, parseTarget, type Target } from "@/lib/scan/target";
 import { launchSchema, type LaunchInput } from "@/lib/scan/schema";
@@ -821,11 +821,13 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
       }
       if (t.startsWith("{")) {
         job.events += 1;
-        // HTTP responses and the like are never drawn and are most of a web scan's bytes.
-        // BBOT's SCAN lines are kept: the last one says whether the scan finished.
-        if (input.engine === "bbot" && !bbotLineDrawn(t) && !/^\{\s*"type"\s*:\s*"SCAN"/.test(t))
-          return;
-        append(job, `${t}\n`);
+        // HTTP responses and the like are never drawn and are most of a web scan's bytes:
+        // only the address, title and status code of each are kept. BBOT's SCAN lines are
+        // kept whole: the last one says whether the scan finished.
+        let kept: string | null = t;
+        if (input.engine === "bbot" && !/^\{\s*"type"\s*:\s*"SCAN"/.test(t)) kept = bbotKeepLine(t);
+        if (kept === null) return;
+        append(job, `${kept}\n`);
         if (input.engine === "bbot") {
           const type = t.match(/"type":\s*"([A-Z_]+)"/)?.[1];
           const data = t.match(/"data":\s*"([^"]{1,120})"/)?.[1];

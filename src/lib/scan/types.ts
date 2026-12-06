@@ -83,6 +83,18 @@ export const NMAP_PROFILES = {
     label: "Services (top 200 + versions)",
     args: ["-T4", "-sV", "--version-light", "--top-ports", "200"],
   },
+  certs: {
+    label: "Certificates and page titles (services + ssl-cert, http-title)",
+    args: [
+      "-T4",
+      "-sV",
+      "--version-light",
+      "--top-ports",
+      "200",
+      "--script",
+      "ssl-cert,http-title",
+    ],
+  },
 } as const;
 export type NmapProfile = keyof typeof NMAP_PROFILES;
 

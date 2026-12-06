@@ -2,7 +2,8 @@ import type { Fact, GraphLink, GraphNode } from "@/lib/graph/types";
 import { isPortNumber, type ParseResult } from "@/lib/graph/bbot";
 import { isPrivate } from "@/lib/scan/target";
 import { parseXml, XmlElement, type XmlDocument } from "@/lib/graph/xml";
-import { nseFinding, type NseFinding } from "@/lib/graph/nsefinding";
+import { cveLine, nseFindingOf, type NseFinding } from "@/lib/graph/nsefinding";
+import { certDay, certExpiry, readCert } from "@/lib/graph/certs";
 
 /**
  * Most nodes drawn, the same as for BBOT. Past this, the open ports that don't fit are
@@ -83,7 +84,9 @@ export function readNmapXml(raw: string): NmapRun {
 export function upHosts(run: XmlElement): { host: XmlElement; ip: string; names: string[] }[] {
   const out: { host: XmlElement; ip: string; names: string[] }[] = [];
   for (const host of children(run, "host")) {
-    if ((attr(child(host, "status"), "state") || "unknown") !== "up") continue;
+    // masscan writes hosts it saw answer and no <status>; nmap always says up or down.
+    const status = child(host, "status");
+    if ((status ? attr(status, "state") || "unknown" : "up") !== "up") continue;
     const addresses = children(host, "address");
     const ip =
       attr(
@@ -141,11 +144,25 @@ export function parseNmap(raw: string): ParseResult {
     return nodes.get(node.id)!;
   };
 
-  let hostsUp = 0;
-  let portsOpen = 0;
+  const upAddresses = new Set<string>();
+  const openPortIds = new Set<string>();
+  // masscan reports a page title as a service of its own, in a separate <host> element.
+  const bannerTitles = new Map<string, string>();
+  for (const { host, ip } of upHosts(run)) {
+    for (const { port, portId, proto } of openPorts(host)) {
+      const service = child(port, "service");
+      if (attr(service, "name") === "title" && attr(service, "banner")) {
+        bannerTitles.set(`${ip.toLowerCase()}:${portId}/${proto}`, attr(service, "banner"));
+      }
+    }
+  }
+  // When the scan ran, to say whether a certificate had run out by then.
+  const startedAt = Number(run.getAttribute("start"));
+  const scanTime = Number.isFinite(startedAt) && startedAt > 0 ? startedAt * 1000 : Date.now();
+  const scanner = run.getAttribute("scanner") === "masscan" ? "masscan" : "nmap";
   const hostEls = children(run, "host");
   upHosts(run).forEach(({ host, ip, names }) => {
-    hostsUp += 1;
+    upAddresses.add(ip.toLowerCase());
     const macEl = children(host, "address").find((a) => attr(a, "addrtype") === "mac");
     const osMatch = children(child(host, "os"), "osmatch")[0];
     const facts: Fact[] = [];
@@ -161,7 +178,7 @@ export function parseNmap(raw: string): ParseResult {
     for (const script of children(child(host, "hostscript"), "script")) {
       const id = attr(script, "id");
       const output = attr(script, "output");
-      const found = nseFinding(id, output);
+      const found = nseFindingOf(script);
       if (found) hostFindings.push({ id, output, found });
       else pushFact(facts, scriptLabel(script), clip(output, 160));
     }
@@ -172,18 +189,22 @@ export function parseNmap(raw: string): ParseResult {
       output: string,
       found: NseFinding,
       where?: string,
+      label = id,
     ): GraphNode => ({
       id: nodeId,
-      label: clip(id, 42),
+      label: clip(label, 42),
       kind: "finding",
       zone: zoneOf(ip),
       role: found.role,
-      summary: clip(output, 280),
+      summary: clip(found.title ? `${found.title}. ${output}` : output, 280),
       facts: [
         { k: "Host", v: names[0] ? `${names[0]} (${ip})` : ip },
         { k: "Severity", v: found.severity },
         { k: "Script", v: id },
         ...(where ? [{ k: "Port", v: where }] : []),
+        ...(found.cves?.length ? [{ k: "CVEs", v: cveLine(found.cves) }] : []),
+        ...(found.score !== undefined ? [{ k: "Highest score", v: String(found.score) }] : []),
+        ...(found.exploit ? [{ k: "Public exploit", v: "listed by the script" }] : []),
         { k: "Source", v: "nmap NSE output, not verified by Lattice" },
       ],
       tags: ["nse", id.toLowerCase(), found.severity.toLowerCase()],
@@ -213,7 +234,7 @@ export function parseNmap(raw: string): ParseResult {
     }
 
     for (const { port, portId, proto, state: portState } of openPorts(host)) {
-      portsOpen += 1;
+      openPortIds.add(`${ip.toLowerCase()}:${portId}/${proto}`);
       const service = child(port, "service");
       const svcName = attr(service, "name");
       const product = attr(service, "product");
@@ -229,6 +250,9 @@ export function parseNmap(raw: string): ParseResult {
         .map((c) => c.textContent?.trim() || "")
         .filter(Boolean);
       pushFact(pFacts, "CPE", cpes.join(", "));
+      // masscan's banner grab, when it was asked for one.
+      const banner = attr(service, "banner");
+      if (banner && svcName !== "title") pushFact(pFacts, "Banner", clip(banner, 120));
 
       const portNodeId = `port:${ip.toLowerCase()}:${portId}/${proto}`;
       const techLabel = [product, version].filter(Boolean).join(" ");
@@ -274,12 +298,71 @@ export function parseNmap(raw: string): ParseResult {
         link(portNodeId, techId, "runs");
       }
 
-      let title = "";
+      let title = bannerTitles.get(`${ip.toLowerCase()}:${portId}/${proto}`) ?? "";
       for (const script of children(port, "script")) {
         const id = attr(script, "id");
         const output = attr(script, "output");
         if (id === "http-title") title = output;
-        const found = nseFinding(id, output);
+        const cert = readCert(script);
+        if (cert) {
+          const expiry = certExpiry(cert, scanTime);
+          pushFact(
+            portNode.facts,
+            "Certificate",
+            clip(
+              [cert.subject, cert.issuer && `issued by ${cert.issuer}`].filter(Boolean).join(" · "),
+              160,
+            ),
+          );
+          pushFact(
+            portNode.facts,
+            "Names",
+            clip([...cert.names, ...cert.wildcards].join(", "), 200),
+          );
+          if (cert.notAfter) {
+            const left = expiry
+              ? expiry.expired
+                ? ` · expired ${-expiry.days} days before this scan`
+                : ` · ${expiry.days} days left at the scan`
+              : "";
+            pushFact(portNode.facts, "Valid until", `${certDay(cert.notAfter)}${left}`);
+          }
+          const hostLabel = names[0] ? `${names[0]} (${ip})` : ip;
+          for (const name of cert.names) {
+            const dnsId = `dns:${name}`;
+            add(
+              {
+                id: dnsId,
+                label: clip(name, 42),
+                kind: "host",
+                zone: zoneOf(ip),
+                role: "Name in a certificate",
+                summary: `${name} is named in the certificate ${hostLabel} presented on ${portId}/${proto}. Lattice did not check that it resolves there.`,
+                facts: [{ k: "Source", v: "nmap ssl-cert output" }],
+                tags: ["certificate"],
+              },
+              TIER.host,
+            );
+            link(dnsId, hostId, "resolves");
+          }
+          if (expiry?.expired) {
+            const findingId = `finding:${ip.toLowerCase()}:${portId}/${proto}:ssl-cert-expired`;
+            add(
+              findingNode(
+                findingId,
+                "ssl-cert",
+                `The certificate on ${hostLabel} ${portId}/${proto} expired on ${certDay(cert.notAfter)}, ${-expiry.days} days before this scan.`,
+                { severity: "MEDIUM", role: "Expired certificate" },
+                `${portId}/${proto}`,
+                "Expired certificate",
+              ),
+              TIER.finding,
+            );
+            link(portNodeId, findingId, "flags");
+          }
+          continue;
+        }
+        const found = nseFindingOf(script);
         if (found) {
           const findingId = `finding:${ip.toLowerCase()}:${portId}/${proto}:${id}`;
           add(findingNode(findingId, id, output, found, `${portId}/${proto}`), TIER.finding);
@@ -390,6 +473,8 @@ export function parseNmap(raw: string): ParseResult {
     keptLinks.push({ source, target, label: l.label });
   }
 
+  const hostsUp = upAddresses.size;
+  const portsOpen = openPortIds.size;
   const findings = [...nodes.values()].filter((n) => n.kind === "finding").length;
   const noteParts = [
     `${hostsUp} ${hostsUp === 1 ? "host" : "hosts"} up`,
@@ -419,8 +504,8 @@ export function parseNmap(raw: string): ParseResult {
         }
       : undefined,
     graph: {
-      title: "nmap map",
-      kicker: [`nmap${version ? ` ${version}` : ""}`, started].filter(Boolean).join(" · "),
+      title: `${scanner} map`,
+      kicker: [`${scanner}${version ? ` ${version}` : ""}`, started].filter(Boolean).join(" · "),
       nodes: [...nodes.values()],
       links: keptLinks,
     },

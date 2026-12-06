@@ -1,0 +1,4 @@
+{"timestamp":"2026-01-01T00:00:00Z","url":"https://www.host.example","input":"www.host.example","title":"Example Home","scheme":"https","webserver":"nginx","content_type":"text/html","method":"GET","host":"192.0.2.10","host_ip":"192.0.2.10","path":"/","a":["192.0.2.10"],"tech":["Nginx","HSTS"],"status_code":200,"content_length":1256,"failed":false}
+{"timestamp":"2026-01-01T00:00:01Z","url":"https://www.host.example/login","input":"https://www.host.example/login","title":"Sign in","scheme":"https","webserver":"nginx","host":"192.0.2.10","host_ip":"192.0.2.10","path":"/login","a":["192.0.2.10"],"tech":["Nginx"],"status_code":200,"failed":false}
+{"timestamp":"2026-01-01T00:00:02Z","url":"http://app.host.example:8080","input":"app.host.example:8080","title":"Admin Console","scheme":"http","host":"198.51.100.7","a":["198.51.100.7"],"tech":["Apache HTTP Server"],"status_code":403,"failed":false}
+{"url":"http://down.host.example","input":"down.host.example","failed":true}

@@ -4,7 +4,9 @@
  * uses, so the server refuses exactly what the page would.
  */
 import { openPorts, readNmapXml, upHosts } from "@/lib/graph/nmap";
-import { isFindingScript, type RunFacts } from "@/lib/monitor/inventory";
+import type { RunFacts } from "@/lib/monitor/inventory";
+import { cveLine, nseFindingOf } from "@/lib/graph/nsefinding";
+import { certDay, certExpiry, readCert } from "@/lib/graph/certs";
 
 export type NmapFacts =
   | {
@@ -25,16 +27,38 @@ export function nmapFacts(xml: string, seeds: string[]): NmapFacts {
   const ports: RunFacts["ports"] = new Map();
   const extras: RunFacts["extras"] = new Map();
   let events = 0;
+  const startedAt = Number(run.getAttribute("start"));
+  const scanTime = Number.isFinite(startedAt) && startedAt > 0 ? startedAt * 1000 : Date.now();
+  const clip300 = (text: string) => {
+    const flat = text.replace(/\s+/g, " ").trim();
+    return flat.length > 300 ? `${flat.slice(0, 299)}…` : flat;
+  };
   const finding = (where: string, script: El) => {
     const id = (script.getAttribute("id") ?? "").trim();
     const output = (script.getAttribute("output") ?? "").trim();
-    if (!id || !isFindingScript(id, output)) return;
-    const flat = output.replace(/\s+/g, " ");
+    // A certificate that had run out by the time of the scan is a finding of its own.
+    const cert = readCert(script);
+    if (cert) {
+      if (certExpiry(cert, scanTime)?.expired) {
+        extras.set(`finding:nse:${where}|ssl-cert-expired`, {
+          kind: "finding",
+          label: `Expired certificate on ${where}`,
+          distance: 0,
+          severity: "MEDIUM",
+          detail: clip300(`Expired on ${certDay(cert.notAfter)}. Names: ${cert.names.join(", ")}`),
+        });
+      }
+      return;
+    }
+    const found = id ? nseFindingOf(script) : null;
+    if (!found) return;
+    const what = [found.title, cveLine(found.cves, 5)].filter(Boolean).join(" · ");
     extras.set(`finding:nse:${where}|${id.toLowerCase()}`, {
       kind: "finding",
       label: `${id} on ${where}`,
       distance: 0,
-      detail: flat.length > 300 ? `${flat.slice(0, 299)}…` : flat,
+      severity: found.severity,
+      detail: clip300(what ? `${what}. ${output}` : output),
     });
   };
   for (const { host, ip, names } of upHosts(run)) {

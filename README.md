@@ -1,6 +1,6 @@
 # Lattice
 
-Lattice turns network scan results into a map you can drag, search and read. It reads **BBOT** and **nmap** output, and it can run scans itself, from your computer, from a WSL distro, or from a VirtualBox VM, while you drive everything from one browser window.
+Lattice turns network scan results into a map you can drag, search and read. It reads **BBOT**, **nmap**, masscan, httpx, nuclei and naabu output, and it can run scans itself, from your computer, from a WSL distro, or from a VirtualBox VM, while you drive everything from one browser window.
 
 Everything stays on your computer. Lattice listens on `localhost` only and needs no account, and its fonts ship with it. Your scans, imports and host names never leave your machine. The graph and globe are fully offline, and the flat map's world view is too — it asks OpenFreeMap for street tiles only once you **zoom in** past country level yourself, for roads and buildings. The only other outbound requests are opt-in, one IP at a time: a single-IP lookup or **Locate my connection** to a geolocation service, and **Check exposure** to Shodan's free InternetDB. Bulk geolocation of a scan or an IP list is offline. If you set up the background monitor's **webhook** (below), Lattice also posts a short message about each finished run (or one digest a day, if you ask for that) to the address you gave it. Nothing else is sent.
 
@@ -48,9 +48,11 @@ Lattice opens on an empty map. Fill it in one of three ways:
 
 Click **Import**, then paste the file's contents or choose **Open file**. Lattice works out which format it is.
 
-- **BBOT** `output.json`: one JSON event per line, from BBOT's JSON output module. Discovery follows each event's parent. `FINDING` and `VULNERABILITY` events are both findings. Events more than one hop outside the target are left out so the map stays readable; findings are always kept.
-- **nmap XML** from `nmap -oX file.xml …`: every host that was up, with its open ports, the services and versions nmap identified, web servers (with page titles from `http-title`), and NSE script results. Scripts that report `VULNERABLE` become findings, with the host they were found on and a severity: from the script's risk factor when it gives one, from the highest CVSS score for `vulners`, otherwise HIGH (MEDIUM for "likely vulnerable"). A script that says `NOT VULNERABLE`, returns `false` or errored is kept as a fact on its port, not drawn as a finding. Host-wide results (`hostscript`) are drawn on the host. If a login shell on a WSL distro or VM prints something before nmap starts, that text goes to the scan log instead of breaking the result. A run that was cut short still draws the hosts it finished. Up to 6,000 nodes are drawn, as for BBOT; in a bigger run, the open ports that don't fit are listed on their hosts.
+- **BBOT** `output.json`: one JSON event per line, from BBOT's JSON output module. Discovery follows each event's parent. `FINDING` and `VULNERABILITY` events are both findings. Events more than one hop outside the target are left out so the map stays readable; findings are always kept. A web site's page titles, status codes and paths are kept on its node (**Title**, **Other titles**, **Status codes**, **Paths**), read from BBOT's HTTP responses and URLs, and a scan Lattice runs keeps that much of each response in its saved output. The **Title** is what the login-page check in **Worth a look** reads.
+- **nmap XML** from `nmap -oX file.xml …`: every host that was up, with its open ports, the services and versions nmap identified, web servers (with page titles from `http-title`), and NSE script results. Scripts that report `VULNERABLE` become findings, with the host they were found on and a severity: from the script's risk factor when it gives one, from the highest CVSS score for `vulners`, otherwise HIGH (MEDIUM for "likely vulnerable"). Where nmap wrote the result as tables (`vulners`, and the scripts that report with nmap's vulnerability library, such as `smb-vuln-ms17-010`), the CVE ids, their CVSS scores, the title and the risk are read from the tables rather than from the text: the finding lists its CVEs with their scores and says if the script lists a public exploit. A script that says `NOT VULNERABLE`, returns `false` or errored is kept as a fact on its port, not drawn as a finding. The **certificates and page titles** profile adds `ssl-cert`: a certificate's name, issuer and expiry go on its port, each name it covers (not wildcards) is drawn as a host linked to the address that presented it, and one that had run out by the time of the scan is a MEDIUM finding. The Changes monitor reads the same findings and severities. Host-wide results (`hostscript`) are drawn on the host. If a login shell on a WSL distro or VM prints something before nmap starts, that text goes to the scan log instead of breaking the result. A run that was cut short still draws the hosts it finished. Up to 6,000 nodes are drawn, as for BBOT; in a bigger run, the open ports that don't fit are listed on their hosts.
 - **Shodan / Censys exports** (JSON), or a generic `ip, latitude, longitude, port` CSV: internet-exposed hosts with their own coordinates, their ports, software and reported CVEs. These open straight on the **world map**, since they come with locations.
+- **masscan XML** (`masscan -oX`): read with the nmap reader. masscan writes one `<host>` per open port and no status, so repeated addresses are one host; a banner it grabbed is a fact on the port, and a title banner becomes the web site's title.
+- **httpx, nuclei and naabu JSON lines** (`httpx -json`, `nuclei -jsonl`, `naabu -json`), one record per line, a JSON array of them, or one record on its own. Each record becomes the BBOT events it describes, so it is drawn and compared like a BBOT run: httpx gives a host (and the addresses it resolved to), the open port, the web site with its title and status code, and its technologies, and a failed probe draws nothing; nuclei gives each result as a finding on the host and site it was found on, with its template, matcher and CVE ids, and a severity from `info` to `critical` (`info` and unrecognised ones are INFO); naabu gives the open ports on their addresses, with the name the scan was given for linked to the address.
 - **A plain list of names, `host:port` pairs and URLs**, one per line: the default output of subfinder, amass, naabu and httpx. Only the first word of each line is read (so `https://a.example.com [200]` works), `#` lines are skipped, and a text where fewer than four lines in five are one of these is turned away. Each line becomes a host, an open port or a web site, drawn like BBOT events with nothing known about how they relate. A list that is only IP addresses goes to the map below instead.
 - **A plain list of IP addresses** (one per line, optionally `ip:port` or `ip, port, name`): placed on the world map by the bundled offline database — no API key, nothing sent anywhere. Bring IPs from any source and map them.
 
@@ -93,7 +95,7 @@ A finished scan stays available for half an hour. After a page reload, opening *
 | Scanner | Needs | What it does |
 |---|---|---|
 | **Built-in** | Node.js on the machine it runs on | Pings the range, reads the neighbour (ARP) table, checks 34 common TCP ports, grabs SSH/FTP/mail banners, and reads web page titles and `Server` headers. Ranges up to /24. A host counts as up only if it answers ping or on a port, a single address included. |
-| **nmap** | nmap installed there | Runs nmap with XML output. **Quick** checks the top 100 ports; **Services** checks the top 200 and identifies versions. Ranges up to /16. |
+| **nmap** | nmap installed there | Runs nmap with XML output. **Quick** checks the top 100 ports; **Services** checks the top 200 and identifies versions. **Certificates and page titles** is Services plus the `ssl-cert` and `http-title` scripts, for the names certificates reveal and the titles the login-page check reads. Ranges up to /16. |
 | **BBOT** | BBOT installed there | Runs BBOT with a preset: **Subdomains**, **Web basics**, or both. Subdomain presets query public sources and take several minutes. BBOT's first run installs its module dependencies. |
 
 Installing the scanners:
@@ -194,7 +196,7 @@ Each watch keeps an **inventory** built straight from the scan's events (not fro
 
 - **host** (a name, or an address);
 - **open port**;
-- **finding**: BBOT `FINDING` and `VULNERABILITY` events, and nmap script results that report a problem (a script that says `NOT VULNERABLE`, or that errored, is not a finding). The same finding is the same finding when its severity or wording changes later;
+- **finding**: BBOT `FINDING` and `VULNERABILITY` events (nuclei results arrive as these), and nmap script results (and expired certificates) that report a problem (a script that says `NOT VULNERABLE`, or that errored, is not a finding). The same finding is the same finding when its severity or wording changes later;
 - **web origin**: a BBOT `URL` event folded to `scheme://host[:port]`, and an open port 80 or 443 (as `http://` or `https://`);
 - **technology**: BBOT `TECHNOLOGY` events, one per host and product.
 
@@ -282,7 +284,7 @@ A scan watch has Lattice start a scan on a timer, with no page and no terminal o
 | `location` | Where the scan runs: `local` (this computer), `wsl:<distro>`, or `vbox:<VM id>` as the Run panel shows them |
 | `engine` | `builtin`, `nmap` or `bbot` |
 | `targets` | One or more addresses, ranges or names (up to 32; the built-in scanner takes one). The same limits as Run scan: ranges up to /24 for the built-in scanner, /16 for nmap |
-| `profile` | nmap: `quick` or `services`. BBOT: `subdomain-enum`, `web-basic` or `both` |
+| `profile` | nmap: `quick`, `services` or `certs`. BBOT: `subdomain-enum`, `web-basic` or `both` |
 | `every` | How often: `"30m"`, `"6h"`, `"1d"`. At least 5 minutes (60 for BBOT), at most a month |
 | `timeLimit` | Optional. The run is stopped after this long. Default 20 minutes (built-in), 30 (nmap), 2 hours (BBOT); at most 24 hours |
 | `blacklist` | BBOT only: names BBOT must leave alone |
@@ -422,7 +424,7 @@ Drag the dividers between the panel, the map and the details to resize them; dou
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
-| `src/lib/graph/` | BBOT and nmap readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
+| `src/lib/graph/` | BBOT, nmap, httpx/nuclei/naabu and certificate readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
 | `src/lib/geo/` | Offline geolocation, the globe and world map, IP lookup and list import |
 | `src/lib/auth/` | The launch key in the page, and the check every server request passes |
 | `src/lib/monitor/` | Scan snapshots and the diff between runs, with findings and web origins, and the runs waiting for review; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |

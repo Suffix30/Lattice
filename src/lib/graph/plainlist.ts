@@ -31,7 +31,12 @@ function portOf(text: string): number | null {
   return n >= 1 && n <= 65535 ? n : null;
 }
 
-function hostKind(host: string): "ip" | "name" | null {
+/** Is this a host name (not an address): labels of letters, digits, hyphens and underscores. */
+export function isDnsName(text: string): boolean {
+  return NAME.test(text);
+}
+
+export function hostKind(host: string): "ip" | "name" | null {
   if (IPV4.test(host) || IPV6.test(host)) return "ip";
   return NAME.test(host) ? "name" : null;
 }

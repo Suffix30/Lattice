@@ -1,5 +1,7 @@
 import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/types";
 import { isList, listEvent, readList } from "@/lib/graph/plainlist";
+import { toolEvents } from "@/lib/graph/toolfeeds";
+import { pageOfLine, slimResponse, WebEvidence } from "@/lib/graph/webevidence";
 
 /** A BBOT output.json line. Only the fields Lattice draws are typed. */
 type BbotEvent = {
@@ -108,6 +110,16 @@ export function bbotLineDrawn(line: string): boolean {
 }
 
 /**
+ * What a scan's output file keeps of a BBOT line: the line itself when it is drawn, a small
+ * one with the address, title and status code for an HTTP response (the rest of it is most of
+ * a web scan's bytes), and null for everything else that is never drawn.
+ */
+export function bbotKeepLine(line: string): string | null {
+  if (bbotLineDrawn(line)) return line;
+  return /^\{\s*"type"\s*:\s*"HTTP_RESPONSE"/i.test(line) ? slimResponse(line) : null;
+}
+
+/**
  * BBOT events gathered a piece at a time, from a scan or a file that is still being written.
  * Only events Lattice draws are kept, so a long scan full of HTTP responses stays small.
  * `build()` draws everything gathered so far, the same way `parseBbot` draws a whole file.
@@ -119,6 +131,8 @@ export class BbotFeed {
   private distant = 0;
   /** A last line still being written: kept until its newline arrives. */
   private partial = "";
+  /** Page titles, status codes and paths seen on each site, for its node. */
+  private web = new WebEvidence();
   /** From the scan's own SCAN events: what it scanned and whether it has finished. */
   private scan: ScanInfo | undefined;
 
@@ -144,6 +158,10 @@ export class BbotFeed {
       const lead = line.match(LEAD_TYPE)?.[1]?.toUpperCase();
       if (lead && SKIP.has(lead)) {
         this.events += 1;
+        if (lead === "HTTP_RESPONSE") {
+          const page = pageOfLine(line);
+          if (page) this.web.add(page);
+        }
         if (lead === "SCAN") {
           try {
             const value = JSON.parse(line) as unknown;
@@ -156,7 +174,10 @@ export class BbotFeed {
       }
       try {
         const value = JSON.parse(line) as unknown;
-        if (isEvent(value)) this.add(value);
+        // httpx, nuclei and naabu lines stand for several BBOT events.
+        const tool = toolEvents(value);
+        if (tool) this.addAll(tool);
+        else if (isEvent(value)) this.add(value);
       } catch {
         /* skip bad lines */
       }
@@ -164,11 +185,18 @@ export class BbotFeed {
     return this.rows.length - before;
   }
 
+  /** The events one httpx, nuclei or naabu record stands for; a record with none still counts. */
+  private addAll(events: BbotEvent[]): void {
+    if (!events.length) this.events += 1;
+    for (const event of events) this.add(event);
+  }
+
   add(raw: BbotEvent): void {
     this.events += 1;
     const event = normalize(raw);
     const type = String(event.type ?? "").toUpperCase();
     if (type === "SCAN") this.noteScan(event);
+    if (type === "HTTP_RESPONSE" || type === "URL") this.noteWeb(event, type);
     if (!type || SKIP.has(type)) return;
     const distance = typeof event.scope_distance === "number" ? event.scope_distance : 0;
     if (!isFinding(type) && distance > 1) {
@@ -187,7 +215,7 @@ export class BbotFeed {
       return {
         ok: false,
         error:
-          "No BBOT events in that text. Use output.json from the json output module, or a list of names, host:port pairs or URLs, one per line.",
+          "No BBOT events in that text. Use output.json from the json output module, httpx, nuclei or naabu JSON lines, or a list of names, host:port pairs or URLs, one per line.",
       };
     }
     if (!this.rows.length) {
@@ -196,8 +224,23 @@ export class BbotFeed {
         error: "Those events have nothing to draw. Hosts, ports, and findings are kept.",
       };
     }
-    const drawn = draw(this.rows, this.events, this.distant);
+    const drawn = draw(this.rows, this.events, this.distant, this.web);
     return this.scan ? { ...drawn, scan: this.scan } : drawn;
+  }
+
+  /** What a page said about itself, kept for the site's node. */
+  private noteWeb(event: BbotEvent, type: string): void {
+    const data = objectData(event);
+    const url = typeof data?.url === "string" ? data.url : textData(event);
+    if (!url) return;
+    const code = Number(
+      data?.status_code ?? (event.tags ?? []).join(" ").match(/\bstatus-(\d{3})\b/)?.[1],
+    );
+    const title = typeof data?.title === "string" ? data.title : undefined;
+    // A bare URL event says only where a page is; one with a status or title says more.
+    if (type === "URL" || title || code) {
+      this.web.add({ url, title, status: Number.isFinite(code) ? code : undefined });
+    }
   }
 
   /** BBOT writes a SCAN event when a scan starts and another, with its status, at the end. */
@@ -293,7 +336,7 @@ function withImpliedHosts(parsed: Parsed[]): Parsed[] {
   return out;
 }
 
-function draw(rows: Parsed[], events: number, distant: number): ParseOk {
+function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence): ParseOk {
   let parsed = withImpliedHosts(rows);
 
   // Too many to draw one by one (a port scan over whole address ranges): show each open
@@ -359,6 +402,10 @@ function draw(rows: Parsed[], events: number, distant: number): ParseOk {
     }
     if (nodes.size >= MAX_NODES && !keptKeys.has(row.key)) continue;
     nodes.set(nodeId, toNode(nodeId, row));
+  }
+  // What the pages of a site said about themselves goes on the site's node.
+  for (const node of nodes.values()) {
+    if (node.id.startsWith("web:")) node.facts.push(...web.facts(node.id.slice(4)));
   }
   // Whatever hung off a folded port (a web server on it, say) hangs off its host instead.
   for (const [id, hostKey] of portAlias) if (!alias.has(id)) alias.set(id, hostKey);
@@ -459,8 +506,8 @@ function collect(text: string): BbotEvent[] {
   if (text.startsWith("[") || text.startsWith("{")) {
     try {
       const value = JSON.parse(text) as unknown;
-      if (Array.isArray(value)) return value.filter(isEvent);
-      if (isEvent(value)) return [value];
+      if (Array.isArray(value)) return value.flatMap(eventsOf);
+      if (!Array.isArray(value) && eventsOf(value).length) return eventsOf(value);
       if (
         value &&
         typeof value === "object" &&
@@ -477,13 +524,19 @@ function collect(text: string): BbotEvent[] {
     const trimmed = row.trim();
     if (!trimmed || trimmed[0] !== "{") continue;
     try {
-      const value = JSON.parse(trimmed) as unknown;
-      if (isEvent(value)) out.push(value);
+      out.push(...eventsOf(JSON.parse(trimmed) as unknown));
     } catch {
       /* skip bad lines */
     }
   }
   return out;
+}
+
+/** A parsed JSON value as BBOT events: itself, or what an httpx, nuclei or naabu record stands for. */
+function eventsOf(value: unknown): BbotEvent[] {
+  const tool = toolEvents(value);
+  if (tool) return tool;
+  return isEvent(value) ? [value] : [];
 }
 
 function isEvent(value: unknown): value is BbotEvent {
@@ -617,6 +670,8 @@ function toNode(id: string, row: Parsed): GraphNode {
     push("Severity", row.payload.severity);
     push("Confidence", row.payload.confidence);
     push("URL", row.payload.url);
+    push("Template", row.payload.template);
+    push("Matcher", row.payload.matcher);
     const cves = row.payload.cves;
     if (Array.isArray(cves) && cves.length) push("CVEs", cves.join(", "));
   }
