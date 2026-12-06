@@ -31,9 +31,19 @@ npm run build
 npm start
 ```
 
-`npm start` also serves on `http://localhost:8137` and prints the same kind of address. The built server also starts the [background monitor](docs/watches.md#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open. To use another port, set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`). The default is not 8080 because Burp Suite's proxy listens there. Lattice listens on `127.0.0.1` only: a `HOST` that names any other address is ignored, with a line saying so. Only `LATTICE_ALLOW_NETWORK=1` lets it listen beyond the loopback address (for a container that must bind its own address), and then it says so at start-up; its own checks still refuse any request that does not come from this computer, name `localhost` and carry the launch key.
+- **Address:** `npm start` also serves on `http://localhost:8137` and prints the same kind of address.
+- **Background monitor:** the built server starts the [background monitor](docs/watches.md#watching-a-folder-the-background-monitor) at boot, so a watch keeps working with no page open.
+- **Another port:** set `PORT` (`PORT=8090 npm start`, or in PowerShell `$env:PORT=8090; npm start`). The default is not 8080 because Burp Suite's proxy listens there.
+- **Local only:** Lattice listens on `127.0.0.1` only. A `HOST` that names any other address is ignored, with a line saying so.
+- **Containers:** only `LATTICE_ALLOW_NETWORK=1` lets it listen beyond the loopback address (for a container that must bind its own address), and then it says so at start-up. Its own checks still refuse any request that does not come from this computer, name `localhost` and carry the launch key.
 
-**Or download a release.** Each release on GitHub has a zip that is already built: it needs Node.js and nothing else (no `npm install`). Unzip it, open a terminal in the folder and run `node scripts/start.mjs`. Check the zip first against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, or in PowerShell `Get-FileHash lattice-*.zip` and compare). Before it is published, CI unpacks the zip and starts it with Node alone, through the same start-up checks as below.
+**Or download a release.** Each release on GitHub has a zip that is already built. It needs Node.js and nothing else (no `npm install`).
+
+1. Check the zip against `SHA256SUMS.txt` from the same release (`sha256sum -c SHA256SUMS.txt`, or in PowerShell `Get-FileHash lattice-*.zip` and compare).
+2. Unzip it and open a terminal in the folder.
+3. Run `node scripts/start.mjs`.
+
+Before a release is published, CI unpacks the zip and starts it with Node alone, through the same start-up checks as below.
 
 On Linux, run Lattice as your normal user, not as root.
 

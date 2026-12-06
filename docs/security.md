@@ -4,23 +4,115 @@
 
 ## The launch key
 
-Everything that starts, stops or reads a scan, and everything that reads the background monitor, needs Lattice's launch key. The key is made the first time Lattice starts (32 random bytes), kept in `launch.key` in Lattice's data folder, readable only by you, and reused after restarts. To use your own, set `LATTICE_KEY` (16 to 256 letters, digits, `-` or `_`).
+Everything that starts, stops or reads a scan, and everything that reads the background monitor, needs Lattice's launch key.
 
-Open the address Lattice prints and the page keeps the key in this browser and takes it out of the address bar. Without it, the page still works as a viewer: Import, the sample and the map all work, and **Run scan**, **Follow** and the watches say how to open the keyed address, with a box to paste the key (or the whole address) instead. A browser that loses the key (cleared site data, another browser) needs it again the same way.
+- **Where it comes from:** Lattice makes it the first time it starts (32 random bytes) and keeps it in `launch.key` in its data folder, readable only by you. It is reused after restarts.
+- **Using your own:** set `LATTICE_KEY` (16 to 256 letters, digits, `-` or `_`).
+- **In the browser:** open the address Lattice prints. The page keeps the key in this browser and takes it out of the address bar.
+- **Without the key:** the page still works as a viewer. Import, the sample and the map all work. **Run scan**, **Follow** and the watches say how to open the keyed address, with a box to paste the key (or the whole address) instead.
+- **Lost it?** A browser that loses the key (cleared site data, another browser) needs it again the same way.
 
-Every request to Lattice's server must come from this computer (`localhost`, `127.0.0.1` or `[::1]`), from Lattice's own page, carry the key, and send JSON. Anything else is refused, so another website, or another program on your network, can't start a scan even if it can reach the port.
+Every request to Lattice's server must:
 
-## Safety and privacy
+1. come from this computer (`localhost`, `127.0.0.1` or `[::1]`);
+2. come from Lattice's own page;
+3. carry the key;
+4. send JSON.
 
-- **Permission:** every scan needs the permission box ticked for its exact target, and Lattice warns you when a target is public.
-- **Who can start scans:** you, from a page on the computer running Lattice that has the [launch key](#the-launch-key); and Lattice itself, for the scan watches you wrote into `config.json`. Lattice doesn't listen on your network (unless you set `LATTICE_ALLOW_NETWORK=1`), and a request without the key, from another website, or to anything but `localhost` is refused. A scan watch on a public target also needs the [scope file](watches.md#scan-watches-lattice-runs-the-scans), and when Lattice was started with one, a scan you start by hand has to be inside it too. A scan you start by hand must also stay inside the set's [scope rules](bug-bounty.md#scans-stay-inside-it), when it has some; the server checks.
-- **Checked again at every run:** a scan watch's target, location, scanner and profile go through the same checks as a scan you start by hand, again each time it runs, so an edited or damaged `config.json` can't slip anything through (a target that starts with `-` never reaches a scanner).
-- **Time limits:** one scan per location at a time. The built-in scanner stops after 20 minutes, nmap after 30 and BBOT after 2 hours, unless a watch sets its own limit. The limit is also enforced at the location.
-- **Turning scanning off:** start Lattice with `LATTICE_SCAN=off` to disable Run scan and scan watches entirely (and Follow's file reads, its **Recent scans** list, **Find the real servers** and the takeover check) and keep only Import. `LATTICE_MONITOR=off` stops the background monitor, folder and scan watches alike. `LATTICE_AI=off` turns off the [AI connection](ai.md) (`/mcp`), which needs the key like everything else and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`; even then an AI tool can scan only what a project's scope rules cover ([Letting it scan](ai.md#letting-it-scan)).
-- **Your data stays local:** Lattice keeps scan results in memory and in your browser tab. It writes files only for its launch key, the background monitor and the projects you create, in its data folder (see [The data folder](watches.md#the-data-folder)). A backup and a shared map are files your browser saves when you ask; they are made on your machine and sent nowhere. Text from a scan or an imported file is always shown as text, never run as part of the page. **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server, which refuses anything that isn't a `.json`/`.jsonl`/`.ndjson` file, anything inside Lattice's own data folder, or doesn't come from Lattice's own page. Host names, statuses, notes and scan-history snapshots live in your browser, and in a project's folder while that project is open. Text that comes out of a scan (host names, page titles, banners, finding descriptions) has control characters and text-direction overrides (the ones that can make a name read backwards or hide text) replaced by spaces as it is read, so what is drawn, searched, copied, put in a report, kept by the monitor or sent in an alert is plain text. A host called `__proto__` or `constructor` is an ordinary host. BBOT keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran. The browser also remembers your last location and VM login names. Pages are marked `noindex`.
-- **The page locks itself down:** the built server sends a content security policy with every page. The browser runs only Lattice's own scripts and the framework's start-up scripts that carry that page's one-time nonce, and the page can connect only to Lattice and the three hosts below (`src/lib/auth/headers.ts` lists them; a test fails if the code fetches any other). So even text from a scan that somehow got past escaping could not run as script or send anything anywhere. No website can put Lattice in a frame (`frame-ancestors 'none'`, `X-Frame-Options: DENY`), and pages also carry `nosniff`, `no-referrer` and a policy that turns off camera, microphone and location. `npm run dev` leaves the policy out, since Vite injects scripts of its own.
-- **Reaching out:** the flat map asks OpenFreeMap for street tiles only after you **zoom in** past country level yourself (wheel, pinch, double-click, the **+** button, or opening a cluster). Until then it makes no outside request: the world view, like the globe, is drawn from bundled outlines, and picking a host centres on it without zooming in past country level. Once streets are on, the tile server sees which part of the world you are looking at, never your scan data. Two opt-in features send one IP each: a single-IP lookup or **Locate my connection** to a geolocation service for a city-level fix, and **Check exposure** to Shodan's free InternetDB for known CVEs. Both are only ever offered for public addresses and only run on a button press: a private, loopback, documentation or other reserved address is never sent, and pressing Enter in the search box only picks a host already loaded. Placing a scan's hosts uses the city database on your machine (downloaded once from download.db-ip.com; the download sends nothing of yours) and, for public addresses it doesn't place, ip-api.com's batch service, which sees those addresses; untick **Look up the rest online** under **Data → Locations** to keep them on your machine. These requests come from Lattice's server, not the page. **Find the real servers** and the [takeover check](bug-bounty.md#subdomain-takeover) send requests to the target's own names and addresses (only after you tick that you have permission) and, where no DNS server can be asked directly, ask Cloudflare's DNS over HTTPS (cloudflare-dns.com) for the target names' records. [Duplicate risk](bug-bounty.md#duplicate-risk), on a button press, sends names to crt.sh (or api.certspotter.com when crt.sh doesn't answer) and the Internet Archive (web.archive.org) and their public addresses to Shodan's InternetDB, and downloads the public bounty program lists from raw.githubusercontent.com; it never contacts the target, and leaves out names the scope rules exclude and internal names. The background monitor's webhook posts a short message per finished run (or a daily digest) to the address you set in the app, in an environment variable or in its settings file (nothing is sent unless you set one). Nothing else is sent anywhere. The page's content security policy is built from the same short list of hosts, and CI checks every outside address in the built page against it, so a new one cannot slip in unnoticed.
-- **WSL caveat:** on Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
+Anything else is refused. Another website, or another program on your network, can't start a scan even if it can reach the port.
+
+## Who can start scans
+
+Only two things can:
+
+- **You**, from a page on the computer running Lattice that has the [launch key](#the-launch-key).
+- **Lattice itself**, for the scan watches you wrote into `config.json`.
+
+Lattice doesn't listen on your network unless you set `LATTICE_ALLOW_NETWORK=1`.
+
+## Limits on every scan
+
+- **Permission:** every scan needs the permission box ticked for its exact target. Lattice warns you when a target is public.
+- **Scope rules:** a scan you start by hand must stay inside the set's [scope rules](bug-bounty.md#scans-stay-inside-it), when it has some. The server checks.
+- **Scope file:** a scan watch on a public target needs the [scope file](watches.md#scan-watches-lattice-runs-the-scans). When Lattice was started with one, a scan you start by hand has to be inside it too.
+- **Checked again at every run:** a scan watch's target, location, scanner and profile go through the same checks as a scan you start by hand, each time it runs. An edited or damaged `config.json` can't slip anything through, and a target that starts with `-` never reaches a scanner.
+- **One at a time:** one scan per location.
+- **Time limits:** these apply unless a watch sets its own, and are also enforced at the location.
+
+  | Scanner  | Stops after |
+  | -------- | ----------- |
+  | Built-in | 20 minutes  |
+  | nmap     | 30 minutes  |
+  | BBOT     | 2 hours     |
+
+## Turning things off
+
+Start Lattice with any of these:
+
+| Setting               | What it turns off                                                                                                                                      |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `LATTICE_SCAN=off`    | Run scan and scan watches, plus Follow's file reads, its **Recent scans** list, **Find the real servers** and the takeover check. Only Import is left. |
+| `LATTICE_MONITOR=off` | The background monitor: folder and scan watches alike.                                                                                                 |
+| `LATTICE_AI=off`      | The [AI connection](ai.md) (`/mcp`).                                                                                                                   |
+
+The AI connection needs the key like everything else, and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`. Even then, an AI tool can scan only what a project's scope rules cover (see [Letting it scan](ai.md#letting-it-scan)).
+
+## What stays on your machine
+
+- **Scan results** live in memory and in your browser tab.
+- **Files Lattice writes:** only its launch key, the background monitor's files and the projects you create, all in its data folder (see [The data folder](watches.md#the-data-folder)).
+- **In your browser:** host names, statuses, notes and scan-history snapshots. Also in a project's folder while that project is open. The browser also remembers your last location and VM login names.
+- **Backups and shared maps** are files your browser saves when you ask. They are made on your machine and sent nowhere.
+- **BBOT** keeps its own copy of each run in `~/.bbot/scans` on the machine where it ran.
+- **Follow** reads a file on your own machine (or in its WSL distros) through Lattice's local server. The server refuses:
+  - anything that isn't a `.json`, `.jsonl` or `.ndjson` file;
+  - anything inside Lattice's own data folder;
+  - any request that doesn't come from Lattice's own page.
+
+## How the page protects itself
+
+- **Scan text is only ever text.** Text from a scan or an imported file is shown as text, never run as part of the page.
+- **Hidden characters are removed.** Control characters and text-direction overrides (the ones that can make a name read backwards or hide text) are replaced by spaces as a scan is read. What is drawn, searched, copied, put in a report, kept by the monitor or sent in an alert is plain text.
+- **Odd names are just names.** A host called `__proto__` or `constructor` is an ordinary host.
+- **Content security policy:** the built server sends one with every page.
+  - The browser runs only Lattice's own scripts, and the framework's start-up scripts that carry that page's one-time nonce.
+  - The page can connect only to Lattice and the hosts in [What leaves your machine](#what-leaves-your-machine). `src/lib/auth/headers.ts` lists them, and a test fails if the code fetches any other.
+  - So even text from a scan that somehow got past escaping could not run as script or send anything anywhere.
+  - `npm run dev` leaves the policy out, since Vite injects scripts of its own.
+- **No framing:** no website can put Lattice in a frame (`frame-ancestors 'none'`, `X-Frame-Options: DENY`).
+- **Other headers:** `nosniff`, `no-referrer`, and a policy that turns off camera, microphone and location.
+- **Not indexed:** pages are marked `noindex`.
+
+## What leaves your machine
+
+Nothing is sent unless you use one of the features below.
+
+| Feature                                                                       | Sent to                                                               | What it sees                                                    | When                                               |
+| ----------------------------------------------------------------------------- | --------------------------------------------------------------------- | --------------------------------------------------------------- | -------------------------------------------------- |
+| Street tiles on the flat map                                                  | OpenFreeMap                                                           | Which part of the world you're looking at, never your scan data | Only after you zoom in past country level yourself |
+| Single-IP lookup, **Locate my connection**                                    | A geolocation service                                                 | One public IP                                                   | On a button press                                  |
+| **Check exposure**                                                            | Shodan's InternetDB                                                   | One public IP                                                   | On a button press                                  |
+| The city database                                                             | download.db-ip.com                                                    | Nothing of yours (a one-time download)                          | Once                                               |
+| Placing hosts the city database misses                                        | ip-api.com (batch)                                                    | Those public addresses                                          | Unless you untick **Look up the rest online**      |
+| **Find the real servers**, [takeover check](bug-bounty.md#subdomain-takeover) | The target's own names and addresses; cloudflare-dns.com              | The target names' DNS questions                                 | After you tick that you have permission            |
+| [Duplicate risk](bug-bounty.md#duplicate-risk)                                | crt.sh (or api.certspotter.com), web.archive.org, Shodan's InternetDB | In-scope public names and their public addresses                | On a button press                                  |
+| Public bounty program lists                                                   | raw.githubusercontent.com                                             | Nothing of yours (a download)                                   | With duplicate risk, at most daily                 |
+| Monitor webhook                                                               | The address you set                                                   | A short message per finished run, or a daily digest             | Only if you set one                                |
+
+Details:
+
+- **The map without zooming in** makes no outside request. The world view, like the globe, is drawn from bundled outlines. Picking a host centres on it without zooming in past country level. Zooming in means the wheel, a pinch, a double-click, the **+** button, or opening a cluster.
+- **Single-IP features** are only offered for public addresses. A private, loopback, documentation or other reserved address is never sent. Pressing Enter in the search box only picks a host already loaded.
+- **Locations:** untick **Look up the rest online** under **Data → Locations** to keep every address on your machine.
+- **Server, not page:** these requests come from Lattice's server, not the page.
+- **DNS over HTTPS** is used only where no DNS server can be asked directly.
+- **The webhook address** can be set in the app, in an environment variable or in the monitor's settings file.
+- **Duplicate risk** never contacts the target. It leaves out names the scope rules exclude, and internal names.
+- **Nothing slips in:** the page's content security policy is built from the same short list of hosts, and CI checks every outside address in the built page against it.
+
+## WSL caveat
+
+On Windows, nmap inside WSL reaches your LAN through Windows, so it can miss devices that ignore pings. The built-in scanner on **This PC** also reads Windows' neighbour table and is better at finding phones and TVs.
 
 ## Reporting a vulnerability
 
