@@ -1,5 +1,6 @@
-import type { Fact, GraphLink, GraphNode } from "@/lib/graph/types";
+import type { Fact, GraphData, GraphLink, GraphNode } from "@/lib/graph/types";
 import { isPortNumber, type ParseResult } from "@/lib/graph/bbot";
+import { hostRows, undrawnHosts } from "@/lib/graph/hosttable";
 import { isPrivate } from "@/lib/scan/target";
 import { parseXml, XmlElement, type XmlDocument } from "@/lib/graph/xml";
 import { cveLine, nseFindingOf, type NseFinding } from "@/lib/graph/nsefinding";
@@ -419,7 +420,10 @@ export function parseNmap(raw: string): ParseResult {
   let folded = 0;
   const movedTo = new Map<string, string>();
   let hostsCut = false;
+  // Everything the run found, as the host table, before anything is left off the map.
+  let fullTable: ReturnType<typeof hostRows> | undefined;
   if (nodes.size > MAX_NODES) {
+    fullTable = hostRows({ title: "", kicker: "", nodes: [...nodes.values()], links });
     const order = new Map([...nodes.keys()].map((id, i) => [id, i]));
     const keep = new Set(
       [...nodes.keys()]
@@ -489,6 +493,22 @@ export function parseNmap(raw: string): ParseResult {
   if (folded) noteParts.push(`${folded} open ports shown on their hosts`);
   if (truncated) noteParts.push(`${truncated} lower-priority nodes did not fit`);
 
+  // Kept beside the drawn map only when something found did not fit on it.
+  const hosts = fullTable && truncated > 0 ? fullTable : undefined;
+  const drawnGraph: GraphData = {
+    title: "",
+    kicker: "",
+    nodes: [...nodes.values()],
+    links: keptLinks,
+    ...(hosts ? { hosts } : {}),
+  };
+  const undrawn = undrawnHosts(drawnGraph);
+  if (hostsCut && undrawn > 0) {
+    noteParts.push(
+      `${undrawn} ${undrawn === 1 ? "host" : "hosts"} did not fit on the map; all are in the table, the report and Changes`,
+    );
+  }
+
   const version = run.getAttribute("version");
   const started = run.getAttribute("startstr");
   const subject = subjectOf(run.getAttribute("args") ?? "");
@@ -506,8 +526,9 @@ export function parseNmap(raw: string): ParseResult {
     graph: {
       title: `${scanner} map`,
       kicker: [`${scanner}${version ? ` ${version}` : ""}`, started].filter(Boolean).join(" · "),
-      nodes: [...nodes.values()],
+      nodes: drawnGraph.nodes,
       links: keptLinks,
+      ...(hosts ? { hosts } : {}),
     },
   };
 }

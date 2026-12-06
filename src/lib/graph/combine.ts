@@ -3,6 +3,7 @@
  * target become one map. Every reader names hosts, ports and findings the same way
  * (`ip:…`, `dns:…`, `port:host:443/tcp`), so the same thing found twice is one node.
  */
+import { hostRows, mergeHostRows } from "@/lib/graph/hosttable";
 import type { GraphData, GraphNode } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 
@@ -60,6 +61,10 @@ export function combineGraphs(
     links.push(l);
   }
   const titles = [base.title, extra.title].filter(Boolean);
+  // A run too big to draw keeps a table of every host beside its nodes: the layered map keeps
+  // both tables, and a host drawn in one and only listed in the other becomes one row.
+  const hosts =
+    base.hosts || extra.hosts ? mergeHostRows(hostRows(base), hostRows(extra)) : undefined;
   return {
     graph: {
       title:
@@ -69,6 +74,7 @@ export function combineGraphs(
       kicker: base.kicker || extra.kicker,
       nodes: [...nodes.values()],
       links,
+      ...(hosts ? { hosts } : {}),
     },
     added: { nodes: addedNodes, links: links.length - base.links.length },
   };

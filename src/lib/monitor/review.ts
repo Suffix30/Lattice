@@ -42,6 +42,11 @@ function write(list: PendingRun[]): PendingRun[] {
   return next;
 }
 
+/** Put back the list from a backup, in place of what is stored. */
+export function replacePending(list: PendingRun[]): PendingRun[] {
+  return write(list.filter(isPending).slice(0, MAX));
+}
+
 /** Runs waiting for review, newest first. */
 export function loadPending(): PendingRun[] {
   return read().sort((a, b) => b.at - a.at);

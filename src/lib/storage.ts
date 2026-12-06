@@ -91,6 +91,11 @@ export function readList<T>(key: string, keep: Check<T>): T[] {
   return value.filter(keep);
 }
 
+/** How many characters are stored under `key` (0 when none), for showing what takes room. */
+export function storedLength(key: string): number {
+  return rawGet(key)?.length ?? 0;
+}
+
 /** Store text as it is. False when the browser refuses (full, blocked, absent). */
 export function writeText(key: string, text: string): boolean {
   try {

@@ -6,6 +6,7 @@
 import type { ParseOk, ParseResult } from "@/lib/graph/bbot";
 import type { Fact, GraphData, GraphLink, GraphNode } from "@/lib/graph/types";
 import { dict } from "@/lib/dict";
+import { mergeHostRows, type HostRow } from "@/lib/graph/hosttable";
 import { cleanScanText } from "@/lib/text";
 
 /** A label, a name, a tag: one line. */
@@ -66,6 +67,28 @@ function cleanNode(n: GraphNode, id: string): GraphNode {
   return same ? n : next;
 }
 
+/** A host table row with clean text (see GraphData.hosts). */
+function cleanHostRow(r: HostRow): HostRow {
+  const services: Record<number, string> = {};
+  for (const [port, name] of Object.entries(r.services)) services[Number(port)] = line(name);
+  return {
+    ...r,
+    id: line(r.id),
+    address: line(r.address),
+    label: line(r.label),
+    names: r.names.map(line),
+    services,
+    web: r.web.map(line),
+    titles: r.titles.map(lines),
+    findings: r.findings.map((f) => ({
+      ...f,
+      id: line(f.id),
+      title: line(f.title),
+      detail: lines(f.detail),
+    })),
+  };
+}
+
 /**
  * The graph with clean text. A graph with nothing to clean is returned as it is. An id that
  * cleans to the id of a node already there is that node: the later one is dropped and its
@@ -107,8 +130,10 @@ export function cleanGraph(graph: GraphData): GraphData {
   }
   const title = line(graph.title);
   const kicker = line(graph.kicker);
-  if (!changed && title === graph.title && kicker === graph.kicker) return graph;
-  return { ...graph, title, kicker, nodes, links };
+  // The host table kept beside a run too big to draw reads the same strings.
+  const hosts = graph.hosts ? mergeHostRows([], graph.hosts.map(cleanHostRow)) : undefined;
+  if (!changed && !hosts && title === graph.title && kicker === graph.kicker) return graph;
+  return { ...graph, title, kicker, nodes, links, ...(hosts ? { hosts } : {}) };
 }
 
 /** A parse result with a clean graph, note and scan details. */

@@ -71,6 +71,16 @@ export function addSnapshot(snap: Snapshot): boolean {
   return save(store, snap.target);
 }
 
+/** Every history, for a backup. */
+export function allSnapshots(): Record<string, Snapshot[]> {
+  return load();
+}
+
+/** Put back every history from a backup, in place of what is stored. False when it won't fit. */
+export function replaceSnapshots(store: Record<string, Snapshot[]>): boolean {
+  return save(store);
+}
+
 /** Forget a history, or all of them when none is named. */
 export function clearSnapshots(target?: string): void {
   if (!target) {

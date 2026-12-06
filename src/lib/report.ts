@@ -7,7 +7,7 @@ import { own } from "@/lib/dict";
 import type { Enrichment } from "@/lib/enrich";
 import type { Labels } from "@/lib/graph/labels";
 import type { ScopeMap } from "@/lib/graph/scope";
-import { findingRows, hostRows, mapHosts, type HostRow } from "@/lib/graph/hosttable";
+import { findingRows, hostRows, mapHosts, undrawnHosts, type HostRow } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 
@@ -133,6 +133,10 @@ export function buildReportHtml(opts: {
   const portCount = hosts.reduce((n, h) => n + h.ports.length, 0);
   const vulnHosts = hosts.filter((h) => h.vulns.length > 0);
   const when = new Date().toLocaleString();
+  const undrawn = undrawnHosts(graph);
+  const undrawnNote = undrawn
+    ? `<p class="muted">${undrawn} ${undrawn === 1 ? "host is" : "hosts are"} in this report but did not fit on the map.</p>`
+    : "";
 
   const card = (n: number, label: string) =>
     `<div class="card"><b>${n}</b><span>${label}</span></div>`;
@@ -172,6 +176,7 @@ export function buildReportHtml(opts: {
 <h1>${esc(title)}</h1>
 <p class="meta">Scan report · generated ${esc(when)}</p>
 <div class="cards">${card(hosts.length, "hosts")}${card(portCount, "open ports")}${card(findings.length, "findings")}${card(vulnHosts.length, "with known CVEs")}</div>
+${undrawnNote}
 ${findingsTable}
 ${hostsTable}
 <footer>Generated with Lattice. Host and port data from your own scans and imports; CVE data from Shodan InternetDB. Locations are approximate.</footer>

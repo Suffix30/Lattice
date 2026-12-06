@@ -37,10 +37,26 @@ describe("which history a run is saved in", () => {
     expect(historyOf({ ...finished, cut: true }, undefined, false, false).why).toMatch(
       /Not every host/,
     );
+    const noHosts = { hosts: undefined };
+    expect(
+      historyOf({ ...finished, cut: true, graph: noHosts }, undefined, false, false).why,
+    ).toMatch(/Not every host/);
     const unfinished = { ...finished, scan: { ...finished.scan, finished: false } };
     expect(historyOf(unfinished, undefined, false, false).why).toMatch(/had not finished/);
     const noSubject = { format: "bbot" as const };
     expect(historyOf(noSubject, undefined, false, false).why).toMatch(/doesn't say/);
+  });
+
+  it("saves a run cut to fit on the map when it carries the table of every host", () => {
+    const withTable = { ...finished, cut: true, graph: { hosts: [] } };
+    expect(historyOf(withTable, undefined, false, false)).toEqual({
+      history: { key: "import|bbot|192.0.2.0/24|subdomain-enum", run: "run-1" },
+      label: "192.0.2.0/24",
+    });
+    // A partial run is still left out, table or not.
+    expect(historyOf(withTable, { partial: "Stopped early" }, false, false).why).toBe(
+      "Stopped early",
+    );
   });
 
   it("a partial run is left out even when its history is known", () => {

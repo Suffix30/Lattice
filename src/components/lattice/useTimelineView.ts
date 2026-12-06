@@ -68,8 +68,23 @@ export function useTimelineView(
   );
   const shownGraph = useMemo(() => {
     if (!vis || !vis.hidden.size) return graph;
+    const hidden = vis.hidden;
+    // The table of every host (a run too big to draw) loses what is hidden too: a host, or a
+    // finding or web origin of one, that the run on show had not seen yet.
+    const hosts = graph.hosts
+      ?.filter((r) => !hidden.has(r.id))
+      .map((r) =>
+        r.findings.some((f) => hidden.has(f.id)) || r.web.some((w) => hidden.has(`web:${w}`))
+          ? {
+              ...r,
+              findings: r.findings.filter((f) => !hidden.has(f.id)),
+              web: r.web.filter((w) => !hidden.has(`web:${w}`)),
+            }
+          : r,
+      );
     return {
       ...graph,
+      ...(hosts ? { hosts } : {}),
       nodes: graph.nodes.filter((n) => !vis.hidden.has(n.id)),
       links: graph.links.filter((l) => !vis.hidden.has(l.source) && !vis.hidden.has(l.target)),
     };

@@ -16,6 +16,11 @@ export type HostFinding = {
   /** CRITICAL, HIGH, MEDIUM, LOW or INFO. */
   severity: string;
   detail: string;
+  /** CVE ids the scanner named for it, when it named any. */
+  cves?: string[];
+  /** The web address and the port the scanner put it on, when it said. */
+  url?: string;
+  port?: string;
 };
 
 export type HostRow = {
@@ -31,6 +36,8 @@ export type HostRow = {
   ports: number[];
   /** What runs on some ports, e.g. 22 → "OpenSSH 9.6". */
   services: Record<number, string>;
+  /** Protocol (tcp, udp) of the ports where the scan said which. */
+  protocols?: Record<number, string>;
   /** Web origins reached from this host, e.g. https://www.example.com. */
   web: string[];
   /** What the web pages said about themselves: titles and the scanner's notes. */
@@ -51,6 +58,19 @@ function fact(node: GraphNode, key: string): string {
   return node.facts.find((f) => f.k === key)?.v ?? "";
 }
 
+/** The CVE ids a finding node lists in its "CVEs" fact, upper-cased, once each. */
+function cvesOf(node: GraphNode): string[] | undefined {
+  const ids = fact(node, "CVEs").match(/CVE-\d{4}-\d{4,}/gi);
+  return ids ? [...new Set(ids.map((c) => c.toUpperCase()))] : undefined;
+}
+
+/** The web address and port a finding node names in its facts. */
+function placeOf(node: GraphNode): { url?: string; port?: string } {
+  const url = fact(node, "URL");
+  const port = fact(node, "Port");
+  return { ...(url ? { url } : {}), ...(port ? { port } : {}) };
+}
+
 /** A finding node's severity, as one of the five words. */
 export function severityOf(node: GraphNode): string {
   const s = (fact(node, "Severity") || node.role || "").toUpperCase();
@@ -63,7 +83,25 @@ export function severityRank(severity: string): number {
   return i < 0 ? SEVERITIES.length : i;
 }
 
+/**
+ * The host table of a graph. A run too big to draw carries the table of everything it found
+ * (`graph.hosts`), and that is what is read; otherwise the rows come from the drawn nodes.
+ */
 export function hostRows(graph: GraphData): HostRow[] {
+  return graph.hosts ?? hostRowsFromNodes(graph);
+}
+
+/** How many hosts are in the table but have no node on the map. */
+export function undrawnHosts(graph: GraphData): number {
+  if (!graph.hosts) return 0;
+  const drawn = new Set(graph.nodes.map((n) => n.id));
+  let n = 0;
+  for (const r of graph.hosts) if (!drawn.has(r.id)) n += 1;
+  return n;
+}
+
+/** The host rows worked out from the drawn nodes and links alone. */
+export function hostRowsFromNodes(graph: GraphData): HostRow[] {
   const byId = new Map(graph.nodes.map((n) => [n.id, n]));
   const adj = new Map<string, string[]>();
   const link = (a: string, b: string) => (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
@@ -87,6 +125,7 @@ export function hostRows(graph: GraphData): HostRow[] {
     // Ports a big scan lists on the host itself instead of drawing as nodes.
     const ports = new Set<number>(n.ports ?? []);
     const services: Record<number, string> = { ...n.services };
+    const protocols: Record<number, string> = {};
     const web = new Set<string>();
     const titles = new Set<string>();
     const findings = new Map<string, HostFinding>();
@@ -111,6 +150,8 @@ export function hostRows(graph: GraphData): HostRow[] {
           const p = portOf(node.label);
           if (p) {
             ports.add(p);
+            const proto = node.label.match(/^\d+\/(tcp|udp|sctp)\b/i)?.[1];
+            if (proto) protocols[p] = proto.toLowerCase();
             if (node.services?.[p]) services[p] = node.services[p];
             for (const t of adj.get(next) ?? []) {
               const tech = byId.get(t);
@@ -129,6 +170,8 @@ export function hostRows(graph: GraphData): HostRow[] {
             title: node.label,
             severity: severityOf(node),
             detail: node.summary,
+            cves: cvesOf(node),
+            ...placeOf(node),
           });
           // A finding ends a path: what hangs off it is not this host's.
           continue;
@@ -147,6 +190,7 @@ export function hostRows(graph: GraphData): HostRow[] {
       names: [...new Set(names)].sort(),
       ports: [...ports].sort((a, b) => a - b),
       services,
+      protocols,
       web: [...web].sort(),
       titles: [...titles],
       findings: [...findings.values()].sort(
@@ -157,7 +201,10 @@ export function hostRows(graph: GraphData): HostRow[] {
   return rows;
 }
 
-/** Every finding on the map, with the host it belongs to (by the host table), most severe first. */
+/**
+ * Every finding on the map, with the host it belongs to (by the host table), most severe
+ * first. Findings that are only in the host table (a run too big to draw) are included.
+ */
 export function findingRows(
   graph: GraphData,
   rows: HostRow[] = hostRows(graph),
@@ -167,21 +214,61 @@ export function findingRows(
     // An address wins over a name for the same finding: it is the more exact owner.
     for (const f of r.findings) if (!owner.has(f.id) || r.isIp) owner.set(f.id, r);
   }
-  return graph.nodes
-    .filter((n) => n.kind === "finding")
-    .map((n) => {
-      const r = owner.get(n.id);
-      const hostFact = fact(n, "Host");
-      return {
-        id: n.id,
-        title: n.label,
-        severity: severityOf(n),
-        detail: n.summary,
-        host: hostFact || r?.address || "",
-        hostId: r?.id ?? null,
-      };
-    })
-    .sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+  const out: Array<HostFinding & { host: string; hostId: string | null }> = [];
+  const seen = new Set<string>();
+  for (const n of graph.nodes) {
+    if (n.kind !== "finding") continue;
+    seen.add(n.id);
+    const r = owner.get(n.id);
+    const hostFact = fact(n, "Host");
+    out.push({
+      id: n.id,
+      title: n.label,
+      severity: severityOf(n),
+      detail: n.summary,
+      cves: cvesOf(n),
+      ...placeOf(n),
+      host: hostFact || r?.address || "",
+      hostId: r?.id ?? null,
+    });
+  }
+  for (const [id, r] of owner) {
+    if (seen.has(id)) continue;
+    const f = r.findings.find((x) => x.id === id)!;
+    out.push({ ...f, host: r.address, hostId: r.id });
+  }
+  return out.sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+}
+
+/**
+ * Two host tables as one: a host in both has the union of what each found. What `base` says
+ * about a service or a title wins.
+ */
+export function mergeHostRows(base: HostRow[], extra: HostRow[]): HostRow[] {
+  const out = new Map<string, HostRow>();
+  for (const r of base) out.set(r.id, r);
+  for (const r of extra) {
+    const cur = out.get(r.id);
+    if (!cur) {
+      out.set(r.id, r);
+      continue;
+    }
+    const findings = new Map(cur.findings.map((f) => [f.id, f]));
+    for (const f of r.findings) if (!findings.has(f.id)) findings.set(f.id, f);
+    out.set(r.id, {
+      ...cur,
+      names: [...new Set([...cur.names, ...r.names])].sort(),
+      ports: [...new Set([...cur.ports, ...r.ports])].sort((a, b) => a - b),
+      services: { ...r.services, ...cur.services },
+      ...(cur.protocols || r.protocols ? { protocols: { ...r.protocols, ...cur.protocols } } : {}),
+      web: [...new Set([...cur.web, ...r.web])].sort(),
+      titles: [...new Set([...cur.titles, ...r.titles])],
+      findings: [...findings.values()].sort(
+        (a, b) => severityRank(a.severity) - severityRank(b.severity),
+      ),
+    });
+  }
+  return [...out.values()];
 }
 
 /** A host row with where it is, for hosts that are also on the world map. */

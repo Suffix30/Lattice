@@ -1,7 +1,8 @@
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { CopyFindingMarkdown, TableExport } from "@/components/lattice/TableExport";
 import { own } from "@/lib/dict";
-import type { MapHost } from "@/lib/graph/hosttable";
+import type { HostFinding, MapHost } from "@/lib/graph/hosttable";
 import type { Labels } from "@/lib/graph/labels";
 import type { ScopeState } from "@/lib/graph/scope";
 import type { ScopeInfo } from "@/lib/graph/scoperules";
@@ -28,6 +29,9 @@ type Row = {
   cells: Record<string, { text: string; sort: string | number }>;
   reasons?: Reason[];
   severity?: string;
+  /** On the Services tab, the port; on the Findings tab, the finding. */
+  port?: number;
+  finding?: HostFinding;
 };
 
 type Column = { id: string; label: string; numeric?: boolean };
@@ -78,6 +82,7 @@ export function HostTableView({
   vulns,
   fresh,
   changed,
+  undrawn = 0,
   onOpen,
   onScope,
 }: {
@@ -89,6 +94,8 @@ export function HostTableView({
   vulns: Record<string, string[]>;
   fresh: Set<string>;
   changed: Set<string>;
+  /** Hosts in the table that did not fit on the map. */
+  undrawn?: number;
   onOpen: (host: MapHost) => void;
   onScope: (addresses: string[], state: ScopeState | null) => void;
 }) {
@@ -168,6 +175,7 @@ export function HostTableView({
         services.push({
           key: `${h.address}:${p}`,
           host: h,
+          port: p,
           cells: {
             host: { text: host, sort: host },
             port: { text: String(p), sort: p },
@@ -180,6 +188,7 @@ export function HostTableView({
         findings.push({
           key: `${h.address}|${f.id}`,
           host: h,
+          finding: f,
           severity: f.severity,
           cells: {
             severity: { text: f.severity, sort: SEV_ORDER.indexOf(f.severity) },
@@ -317,6 +326,13 @@ export function HostTableView({
         </div>
       </div>
 
+      {undrawn > 0 && (
+        <p className="text-xs text-muted">
+          {undrawn} {undrawn === 1 ? "host is" : "hosts are"} in this table but not drawn on the
+          map.
+        </p>
+      )}
+
       {selected.size > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2 text-xs">
           <span className="text-fg tabular-nums">
@@ -366,6 +382,25 @@ export function HostTableView({
           </button>
           {copied && <span className="text-muted">{copied}</span>}
         </div>
+      )}
+
+      {tab === "services" && (
+        <TableExport
+          what="services"
+          items={rows.flatMap((r) =>
+            r.port === undefined ? [] : [{ host: r.host, port: r.port }],
+          )}
+          scopeInfo={scopeInfo}
+          hideOut={hideOut}
+        />
+      )}
+      {tab === "findings" && (
+        <TableExport
+          what="findings"
+          items={rows.flatMap((r) => (r.finding ? [{ host: r.host, finding: r.finding }] : []))}
+          scopeInfo={scopeInfo}
+          hideOut={hideOut}
+        />
       )}
 
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-line">
@@ -423,6 +458,11 @@ export function HostTableView({
                     </th>
                   );
                 })}
+                {tab === "findings" && (
+                  <th className="border-b border-line px-2 py-2">
+                    <span className="sr-only">Copy as Markdown</span>
+                  </th>
+                )}
               </tr>
             </thead>
             <tbody>
@@ -503,6 +543,11 @@ export function HostTableView({
                       </td>
                     );
                   })}
+                  {tab === "findings" && r.finding && (
+                    <td className="px-2 py-1.5">
+                      <CopyFindingMarkdown host={r.host} finding={r.finding} />
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

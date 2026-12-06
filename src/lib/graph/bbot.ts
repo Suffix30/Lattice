@@ -1,5 +1,6 @@
 import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/types";
 import { cleanParse } from "@/lib/graph/clean";
+import { hostRows, undrawnHosts } from "@/lib/graph/hosttable";
 import { isList, listEvent, readList } from "@/lib/graph/plainlist";
 import { toolEvents } from "@/lib/graph/toolfeeds";
 import { pageOfLine, slimResponse, WebEvidence } from "@/lib/graph/webevidence";
@@ -360,7 +361,31 @@ function withImpliedHosts(parsed: Parsed[]): Parsed[] {
   return out;
 }
 
+/**
+ * Draw what was read. A run with more than MAX_NODES nodes is drawn from the most important
+ * ones, and the table of every host it found (with ports, web origins and findings) is kept
+ * beside the drawn graph, so what did not fit on the map is still saved, compared and reported.
+ */
 function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence): ParseOk {
+  const first = drawAt(rows, events, distant, web, MAX_NODES);
+  if (!first.dropped) return first.result;
+  const all = drawAt(rows, events, distant, web, Infinity).result.graph;
+  const result = first.result;
+  result.graph.hosts = hostRows(all);
+  const undrawn = undrawnHosts(result.graph);
+  if (result.cut && undrawn > 0) {
+    result.note += ` � ${undrawn} ${undrawn === 1 ? "host" : "hosts"} did not fit on the map; all are in the table, the report and Changes`;
+  }
+  return result;
+}
+
+function drawAt(
+  rows: Parsed[],
+  events: number,
+  distant: number,
+  web: WebEvidence,
+  limit: number,
+): { result: ParseOk; dropped: boolean } {
   let parsed = withImpliedHosts(rows);
 
   // Too many to draw one by one (a port scan over whole address ranges): show each open
@@ -402,11 +427,11 @@ function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence)
   const unique = [...rank.entries()].sort(
     (a, b) => b[1].tier - a[1].tier || a[1].first - b[1].first,
   );
-  const keptKeys = new Set(unique.slice(0, MAX_NODES).map(([key]) => key));
+  const keptKeys = new Set(unique.slice(0, limit).map(([key]) => key));
   const truncated = unique.length - keptKeys.size;
   // A host left off the map takes its ports with it, so the run can't be compared whole.
   const hostTier = priority("IP_ADDRESS");
-  const cut = unique.slice(MAX_NODES).some(([, r]) => r.tier >= hostTier);
+  const cut = unique.slice(limit).some(([, r]) => r.tier >= hostTier);
 
   const nodes = new Map<string, GraphNode>();
   const alias = new Map<string, string>();
@@ -424,7 +449,7 @@ function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence)
       merge(existing, row);
       continue;
     }
-    if (nodes.size >= MAX_NODES && !keptKeys.has(row.key)) continue;
+    if (nodes.size >= limit && !keptKeys.has(row.key)) continue;
     nodes.set(nodeId, toNode(nodeId, row));
   }
   // What the pages of a site said about themselves goes on the site's node.
@@ -523,14 +548,17 @@ function draw(rows: Parsed[], events: number, distant: number, web: WebEvidence)
   }
 
   return {
-    ok: true,
-    cut,
-    note: noteParts.join(" · "),
-    graph: {
-      title: "Scan map",
-      kicker: "BBOT events · drawn in Lattice",
-      nodes: [...nodes.values()],
-      links,
+    dropped: truncated > 0,
+    result: {
+      ok: true,
+      cut,
+      note: noteParts.join(" · "),
+      graph: {
+        title: "Scan map",
+        kicker: "BBOT events · drawn in Lattice",
+        nodes: [...nodes.values()],
+        links,
+      },
     },
   };
 }

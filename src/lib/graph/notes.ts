@@ -47,7 +47,7 @@ export function noteKey(id: string): string {
   return addressFromId(id) ?? id;
 }
 
-const isNote = (v: unknown): v is Note => {
+export const isNote = (v: unknown): v is Note => {
   if (!v || typeof v !== "object") return false;
   const n = v as Record<string, unknown>;
   return (

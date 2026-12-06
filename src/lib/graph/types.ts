@@ -1,3 +1,5 @@
+import type { HostRow } from "@/lib/graph/hosttable";
+
 export type Kind = "host" | "port" | "web" | "tech" | "finding" | "mail" | "net";
 
 export type Fact = { k: string; v: string };
@@ -31,4 +33,11 @@ export type GraphData = {
   kicker: string;
   nodes: GraphNode[];
   links: GraphLink[];
+  /**
+   * Every host the run found, with its ports, services, web origins and findings, kept beside
+   * the drawn nodes when the run was too big to draw whole. The host table (hosttable.ts)
+   * reads this instead of the nodes when it is there, so Changes, the report, Copy as and the
+   * table view still see every host. Absent when everything found is drawn.
+   */
+  hosts?: HostRow[];
 };

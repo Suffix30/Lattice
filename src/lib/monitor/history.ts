@@ -22,7 +22,8 @@ export type HistoryChoice = { history?: History; label?: string; why?: string };
 
 /**
  * Which history a drawn run belongs to, or why it is left out of Changes. Only a run known to
- * be complete is saved: hosts a partial run never reached would read as hosts that went.
+ * be complete is saved: hosts a partial run never reached would read as hosts that went. A
+ * run cut to fit on the map is saved when it holds every host in its own table (`graph.hosts`).
  *
  * - `partial`: the scan was stopped or is still running (said by whoever drew it).
  * - `history`: a scan Lattice ran knows its own history.
@@ -32,13 +33,18 @@ export type HistoryChoice = { history?: History; label?: string; why?: string };
  *   finished, in the history of that subject, scanner and profile.
  */
 export function historyOf(
-  result: Pick<ParseOk, "scan" | "cut"> & { format: ScanFormat },
+  result: Pick<ParseOk, "scan" | "cut"> & {
+    format: ScanFormat;
+    graph?: Pick<GraphData, "hosts">;
+  },
   opts: { partial?: string; history?: History } | undefined,
   named: boolean,
   fromLiveFeed: boolean,
 ): HistoryChoice {
   if (opts?.partial) return { why: opts.partial };
-  if (result.cut) return { why: "Not every host fitted on the map" };
+  // A run too big to draw whole is complete all the same when it carries the table of every
+  // host it found: that table is what is saved and compared.
+  if (result.cut && !result.graph?.hosts) return { why: "Not every host fitted on the map" };
   if (opts?.history) return { history: opts.history };
   if (named || fromLiveFeed) return {};
   const scan = result.scan;

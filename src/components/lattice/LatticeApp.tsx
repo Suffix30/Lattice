@@ -91,10 +91,23 @@ import {
 import { copyDict, dict, dictFrom, own } from "@/lib/dict";
 import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/lib/graph/labels";
 import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
-import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
+import {
+  cleanSetName,
+  clearSet,
+  DEFAULT_SET,
+  loadSets,
+  saveSets,
+  type SetList,
+} from "@/lib/graph/sets";
 import { MarkSets } from "@/components/lattice/MarkSets";
 import { ScopeRulesEditor } from "@/components/lattice/ScopeRulesEditor";
-import { hostRows, mapHosts, type HostRow, type MapHost } from "@/lib/graph/hosttable";
+import {
+  hostRows,
+  mapHosts,
+  undrawnHosts,
+  type HostRow,
+  type MapHost,
+} from "@/lib/graph/hosttable";
 import { HostTableView } from "@/components/lattice/HostTableView";
 import {
   effectiveScope,
@@ -118,6 +131,22 @@ import {
 import { addSnapshot, clearSnapshots, loadSnapshots } from "@/lib/monitor/store";
 import { historyOf, planRun } from "@/lib/monitor/history";
 import { diagnostics, VERSION } from "@/lib/diagnostics";
+import { Projects } from "@/components/lattice/Projects";
+import { SavedData } from "@/components/lattice/SavedData";
+import { putProjectRun, putProjectState } from "@/lib/project/api";
+import type { ProjectInfo } from "@/lib/project/projects.server";
+import {
+  applyProjectState,
+  loadActive,
+  projectSet,
+  projectState,
+  saveActive,
+  withHistory,
+  type ActiveProject,
+  type ProjectState,
+} from "@/lib/project/state";
+import { ShareMap } from "@/components/lattice/ShareMap";
+import { looksLikeShare, readShare, type ShareBundle } from "@/lib/share";
 import {
   addPending,
   dropHistory,
@@ -310,6 +339,12 @@ export function LatticeApp() {
     });
   };
   const [notes, setNotes] = useState<Notes>(dict);
+  // The project on disk that is open, if any, and what happened to it last.
+  const [project, setProject] = useState<ActiveProject | null>(null);
+  const [projectStatus, setProjectStatus] = useState<string | null>(null);
+  const [projectRuns, setProjectRuns] = useState(0);
+  const [projectEdits, setProjectEdits] = useState(0);
+  const lastTitleRef = useRef("");
   /** Set a node's status (null clears it) or note, stored in the browser with the set. */
   const setNote = (id: string, change: { status?: Status | null; note?: string }) => {
     setNotes((cur) => {
@@ -317,6 +352,18 @@ export function LatticeApp() {
       saveNotes(next, markSet);
       return next;
     });
+  };
+  /** Load every set, the review list and saved searches again (after a backup is restored). */
+  const reloadSaved = () => {
+    const sets = loadSets();
+    setMarkSets(sets);
+    setLabels(loadLabels(sets.current));
+    setNotes(loadNotes(sets.current));
+    setScopeMap(loadScope(sets.current));
+    setRulesText(loadRules(sets.current));
+    setSavedQueries(readPref("lattice.queries", isStringList, []));
+    setPending(loadPending());
+    clearChanges();
   };
   /** Use another set of names and marks (creating it if new). */
   const switchMarkSet = (name: string) => {
@@ -711,7 +758,23 @@ export function LatticeApp() {
     setScopeMap(loadScope(sets.current));
     setRulesText(loadRules(sets.current));
     setSavedQueries(readPref("lattice.queries", isStringList, []));
+    setProject(loadActive());
   }, []);
+  // While a project is open, its names, marks, notes and history are saved to its folder a
+  // moment after they change.
+  useEffect(() => {
+    if (!project) return;
+    const t = window.setTimeout(() => {
+      putProjectState({ data: { id: project.id, state: projectState(project) } })
+        .then(() => setProjectStatus((s) => (s?.startsWith("Not saved") ? null : s)))
+        .catch((e) =>
+          setProjectStatus(
+            `Not saved to the project: ${e instanceof Error ? e.message : "Lattice couldn't reach its server."}`,
+          ),
+        );
+    }, 1200);
+    return () => window.clearTimeout(t);
+  }, [project, labels, marks, rulesText, notes, projectEdits]);
   useEffect(() => writePref("lattice.section", section), [section]);
   useEffect(() => writePref("lattice.panelWidth", panelW), [panelW]);
   useEffect(() => writePref("lattice.detailsWidth", detailsW), [detailsW]);
@@ -1254,6 +1317,7 @@ export function LatticeApp() {
 
   function applyGraph(next: GraphData) {
     setGraph(next);
+    lastTitleRef.current = next.title;
     // Any other map ends the history that was on show.
     setTimeline(null);
     setSelectedId(null);
@@ -1424,11 +1488,15 @@ export function LatticeApp() {
   }
 
   /** The report as HTML, built from what is loaded. It is inert: see REPORT_CSP. */
-  function reportParts() {
-    const title = (
+  function reportTitle() {
+    return (
       diffTarget ||
       (graph.nodes.length ? graph.title : geo.length ? "Located hosts" : "Lattice report")
     ).trim();
+  }
+
+  function reportParts() {
+    const title = reportTitle();
     return {
       title,
       html: buildReportHtml({ title, graph, geo, enrichment, labels, scope, hideOut }),
@@ -1482,6 +1550,14 @@ export function LatticeApp() {
       waiting,
     } = planRun(loadSnapshots(history.key), graph, history, kicker);
     const saved = addSnapshot(snap);
+    // A run loaded while a project is open belongs to it: its history is saved there.
+    setProject((p) => {
+      if (!p) return p;
+      const next = withHistory(p, history.key);
+      if (next !== p) saveActive(next);
+      return next;
+    });
+    setProjectEdits((n) => n + 1);
     // A run that changed something waits for review, drawn or not, so the next run of a
     // Monitor can't push it off the screen.
     if (waiting && summary) {
@@ -1532,6 +1608,10 @@ export function LatticeApp() {
     };
     const notSaved =
       "Several files on one map are not one run, so this map is not saved or compared with earlier runs.";
+    if (looksLikeShare(text)) {
+      setImportNote("A shared map opens on its own: use Import, not Add to this map.");
+      return false;
+    }
     if (looksLikeExposure(text)) {
       const ex = parseExposure(text);
       if (!ex.ok) {
@@ -1574,6 +1654,88 @@ export function LatticeApp() {
     return true;
   }
 
+  /**
+   * Open a project: its set takes the names and marks saved in it, and its histories are put
+   * back. A new project starts from the set of the same name, if there is one.
+   */
+  function openProject(info: ProjectInfo, state: ProjectState | null) {
+    const set = projectSet(info.name);
+    const ok = state ? applyProjectState(set, state) : true;
+    switchMarkSet(set);
+    if (state) setPending(loadPending());
+    const next: ActiveProject = {
+      id: info.id,
+      name: info.name,
+      set,
+      keys: state ? Object.keys(state.histories) : [],
+    };
+    saveActive(next);
+    setProject(next);
+    setProjectStatus(
+      ok
+        ? `Opened. Names and marks are in the set "${set}".`
+        : "Opened, but the browser's storage for Lattice is full, so some history was left out.",
+    );
+  }
+
+  function closeProject() {
+    saveActive(null);
+    setProject(null);
+    setProjectStatus(null);
+  }
+
+  /** Map a scan, and keep its text in the open project. */
+  function mapAndKeep(text: string, meta?: MapMeta, opts?: MapOpts): boolean {
+    const ok = mapText(text, meta, opts);
+    const p = project;
+    if (!ok || !p || !text.trim() || opts?.restore || looksLikeShare(text)) return ok;
+    const name = meta?.title || lastTitleRef.current || "Scan";
+    putProjectRun({ data: { id: p.id, name, text } })
+      .then((r) => {
+        setProjectRuns((n) => n + 1);
+        setProjectStatus(r.added ? `Kept ${r.run.name} in the project.` : null);
+      })
+      .catch((e) =>
+        setProjectStatus(
+          `${name} was not kept in the project: ${e instanceof Error ? e.message : "Lattice couldn't reach its server."}`,
+        ),
+      );
+    return ok;
+  }
+
+  /**
+   * Open a map a teammate shared. Its names, scope and notes go in a set of their own, so they
+   * never mix with yours; it is not one of your runs, so it is not saved or compared.
+   */
+  function openShare(b: ShareBundle) {
+    applyGraph(b.graph);
+    clearChanges("A shared map is not one of your runs, so it is not saved or compared with them.");
+    setGeo(b.geo);
+    setGeoSelId(null);
+    setView(b.graph.nodes.length ? "graph" : "map");
+    const has =
+      Object.keys(b.labels).length ||
+      Object.keys(b.scope).length ||
+      b.rules.trim() ||
+      Object.keys(b.notes).length;
+    let where = "";
+    if (has) {
+      const base = cleanSetName(`Shared · ${b.title}`) ?? "Shared";
+      let name = base;
+      for (let i = 2; markSets.names.includes(name); i++) name = `${base.slice(0, 36)} ${i}`;
+      saveLabels(b.labels, name);
+      saveScope(b.scope, name);
+      saveRules(b.rules, name);
+      saveNotes(b.notes, name);
+      switchMarkSet(name);
+      where = ` · its names and scope are in the set "${name}"`;
+    }
+    setImportNote(
+      `Shared map "${b.title}" · ${b.graph.nodes.length} nodes · ${b.geo.length} on the world map${where}`,
+    );
+    if (b.graph.nodes.length) window.setTimeout(() => apiRef.current?.fit(), 60);
+  }
+
   function mapText(text: string, meta?: MapMeta, opts?: MapOpts): boolean {
     // A scan that had finished before this page opened fills an empty map, nothing more:
     // it never replaces something you loaded since. It still goes into its history.
@@ -1597,6 +1759,16 @@ export function LatticeApp() {
     if (!finishing) {
       detachLive();
       follow.release();
+    }
+    // A map a teammate shared: its own hosts, names and scope, in a set of its own.
+    if (looksLikeShare(text)) {
+      const r = readShare(text);
+      if (!r.ok) {
+        setImportNote(r.error);
+        return false;
+      }
+      openShare(r.bundle);
+      return true;
     }
     // Shodan / Censys / geo-CSV exports carry their own coordinates — use them straight.
     if (looksLikeExposure(text)) {
@@ -1885,7 +2057,7 @@ export function LatticeApp() {
             <RunTab
               visible={section === "run"}
               active={section === "run"}
-              onMap={mapText}
+              onMap={mapAndKeep}
               onLive={liveText}
               onActivity={onScanActivity}
             />
@@ -1895,7 +2067,7 @@ export function LatticeApp() {
                 onDraft={setDraft}
                 note={importNote}
                 onNote={setImportNote}
-                onMap={mapText}
+                onMap={mapAndKeep}
                 onAdd={graph.nodes.length || geo.length ? addText : undefined}
                 follow={follow.state}
                 onFollow={follow.start}
@@ -2016,6 +2188,26 @@ export function LatticeApp() {
                 graph={graph}
                 forces={forces}
                 onForces={tune}
+                saved={
+                  <>
+                    <Projects
+                      active={project}
+                      status={projectStatus}
+                      runsChanged={projectRuns}
+                      onOpen={openProject}
+                      onClose={closeProject}
+                      onLoadRun={(text) => mapText(text)}
+                    />
+                    <SavedData
+                      onDeleteHistory={(key) => {
+                        clearSnapshots(key);
+                        setPending(dropHistory(key));
+                        if (key === diffKey) clearChanges();
+                      }}
+                      onRestored={reloadSaved}
+                    />
+                  </>
+                }
                 diag={() =>
                   diagnostics({
                     graph,
@@ -2154,6 +2346,18 @@ export function LatticeApp() {
             )}
             {(graph.nodes.length > 0 || geo.length > 0) && (
               <CopyAs graph={graph} geo={geo} scope={scope} />
+            )}
+            {(graph.nodes.length > 0 || geo.length > 0) && (
+              <ShareMap
+                title={reportTitle()}
+                graph={graph}
+                geo={geo}
+                labels={labels}
+                scope={scope}
+                marks={marks}
+                rules={rulesText}
+                notes={notes}
+              />
             )}
             {view === "graph" ? (
               <>
@@ -2320,6 +2524,7 @@ export function LatticeApp() {
                 vulns={tableVulns}
                 fresh={tableFresh.fresh}
                 changed={tableFresh.changed}
+                undrawn={undrawnHosts(graph)}
                 onOpen={openTableHost}
                 onScope={(addresses, state) => {
                   for (const a of addresses) setScope(a, state);
@@ -2903,11 +3108,14 @@ function MapSection({
   forces,
   onForces,
   diag,
+  saved,
 }: {
   graph: GraphData;
   forces: Forces;
   onForces: (next: Forces) => void;
   diag: () => string;
+  /** What is kept in this browser, with backup and restore. */
+  saved: React.ReactNode;
 }) {
   const counts = KINDS.map((kind) => ({
     kind,
@@ -2989,6 +3197,7 @@ function MapSection({
           matches, or through everything with a status.
         </p>
       </section>
+      {saved}
       <DiagnosticsBlock read={diag} />
     </div>
   );
