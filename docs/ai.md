@@ -69,8 +69,8 @@ There are two ways in, and they reach the same tools.
 
 In the examples, replace the path with where Lattice is on your computer.
 
-- **Tried:** Claude Code, both ways, and from WSL.
-- **Settings checked, not run yet:** Codex, Cursor's agent and Grok's CLI read the settings below without complaint, but the tools weren't signed in, so no call went through them yet.
+- **Tried:** Claude Code, both ways, and from WSL. Codex 0.174 from WSL, by the program.
+- **Settings checked, not run yet:** Cursor's agent and Grok's CLI read the settings below without complaint, but no call has gone through them yet.
 - **Not tried yet:** Claude Desktop. Its settings are the standard MCP ones.
 
 **Claude Code**
@@ -94,6 +94,8 @@ args = ["/path/to/lattice/scripts/lattice-mcp.mjs"]
 ```
 
 Or for one run, without changing the file: `codex -c 'mcp_servers.lattice.command="node"' -c 'mcp_servers.lattice.args=["/path/to/lattice/scripts/lattice-mcp.mjs"]'`. Write a Windows path with forward slashes there (`C:/path/...`): backslashes break the setting.
+
+If Codex says it can't find `codex-code-mode-host`, it can't call any tool: update Codex (`npm install -g @openai/codex@latest`).
 
 **Cursor, Claude Desktop and others** take the same command in their MCP settings:
 
