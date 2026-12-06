@@ -142,6 +142,13 @@ import { ReportMenu } from "@/components/lattice/ReportMenu";
 import { SavedData } from "@/components/lattice/SavedData";
 import { OriginFinder } from "@/components/lattice/OriginFinder";
 import { originTargets, withoutExcluded, type OriginReport } from "@/lib/geo/origin";
+import {
+  takeoverLeads,
+  takeoverState,
+  type TakeoverCheck,
+  type TakeoverLead,
+} from "@/lib/graph/takeover";
+import { TakeoverList, TakeoverPanel } from "@/components/lattice/TakeoverList";
 import { Locations } from "@/components/lattice/Locations";
 import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
 import type { ProjectInfo } from "@/lib/project/projects.server";
@@ -270,6 +277,7 @@ export function LatticeApp() {
     newIds: new Set<string>(),
     changedIds: new Set<string>(),
     vulnIds: new Set<string>(),
+    takeoverIds: new Set<string>(),
     outIds: new Set<string>(),
     hideOut: false,
     hiddenIds: new Set<string>(),
@@ -433,6 +441,8 @@ export function LatticeApp() {
   const [hideCdn, setHideCdn] = useState(hideCdnSaved);
   /** The last search for the real servers behind this map's CDN names. */
   const [originReport, setOriginReport] = useState<OriginReport | null>(null);
+  /** What the takeover checks so far found, by name. */
+  const [takeoverChecks, setTakeoverChecks] = useState<Record<string, TakeoverCheck>>({});
   const [spin, setSpin] = useState(true);
   const globeRef = useRef<GlobeHandle>(null);
   const mapViewRef = useRef<MapHandle>(null);
@@ -776,6 +786,19 @@ export function LatticeApp() {
     }
     return ids;
   }, [enrichment, graph]);
+  // Names that may be open to takeover, and the ones that look open, for the red ring.
+  const leads = useMemo(() => takeoverLeads(graph), [graph]);
+  const takeoverIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const lead of leads) {
+      if (takeoverState(lead, own(takeoverChecks, lead.name))?.hot) ids.add(lead.nodeId);
+    }
+    return ids;
+  }, [leads, takeoverChecks]);
+  const takeoverNames = useMemo(
+    () => new Set(leads.filter((l) => takeoverIds.has(l.nodeId)).map((l) => l.name)),
+    [leads, takeoverIds],
+  );
   const selected = tv.shownGraph.nodes.find((n) => n.id === selectedId) ?? null;
 
   stateRef.current.selectedId = selectedId;
@@ -789,12 +812,13 @@ export function LatticeApp() {
   stateRef.current.hiddenIds = tv.vis?.hidden ?? EMPTY_SET;
   stateRef.current.ghostIds = tv.vis?.ghost ?? EMPTY_SET;
   stateRef.current.vulnIds = vulnIds;
+  stateRef.current.takeoverIds = takeoverIds;
   stateRef.current.outIds = outIds;
   stateRef.current.hideOut = hideOut;
   // Repaint the canvas when names, change/vuln sets, or scope shift, even if the layout has settled.
   useEffect(() => {
     wakeRef.current?.();
-  }, [labels, changeIds, vulnIds, outIds, hideOut, tv.vis, view]);
+  }, [labels, changeIds, vulnIds, takeoverIds, outIds, hideOut, tv.vis, view]);
   // Sliding to a run the selected node isn't in yet puts the selection away.
   useEffect(() => {
     if (selectedId && tv.vis?.hidden.has(selectedId)) setSelectedId(null);
@@ -987,6 +1011,7 @@ export function LatticeApp() {
         newIds: stateRef.current.newIds,
         changedIds: stateRef.current.changedIds,
         vulnIds: stateRef.current.vulnIds,
+        takeoverIds: stateRef.current.takeoverIds,
         outIds: stateRef.current.outIds,
         hideOut: stateRef.current.hideOut,
         hiddenIds: stateRef.current.hiddenIds,
@@ -2229,6 +2254,28 @@ export function LatticeApp() {
                 program={scopeRules.program}
               />
             )}
+            {section === "nodes" && !worldView && (
+              <TakeoverList
+                leads={leads}
+                checks={takeoverChecks}
+                onChecks={(checked) =>
+                  setTakeoverChecks((prev) => {
+                    const next = { ...prev };
+                    for (const c of checked) next[c.name] = c;
+                    return next;
+                  })
+                }
+                excluded={(name) =>
+                  scopeRules.rules.length > 0 &&
+                  ruleVerdict([name], scopeRules.rules).state === "out"
+                }
+                program={scopeRules.program}
+                onSelect={(id) => {
+                  setView("graph");
+                  selectFromSearch(id);
+                }}
+              />
+            )}
             {section === "nodes" &&
               (worldView ? (
                 <GeoNodes
@@ -2664,6 +2711,7 @@ export function LatticeApp() {
                 vulns={tableVulns}
                 fresh={tableFresh.fresh}
                 changed={tableFresh.changed}
+                takeover={takeoverNames}
                 undrawn={undrawnHosts(graph)}
                 onOpen={openTableHost}
                 onScope={(addresses, state) => {
@@ -2835,6 +2883,12 @@ export function LatticeApp() {
                   onTag={(tag) => {
                     setQuery(tag);
                     setSection("nodes");
+                  }}
+                  takeover={{
+                    lead: leads.find((l) => l.nodeId === selected.id),
+                    check: selected.id.startsWith("dns:")
+                      ? own(takeoverChecks, selected.id.slice(4))
+                      : undefined,
                   }}
                 />
               )
@@ -3855,6 +3909,7 @@ function Inspector({
   onSelect,
   onHold,
   onTag,
+  takeover,
 }: {
   width: number;
   graph: GraphData;
@@ -3874,6 +3929,7 @@ function Inspector({
   onSelect: (id: string) => void;
   onHold: () => void;
   onTag: (tag: string) => void;
+  takeover: { lead?: TakeoverLead; check?: TakeoverCheck };
 }) {
   const address = addressFromId(node.id);
   const name = nameFor(labels, node.id);
@@ -4012,6 +4068,7 @@ function Inspector({
           busy={enrichBusy === enrichIpAddr}
           onEnrich={() => enrichIpAddr && onEnrich(enrichIpAddr)}
         />
+        <TakeoverPanel lead={takeover.lead} check={takeover.check} />
         <h3 className="mt-5 text-xs tracking-widest text-muted uppercase">
           Connected · {neighbors.length}
         </h3>

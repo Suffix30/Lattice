@@ -15,6 +15,7 @@
  * (TECHNOLOGY events), under exactly the same rules.
  */
 import { isPortNumber } from "@/lib/graph/bbot";
+import { takeoverEvents } from "@/lib/graph/takeover";
 import { cleanScanText } from "@/lib/text";
 
 export type RecordKind = "dns" | "ip" | "port" | "finding" | "web" | "tech";
@@ -216,8 +217,11 @@ export class RunReader {
       return;
     }
     if (lead === "SCAN") this.noteScan(event);
-    else if (lead === "DNS_NAME" || lead === "IP_ADDRESS") this.noteHost(event, lead);
-    else if (lead === "FINDING" || lead === "VULNERABILITY") this.noteFinding(event, lead);
+    else if (lead === "DNS_NAME" || lead === "IP_ADDRESS") {
+      this.noteHost(event, lead);
+      // A name left pointing at a service that gives missing names away (see takeover.ts).
+      for (const finding of takeoverEvents(event)) this.noteFinding(finding, "VULNERABILITY");
+    } else if (lead === "FINDING" || lead === "VULNERABILITY") this.noteFinding(event, lead);
     else if (lead === "URL") this.noteUrl(event);
     else if (lead === "TECHNOLOGY") this.noteTech(event);
     else this.notePort(event, lead);

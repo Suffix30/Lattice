@@ -7,7 +7,12 @@ import type { GeoHost } from "@/lib/geo/types";
 import { applyRun, emptyInventory, readRun } from "@/lib/monitor/inventory";
 import { eventsForRecords, modelFrom, type TimeRecord } from "@/lib/monitor/timeline";
 
-type Host = { name: string; ip: string; ports: number[] };
+/** A host; one with a CNAME points at a hosting service, and has no address once the site there is deleted. */
+type Host = { name: string; ip?: string; ports: number[]; cname?: string };
+
+// Made-up names on the services' own domains: a service is known only by its domain.
+const PROMO_APP = "northwind-promo-example.herokuapp.com";
+const DOCS_SITE = "northwind-docs-example.github.io";
 
 const TARGET = "northwind.example";
 
@@ -35,14 +40,23 @@ const RUN_3: Host[] = [
 ];
 
 // Run 4: the mail host opens submission. The FTP host is still missing, which makes two
-// runs without it: it is declared gone.
-const RUN_4: Host[] = RUN_3.map((h) =>
-  h.name.startsWith("mail.") ? { ...h, ports: [25, 587, 993] } : h,
-);
+// runs without it: it is declared gone. A promo site on Heroku and docs on GitHub Pages appear.
+const RUN_4: Host[] = [
+  ...RUN_3.map((h) => (h.name.startsWith("mail.") ? { ...h, ports: [25, 587, 993] } : h)),
+  { name: "promo.northwind.example", ip: "203.0.113.50", ports: [443], cname: PROMO_APP },
+  { name: "docs.northwind.example", ip: "203.0.113.60", ports: [443], cname: DOCS_SITE },
+];
 
-// Run 5: a monitoring host appears and the API closes its second port.
+// Run 5: a monitoring host appears and the API closes its second port. The promo app was
+// deleted on Heroku but its name still points there: open to takeover.
 const RUN_5: Host[] = [
-  ...RUN_4.map((h) => (h.name.startsWith("api.") ? { ...h, ports: [443] } : h)),
+  ...RUN_4.map((h) =>
+    h.name.startsWith("api.")
+      ? { ...h, ports: [443] }
+      : h.name.startsWith("promo.")
+        ? { name: h.name, ports: [], cname: PROMO_APP }
+        : h,
+  ),
   { name: "grafana.northwind.example", ip: "192.0.2.42", ports: [3000] },
 ];
 
@@ -67,17 +81,20 @@ function runText(n: number, hosts: Host[]): string {
   const events: unknown[] = [scanEvent(id, "RUNNING")];
   const seen = new Set<string>();
   for (const h of hosts) {
+    // BBOT lists where a name points with its addresses, and the CNAME on its own.
+    const children = h.cname ? { CNAME: [h.cname], ...(h.ip ? { A: [h.ip] } : {}) } : null;
     events.push({
       type: "DNS_NAME",
       id: `DNS_NAME:${h.name}`,
       data: h.name,
       host: h.name,
-      resolved_hosts: [h.ip],
+      resolved_hosts: [h.ip, h.cname].filter(Boolean),
+      ...(children ? { dns_children: children } : {}),
       scope_distance: 0,
       module: "sample",
-      tags: [],
+      tags: h.cname ? ["cname-record", ...(h.ip ? [] : ["a-error"])] : [],
     });
-    if (!seen.has(h.ip)) {
+    if (h.ip && !seen.has(h.ip)) {
       seen.add(h.ip);
       events.push({
         type: "IP_ADDRESS",
@@ -152,6 +169,7 @@ export function sampleTimeline(now: number): SampleTimeline {
   const byIp = new Map<string, { name: string; ports: Set<number> }>();
   for (const hosts of RUNS) {
     for (const h of hosts) {
+      if (!h.ip) continue;
       const cur = byIp.get(h.ip) ?? { name: h.name, ports: new Set<number>() };
       for (const p of h.ports) cur.ports.add(p);
       byIp.set(h.ip, cur);

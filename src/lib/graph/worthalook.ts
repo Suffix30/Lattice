@@ -82,6 +82,8 @@ export type LookContext = {
   /** How many hosts have each port open, to spot the one that stands out. */
   portCounts?: Map<number, number>;
   hostCount?: number;
+  /** Names that look open to subdomain takeover (takeover.ts). */
+  takeover?: Set<string>;
 };
 
 /** Why a host is worth a look, most important first. Empty when nothing stands out. */
@@ -99,6 +101,9 @@ export function reasonsFor(h: MapHost, ctx: LookContext = {}): Reason[] {
     );
   else if (h.findings.length)
     add("finding", 60, `${h.findings.length} ${h.findings.length === 1 ? "finding" : "findings"}`);
+
+  const open = [h.address, ...h.names].find((n) => ctx.takeover?.has(n));
+  if (open) add("takeover", 95, `${open} may be open to subdomain takeover`);
 
   const cves = own(ctx.vulns, h.address) ?? [];
   if (cves.length) add("cve", 90, `${cves.length} known ${cves.length === 1 ? "CVE" : "CVEs"}`);

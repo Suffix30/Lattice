@@ -14,6 +14,8 @@ export type ToolEvent = {
   host?: string;
   port?: number;
   resolved_hosts?: string[];
+  /** Where the name points, in BBOT's shape (httpx `-cname`). */
+  dns_children?: { CNAME: string[] };
   parent?: string;
   tags?: string[];
   module: string;
@@ -75,7 +77,12 @@ function hostPort(value: string): { host: string; port?: number } | null {
 }
 
 /** The host's own event, and an event for each address it resolves to. */
-function hostEvents(host: string, ips: string[], module: string): ToolEvent[] {
+function hostEvents(
+  host: string,
+  ips: string[],
+  module: string,
+  cnames: string[] = [],
+): ToolEvent[] {
   const out: ToolEvent[] = [];
   const addresses = [...new Set(ips.map(cleanHost).filter((ip) => hostKind(ip) === "ip"))]
     .filter((ip) => ip !== host)
@@ -89,6 +96,7 @@ function hostEvents(host: string, ips: string[], module: string): ToolEvent[] {
     data: host,
     host,
     ...(!isIp && addresses.length ? { resolved_hosts: addresses } : {}),
+    ...(!isIp && cnames.length ? { dns_children: { CNAME: cnames.slice(0, 4) } } : {}),
     scope_distance: 0,
     module,
   });
@@ -116,7 +124,10 @@ function httpx(o: Rec): ToolEvent[] {
   const { host, port, origin } = target;
   const ips = [...list(o.a), ...list(o.aaaa), str(o.host_ip), str(o.host)];
   const status = o.status_code ?? o["status-code"];
-  const events = hostEvents(host, ips, "httpx");
+  const cnames = list(o.cname)
+    .map(cleanHost)
+    .filter((c) => hostKind(c) === "name");
+  const events = hostEvents(host, ips, "httpx", cnames);
   events.push(portEvent(host, port, "httpx"));
   events.push({
     type: "URL",

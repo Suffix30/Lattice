@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import { parseScan } from "@/lib/graph/import";
 import { sampleRuns, sampleTimeline } from "@/lib/monitor/sample";
 import { stateAt } from "@/lib/monitor/timeline";
+import { takeoverLeads } from "@/lib/graph/takeover";
+import { applyRun, emptyInventory, readRun } from "@/lib/monitor/inventory";
 import { diffSnapshots, snapshotFromGraph } from "@/lib/monitor/snapshot";
 
 function snap(text: string) {
@@ -22,7 +24,7 @@ describe("sample history", () => {
         .match(/[0-9]{1,3}([.][0-9]{1,3}){3}/g) ?? [];
     expect(ips.length).toBeGreaterThan(0);
     // Only addresses reserved for documentation.
-    expect(ips.every((ip) => ip.startsWith("192.0.2.") || ip.startsWith("198.51.100."))).toBe(true);
+    expect(ips.every((ip) => /^(192.0.2|198.51.100|203.0.113)./.test(ip))).toBe(true);
   });
 
   it("shows a new host and a new port between runs one and two", () => {
@@ -36,6 +38,21 @@ describe("sample history", () => {
     expect(d.newHosts.map((h) => h.address)).toContain("jenkins.northwind.example");
     expect(d.goneHosts.map((h) => h.address)).toContain("ftp.northwind.example");
     expect(d.changedHosts.some((h) => h.closedPorts.includes(8080))).toBe(true);
+  });
+
+  it("leaves a name pointing at a deleted Heroku app in the last run", () => {
+    const runs = sampleRuns();
+    const last = parseScan(runs[4]);
+    if (!last.ok) throw new Error(last.error);
+    expect(takeoverLeads(last.graph).map((l) => [l.name, l.level])).toEqual([
+      ["promo.northwind.example", "likely"],
+      ["docs.northwind.example", "candidate"],
+    ]);
+    // A watch hears of it as a new finding in that run, not before.
+    const inv = emptyInventory();
+    runs.slice(0, 4).forEach((t, i) => applyRun(inv, readRun(t), { at: i, quiet: true }));
+    const { changes } = applyRun(inv, readRun(runs[4]), { at: 4 });
+    expect(changes.some((c) => c.kind === "finding" && c.type === "new")).toBe(true);
   });
 });
 

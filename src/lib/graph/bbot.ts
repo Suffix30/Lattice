@@ -2,6 +2,7 @@ import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/ty
 import { cleanParse } from "@/lib/graph/clean";
 import { hostRows, undrawnHosts } from "@/lib/graph/hosttable";
 import { isList, listEvent, readList } from "@/lib/graph/plainlist";
+import { cnamesOf, takeoverEvents } from "@/lib/graph/takeover";
 import { toolEvents } from "@/lib/graph/toolfeeds";
 import { pageOfLine, slimResponse, WebEvidence } from "@/lib/graph/webevidence";
 
@@ -15,6 +16,8 @@ type BbotEvent = {
   host?: string;
   port?: number;
   resolved_hosts?: string[];
+  /** Where the name points (from BBOT's `dns_children`), read by normalize. */
+  cnames?: string[];
   parent?: string;
   tags?: string[];
   module?: string;
@@ -218,6 +221,12 @@ export class BbotFeed {
 
   add(raw: BbotEvent): void {
     this.events += 1;
+    this.take(raw);
+    // A name left pointing at a service that gives missing names away gets a finding of its own.
+    for (const finding of takeoverEvents(raw as Record<string, unknown>)) this.take(finding);
+  }
+
+  private take(raw: BbotEvent): void {
     const event = normalize(raw);
     const type = String(event.type ?? "").toUpperCase();
     if (type === "SCAN") this.noteScan(event);
@@ -627,6 +636,7 @@ function normalize(value: BbotEvent): BbotEvent {
     host: str(raw.host),
     port: num(raw.port),
     resolved_hosts: strList(raw.resolved_hosts),
+    cnames: cnamesOf(raw),
     parent: str(raw.parent),
     tags: strList(raw.tags),
     module: str(raw.module),
@@ -738,7 +748,10 @@ function toNode(id: string, row: Parsed): GraphNode {
     if (Array.isArray(cves) && cves.length) push("CVEs", cves.join(", "));
   }
   if (row.event.discovery_context) push("Context", clip(row.event.discovery_context, 180));
-  if (type === "DNS_NAME") push("Addresses", addressesOf(row.event.resolved_hosts).join(", "));
+  if (type === "DNS_NAME") {
+    push("Addresses", addressesOf(row.event.resolved_hosts).join(", "));
+    push("CNAME", (row.event.cnames ?? []).join(", "));
+  }
   const tags = keptTags([], row.event.tags);
   return {
     id,
@@ -777,6 +790,16 @@ function merge(node: GraphNode, row: Parsed): void {
     const next = addressesOf(row.event.resolved_hosts, have);
     if (next.length > have.length) {
       const fact = { k: "Addresses", v: next.join(", ") };
+      if (at >= 0) node.facts[at] = fact;
+      else node.facts.push(fact);
+    }
+  }
+  if (row.event.type === "DNS_NAME" && row.event.cnames?.length) {
+    const at = node.facts.findIndex((f) => f.k === "CNAME");
+    const have = at >= 0 ? node.facts[at].v.split(", ") : [];
+    const next = [...new Set([...have, ...row.event.cnames])].slice(0, 4);
+    if (next.length > have.length) {
+      const fact = { k: "CNAME", v: next.join(", ") };
       if (at >= 0) node.facts[at] = fact;
       else node.facts.push(fact);
     }

@@ -48,7 +48,7 @@ Everything stays on your computer. Lattice listens on `localhost` only and needs
 - **Street tiles** from OpenFreeMap, only once you **zoom in** on the flat map past country level yourself. The graph, the globe and the map's world view are drawn offline.
 - **Placing hosts to the city:** Lattice's server downloads DB-IP's free city database once (from download.db-ip.com, about 130 MB, into its data folder) and reads it on your machine. Public addresses it doesn't place are looked up on ip-api.com, which sees those addresses; turn this off under **Data → Locations**.
 - **On a button press, one IP at a time:** a single-IP lookup or **Locate my connection** asks ipwho.is, and **Check exposure** asks Shodan's free InternetDB.
-- **Find the real servers** sends requests to the target's own addresses, like a scan, only after you tick that you have permission; where no DNS server can be asked directly, it asks Cloudflare's DNS over HTTPS (cloudflare-dns.com) for the domain's records.
+- **Find the real servers** and the **takeover check** send requests to the target's own names and addresses, like a scan, only after you tick that you have permission; where no DNS server can be asked directly, they ask Cloudflare's DNS over HTTPS (cloudflare-dns.com) for the names' records.
 - **The webhook**, if you set one up, gets a short message about each finished watch run (or one digest a day).
 
 Nothing else is sent. The details are in [Security and privacy](docs/security.md).
@@ -61,7 +61,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Running scans](docs/running-scans.md) | Run scan, the built-in scanner, nmap and BBOT, installing them, scanning from WSL or a VirtualBox VM |
 | [Using the map](docs/using-lattice.md) | The panels, details, the right-click menu, scope, the table, search, report, share, Copy as, keeping your work |
 | [The globe and the world map](docs/world-map.md) | How hosts are placed, how sure that is, CDN addresses and finding the real servers behind them |
-| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header |
+| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover |
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
 | [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |

@@ -7,10 +7,20 @@ const nextId = (type: string) => `${type}:${(++counter).toString(16).padStart(40
 
 export function dns(
   name: string,
-  opts: { distance?: number; resolved?: string[] } = {},
+  opts: { distance?: number; resolved?: string[]; cname?: string } = {},
 ): FixtureEvent {
+  // A name that points elsewhere carries the target in dns_children, as BBOT 2 writes it.
+  const children = opts.cname
+    ? {
+        dns_children: {
+          CNAME: [opts.cname],
+          ...(opts.resolved?.length ? { A: opts.resolved } : {}),
+        },
+      }
+    : {};
   return {
     type: "DNS_NAME",
+    ...children,
     id: nextId("DNS_NAME"),
     data: name,
     host: name,

@@ -82,6 +82,7 @@ export function HostTableView({
   vulns,
   fresh,
   changed,
+  takeover,
   undrawn = 0,
   onOpen,
   onScope,
@@ -94,6 +95,8 @@ export function HostTableView({
   vulns: Record<string, string[]>;
   fresh: Set<string>;
   changed: Set<string>;
+  /** Names that look open to subdomain takeover. */
+  takeover?: Set<string>;
   /** Hosts in the table that did not fit on the map. */
   undrawn?: number;
   onOpen: (host: MapHost) => void;
@@ -132,6 +135,7 @@ export function HostTableView({
       changed,
       portCounts: countPorts(visibleHosts),
       hostCount: visibleHosts.length,
+      takeover,
     };
     const look: Row[] = [];
     const hostRows: Row[] = [];
@@ -205,7 +209,7 @@ export function HostTableView({
     return { look, hosts: hostRows, services, findings };
     // scopeText and hostText read labels, scopeInfo and rulesOn, listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleHosts, labels, scopeInfo, rulesOn, vulns, fresh, changed]);
+  }, [visibleHosts, labels, scopeInfo, rulesOn, vulns, fresh, changed, takeover]);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();

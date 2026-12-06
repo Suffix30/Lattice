@@ -49,6 +49,8 @@ export type DrawInput = {
   changedIds?: Set<string>;
   /** Hosts with a known CVE from an exposure check (red badge). */
   vulnIds?: Set<string>;
+  /** Names that look open to takeover: a red ring. */
+  takeoverIds?: Set<string>;
   /** Out-of-scope host nodes: dimmed, or hidden when hideOut is set. */
   outIds?: Set<string>;
   hideOut?: boolean;
@@ -78,7 +80,7 @@ export function readPalette(root?: Element | null): Palette {
 
 export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void {
   const { sim, cam, width, height, dpr, palette, selectedId, hoverId, matchIds, labels } = input;
-  const { newIds, changedIds, vulnIds, outIds, hideOut, hiddenIds, ghostIds } = input;
+  const { newIds, changedIds, vulnIds, takeoverIds, outIds, hideOut, hiddenIds, ghostIds } = input;
   const neighborhood = neighborhoodOf(sim, selectedId);
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -167,6 +169,13 @@ export function drawGraph(ctx: CanvasRenderingContext2D, input: DrawInput): void
       ctx.arc(n.x - n.r * 0.72, n.y - n.r * 0.72, Math.max(2.6, 3.4 / cam.k), 0, Math.PI * 2);
       ctx.fillStyle = color;
       ctx.fill();
+    }
+    if (takeoverIds?.has(n.id)) {
+      ctx.beginPath();
+      ctx.arc(n.x, n.y, n.r + 7 / cam.k, 0, Math.PI * 2);
+      ctx.strokeStyle = VULN_COLOR;
+      ctx.lineWidth = 2 / cam.k;
+      ctx.stroke();
     }
     if (vulnIds?.has(n.id)) {
       ctx.beginPath();
@@ -371,7 +380,17 @@ function drawNode(
     ctx.lineWidth = 1.8 / k;
     ctx.stroke();
     const font = `600 ${9.5 / k}px "Outfit Variable", sans-serif`;
-    paintText(ctx, "you are here", n.x, n.y - n.r - 9 / k, font, "center", SELF_COLOR, palette.bg, 1);
+    paintText(
+      ctx,
+      "you are here",
+      n.x,
+      n.y - n.r - 9 / k,
+      font,
+      "center",
+      SELF_COLOR,
+      palette.bg,
+      1,
+    );
   }
 }
 

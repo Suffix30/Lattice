@@ -2,7 +2,7 @@
 
 # Bug bounty work
 
-Lattice can keep you inside a program's rules: what you may touch, how fast, and with which header. Only scan systems you own or have written permission to test.
+Lattice can keep you inside a program's rules (what you may touch, how fast, and with which header) and points out names that may be open to subdomain takeover. Only scan systems you own or have written permission to test.
 
 ## A program's scope
 
@@ -61,11 +61,26 @@ They travel with the scope rules (in the set, a project, a backup and a shared m
 | Built-in scanner | Every ping, port check and page read waits its turn | Sent with every page it reads; a User-Agent takes the place of Lattice's own |
 | nmap | `--max-rate` (packets a second) | Only a User-Agent, and only with the **Certificates and page titles** profile (`--script-args http.useragent=…`). nmap has no way to add any other header, and says so |
 | BBOT | BBOT has no requests-a-second setting, so Lattice runs at most that many of its web probes (httpx) at once instead, and says so | `-c web.http_headers={Name: 'value'}`, or `web.user_agent` for a User-Agent. BBOT adds it to the headers in your own BBOT settings |
-| Lattice's own checks (the origin search) | Every request waits its turn | Sent with every request |
+| Lattice's own checks (the origin search, the takeover check) | Every request waits its turn | Sent with every request |
 
 A header value can use letters, digits, spaces and punctuation, but no quotes or backslashes. `Host`, `Cookie`, `Authorization` and the headers that shape a request can't be set. A line Lattice can't read is shown under the box, and **Run** won't start a scan until it's fixed.
 
 A [scan watch](watches.md#scan-watches-lattice-runs-the-scans) takes the same two settings as `rate` and `header` in `config.json`.
+
+## Subdomain takeover
+
+A name that points (CNAME) at a hosting service keeps pointing there after the site on the service is deleted. On many services anyone can then create a site under that name and serve pages on the program's domain. Lattice knows about 30 such services (S3, GitHub Pages, Heroku, Azure, Shopify, Netlify, Zendesk and more) by their domains and by the page each shows for a site nobody has. The list comes from public research and is never complete; services change their rules.
+
+**From the scans you already have**, with no requests: BBOT writes where each name points, and so does httpx with `-cname`. Lattice adds the CNAME to the name's details, and for each name pointing at a service on the list it shows one of:
+
+- **Likely open:** the name had no address and the service gives a missing name to whoever asks for it (Heroku, Azure, Elastic Beanstalk). Lattice adds a medium finding, *Possible subdomain takeover (Heroku)*, so it shows in **Worth a look**, in **Changes** when a re-scan finds it, in a watch's webhook message and in the report. A takeover reported by BBOT's `baddns` module or a nuclei template counts as likely too.
+- **To check:** the name points at a service on the list, but whether the site there still exists takes a look at the page.
+
+Names that are likely open get a red ring on the graph. Press **Try a sample** on the empty first screen and look at `promo.northwind.example` to see one (its Heroku app was deleted in the last run); `docs.northwind.example` is one to check.
+
+**Checking them:** open **Nodes → Takeover**, tick that you have permission and press **Check**. For each name Lattice follows its CNAME chain and looks at where it ends: a name that doesn't exist (NXDOMAIN) on a service that gives names away, or a page with the service's "no such site" text, is **likely open**; a real site is **in use**; a name that no longer points at a service on the list is **no longer a lead**. Each answer says what was seen, and the name's details show the chain and what to do next. The check asks DNS about each name and sends one or two web requests to it, keeping to the program's rate and header. It leaves alone names your scope rules exclude, doesn't fetch a name that resolves to a private address, checks up to 200 names at a time and stops after a minute. `LATTICE_SCAN=off` turns it off.
+
+Lattice only looks. It never creates anything on a service. To confirm a lead, see whether the name it points at can be created with your own account, following the program's rules; programs usually want that proof without serving content to their users. Shopify, Fastly, Netlify, Vercel, Webflow and Unbounce only sometimes let a name be taken, and the answer says so.
 
 ---
 

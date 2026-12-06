@@ -1,6 +1,13 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { locationId, sshUser as sshUserPattern, startSchema } from "@/lib/scan/schema";
+import { MAX_TAKEOVER_NAMES, type TakeoverReport } from "@/lib/graph/takeover";
+import { tidyProgram } from "@/lib/scan/program";
+import {
+  locationId,
+  programSchema,
+  sshUser as sshUserPattern,
+  startSchema,
+} from "@/lib/scan/schema";
 import { SCAN_OFF, scanOff } from "@/lib/scan/switches";
 import {
   type FileTail,
@@ -116,4 +123,28 @@ export const stopScan = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<JobView | null> => {
     const { stopJob } = await import("@/lib/scan/runner.server");
     return stopJob(data.id);
+  });
+
+const hostName = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+
+/**
+ * Check names that may be open to takeover (see takeover.server.ts). It asks DNS about them
+ * and sends requests to them, so it needs the same yes as a scan, and LATTICE_SCAN=off stops it.
+ */
+export const checkTakeovers = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      names: z.array(hostName).min(1).max(MAX_TAKEOVER_NAMES),
+      authorized: z.literal(true),
+      program: programSchema.optional(),
+    }),
+  )
+  .handler(async ({ data }): Promise<TakeoverReport> => {
+    if (scanOff()) throw new Error(SCAN_OFF);
+    const { checkTakeovers: run } = await import("@/lib/graph/takeover.server");
+    return run(data.names, tidyProgram(data.program));
   });
