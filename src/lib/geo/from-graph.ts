@@ -16,10 +16,16 @@ function ipOf(facts: { k: string; v: string }[], label: string): string | null {
   return IPV4.test(label) ? label.match(IPV4)![1] : null;
 }
 
+/** The addresses a name resolved to, from its Addresses fact (see bbot.ts). */
+function resolvedOf(facts: { k: string; v: string }[]): string[] {
+  const v = facts.find((f) => f.k === "Addresses")?.v;
+  return v ? v.split(/,\s*/).filter(Boolean) : [];
+}
+
 /**
- * Hosts in a graph that have a public IPv4, with their open ports, from the host table (see
+ * Hosts in a graph that have a public address, with their open ports, from the host table (see
  * hosttable.ts). An address also gets the ports of the names that resolve to it, and a name
- * that only says which address it has (in its facts) is placed at that address.
+ * that only says which addresses it has (in its facts) is placed at those addresses.
  */
 export function publicHosts(graph: GraphData): HostLite[] {
   const rows = hostRows(graph);
@@ -43,6 +49,8 @@ export function publicHosts(graph: GraphData): HostLite[] {
       const node = nodeById.get(r.id);
       const ip = node ? ipOf(node.facts, "") : null;
       if (ip) add(ip, r.label, r.ports);
+      // The addresses BBOT resolved the name to, when it sent no event for them.
+      for (const a of node ? resolvedOf(node.facts) : []) add(a, r.label, r.ports);
     }
   }
   // Anything else that names a public address (a web page on a bare address, say) still puts

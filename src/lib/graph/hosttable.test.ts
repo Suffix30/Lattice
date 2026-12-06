@@ -104,4 +104,24 @@ describe("the host table", () => {
       { ip: "203.0.113.5", label: "www.example.com", ports: new Set([22, 443]) },
     ]);
   });
+
+  it("places a name at the addresses it resolved to when BBOT sent no event for them", () => {
+    const r = parseBbot(
+      run([
+        dns("api.example.com", { resolved: ["198.51.100.7", "2001:db8::7", "not-an-ip"] }),
+        dns("api.example.com", { resolved: ["198.51.100.8"] }),
+        dns("intra.example.com", { resolved: ["10.0.0.5"] }),
+        port("api.example.com", 443),
+      ]),
+    );
+    if (!r.ok) throw new Error("expected ok");
+    const api = r.graph.nodes.find((n) => n.id === "dns:api.example.com");
+    expect(api?.facts).toContainEqual({
+      k: "Addresses",
+      v: "198.51.100.7, 2001:db8::7, 198.51.100.8",
+    });
+    const placed = publicHosts(r.graph);
+    expect(placed.map((h) => h.ip)).toEqual(["198.51.100.7", "2001:db8::7", "198.51.100.8"]);
+    expect(placed[0]).toMatchObject({ label: "api.example.com", ports: new Set([443]) });
+  });
 });

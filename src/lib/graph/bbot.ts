@@ -347,6 +347,7 @@ function withImpliedHosts(parsed: Parsed[]): Parsed[] {
             parent: row.event.parent,
             module: row.event.module,
             scope_distance: row.event.scope_distance,
+            resolved_hosts: row.event.resolved_hosts,
             tags: [],
           },
           key,
@@ -737,6 +738,7 @@ function toNode(id: string, row: Parsed): GraphNode {
     if (Array.isArray(cves) && cves.length) push("CVEs", cves.join(", "));
   }
   if (row.event.discovery_context) push("Context", clip(row.event.discovery_context, 180));
+  if (type === "DNS_NAME") push("Addresses", addressesOf(row.event.resolved_hosts).join(", "));
   const tags = (row.event.tags ?? []).map((tag) => tag.toLowerCase()).slice(0, 12);
   return {
     id,
@@ -750,7 +752,35 @@ function toNode(id: string, row: Parsed): GraphNode {
   };
 }
 
+/** Most addresses kept for one name: a CDN name can resolve to dozens. */
+const MAX_ADDRESSES = 16;
+
+/**
+ * The addresses a name resolved to, as BBOT lists them on the name's own event. BBOT often
+ * sends no event for the addresses themselves, so this is the only place they are.
+ */
+function addressesOf(list: string[] | undefined, have: string[] = []): string[] {
+  const out = [...have];
+  for (const raw of list ?? []) {
+    const ip = raw.trim().toLowerCase();
+    const ok = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) || /^[0-9a-f:]+:[0-9a-f:]*$/.test(ip);
+    if (ok && !out.includes(ip) && out.length < MAX_ADDRESSES) out.push(ip);
+  }
+  return out;
+}
+
 function merge(node: GraphNode, row: Parsed): void {
+  // The same name seen again may have resolved to more addresses.
+  if (row.event.type === "DNS_NAME" && row.event.resolved_hosts?.length) {
+    const at = node.facts.findIndex((f) => f.k === "Addresses");
+    const have = at >= 0 ? node.facts[at].v.split(", ") : [];
+    const next = addressesOf(row.event.resolved_hosts, have);
+    if (next.length > have.length) {
+      const fact = { k: "Addresses", v: next.join(", ") };
+      if (at >= 0) node.facts[at] = fact;
+      else node.facts.push(fact);
+    }
+  }
   for (const tag of row.event.tags ?? []) {
     const value = tag.toLowerCase();
     if (!node.tags.includes(value) && node.tags.length < 12) node.tags.push(value);

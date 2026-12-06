@@ -489,7 +489,7 @@ Lattice chooses the view from the data:
 - A scan of **your own network** (private addresses like `192.168.x`, `10.x`) opens the **graph** — the network and everything on it.
 - A scan or import of **public, internet-facing hosts** opens the **globe / world map**, with each host placed by its approximate location.
 
-Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map; the fourth icon is the table. To put hosts on the world map without a scan, import a Shodan/Censys export or a list of IPs, look up a public IP in **Nodes**, or use **Locate my connection**.
+A name is placed at the public addresses it resolved to (up to 16 per name), even when BBOT reported those addresses only on the name itself, as it usually does; the addresses are listed as **Addresses** in the name's details, and searching an address finds the names on it. Private hosts have no real-world location, so they stay on the graph. You can switch views by hand any time with the icons above the map; the fourth icon is the table. To put hosts on the world map without a scan, import a Shodan/Censys export or a list of IPs, look up a public IP in **Nodes**, or use **Locate my connection**.
 
 ## Credits
 
