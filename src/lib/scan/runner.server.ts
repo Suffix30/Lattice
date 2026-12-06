@@ -622,6 +622,21 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
   );
   proc.child.on("close", (code) => {
     job.exitCode = code;
+    // nmap sending from an interface dies on its own when it goes away, before the watcher
+    // above sees it: look once more, so the run says why it ended instead of just failing.
+    if (input.iface && !stopping && code !== 0) {
+      void ifaceGone(sendsFrom, input.iface)
+        .then((gone) => {
+          if (!gone) return;
+          job.error = `The network interface ${input.iface} went down during the scan, so it was stopped.`;
+          logLine(job, job.error);
+          job.endReason ??= "interface-down";
+        })
+        .finally(() => closed(code));
+    } else closed(code);
+  });
+
+  function closed(code: number | null) {
     if (stopping) {
       job.endReason ??= "stopped";
       finish(job, "stopped");
@@ -639,9 +654,19 @@ export async function launch(raw: LaunchInput, opts: LaunchOpts): Promise<JobVie
           `${ENGINE_NAME[input.engine]} exited with code ${code}. ${job.log.at(-1) ?? ""}`.trim(),
       );
     }
-  });
+  }
 
   return view(job, false);
+}
+
+/** True only when a check of the location worked and the interface is not among its networks. */
+async function ifaceGone(at: { id: string; sshUser?: string }, iface: string): Promise<boolean> {
+  try {
+    const now = await locationDetail(at.id, at.sshUser, true);
+    return now.ok && !now.networks.some((n) => n.name === iface);
+  } catch {
+    return false;
+  }
 }
 
 /**

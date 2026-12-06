@@ -8,6 +8,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const launched: { cmd: string; args: string[]; child: EventEmitter }[] = [];
 /** While on, fake scans run until stopped. */
 const hold = vi.hoisted(() => ({ on: false }));
+/** The networks the location reports; a test may take one away. */
+const nets = vi.hoisted(() => ({
+  list: [{ name: "eth9", address: "192.0.2.5", cidr: "192.0.2.0/24", kind: "lan" }],
+}));
 
 vi.mock("@/lib/scan/locations.server", () => {
   const loc = { id: "local", kind: "local", name: "pc", label: "This PC", state: "running" };
@@ -24,7 +28,7 @@ vi.mock("@/lib/scan/locations.server", () => {
       ok: true,
       os: "linux",
       tools: { builtin: tool, nmap: tool, bbot: tool },
-      networks: [{ name: "eth9", address: "192.0.2.5", cidr: "192.0.2.0/24", kind: "lan" }],
+      networks: nets.list,
     }),
     findLocalTool: async (name: string) => name,
     startLocation: async () => undefined,
@@ -278,5 +282,34 @@ describe("required network interface", () => {
     const args = launched[0].args;
     expect(args.slice(args.indexOf("-e"), args.indexOf("-e") + 2)).toEqual(["-e", "eth9"]);
     expect(args.indexOf("-e")).toBeLessThan(args.indexOf("--"));
+  });
+
+  it("says the interface went down when nmap dies because it did", async () => {
+    hold.on = true;
+    const saved = nets.list;
+    try {
+      for (const gone of [true, false]) {
+        launched.length = 0;
+        nets.list = saved;
+        const ends: { reason: string; error?: string }[] = [];
+        await launch(
+          { ...base, iface: "eth9" },
+          { origin: "watch", watchId: WATCH, onEnd: (e) => ends.push(e) },
+        );
+        if (gone) nets.list = [];
+        launched[0].child.emit("close", 1);
+        await new Promise((r) => setTimeout(r, 10));
+        expect(ends).toHaveLength(1);
+        if (gone) {
+          expect(ends[0].reason).toBe("interface-down");
+          expect(ends[0].error).toMatch(/eth9 went down during the scan/);
+        } else {
+          expect(ends[0].reason).toBe("exited");
+        }
+      }
+    } finally {
+      nets.list = saved;
+      hold.on = false;
+    }
   });
 });
