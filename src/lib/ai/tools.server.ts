@@ -4,6 +4,7 @@
  * leads, scope and raw scanner output. Everything here only reads: nothing scans, writes or
  * goes online. The page's own browser storage is not reachable from here; a project is.
  */
+import { LEVEL_LABEL, freshNames, freshScore } from "@/lib/graph/freshness";
 import { lookGroups, originLeads } from "@/lib/graph/lookalike";
 import { combineGraphs } from "@/lib/graph/combine";
 import { hostRows, mapHosts, severityRank, type HostRow } from "@/lib/graph/hosttable";
@@ -397,5 +398,53 @@ export async function runs(args: { program: string }) {
   return {
     program: p.program,
     runs: p.runs.map((r) => ({ run: r.run, at: new Date(r.at).toISOString(), name: r.name })),
+  };
+}
+
+/**
+ * Duplicate risk for a program's names, from the lookups the page already ran (kept a week in
+ * the data folder). Sends nothing: a name never looked up is listed as such.
+ */
+export async function freshness(args: { program: string; run?: string }) {
+  const p = await programOf(args.program);
+  const { graph, run } = await graphOf(p, args.run);
+  const names = freshNames(graph);
+  const { keptFreshness } = await import("@/lib/graph/freshness.server");
+  const now = Date.now();
+  const kept = new Map(
+    (
+      await keptFreshness(
+        names.map((n) => n.name),
+        now,
+      )
+    ).map((c) => [c.name, c]),
+  );
+  const scored = names
+    .filter((n) => kept.has(n.name))
+    .map((n) => {
+      const c = kept.get(n.name)!;
+      const s = freshScore(c.signals, now);
+      return {
+        name: n.name,
+        risk: s.risk,
+        level: LEVEL_LABEL[s.level],
+        why: s.reasons,
+        ...(s.partial ? { partial: true } : {}),
+        lookedUp: new Date(c.at).toISOString(),
+      };
+    })
+    .sort((a, b) => a.risk - b.risk)
+    .slice(0, MAX_ROWS);
+  const missing = names.filter((n) => !kept.has(n.name)).map((n) => n.name);
+  return {
+    program: p.program,
+    run,
+    names: scored,
+    ...(missing.length
+      ? {
+          notLookedUp: missing.slice(0, MAX_ROWS),
+          note: "Look these up in Lattice's page (Nodes → Duplicate risk): it asks crt.sh, the Internet Archive and Shodan.",
+        }
+      : {}),
   };
 }

@@ -230,6 +230,15 @@ describe("the tools, over a project on disk", () => {
     );
     await expect(call("lattice_raw", { program, run: "nope" })).rejects.toThrow(/no run/);
   });
+
+  it("reads duplicate risk from earlier lookups only", async () => {
+    const f = await call("lattice_freshness", { program });
+    expect(f.program).toBe(program);
+    // Names that lead only to documentation addresses aren't worth looking up; one with no
+    // address is, and nothing has looked it up yet.
+    expect(f.names).toEqual([]);
+    expect(f.notLookedUp).toEqual(["promo.northwind.example"]);
+  });
 });
 
 describe("the stdio bridge", () => {

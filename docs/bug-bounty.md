@@ -119,6 +119,21 @@ It searches the map on screen, the newest run of every scan history this browser
 
 Fingerprints and page titles are kept on the newest run of each history only, so a long history stays small; runs saved before this version have only their software to compare. In the sample, `jenkins.northwind.example` has a finding, and `build.northwind.example` (run 5) has the same favicon and page title and none yet.
 
+## Duplicate risk
+
+A finding on a host every hunter has looked at is likely a duplicate. **Nodes → Duplicate risk** says how picked over each name in the map is, from four public records, and lists the fresh ones first:
+
+| Asked | What raises the risk |
+|---|---|
+| crt.sh (Certificate Transparency), or Cert Spotter when crt.sh doesn't answer | A certificate names it: up to 25 the older the first one is. None at all means tools that watch new certificates never saw it |
+| The Internet Archive | It was archived: 10 in the last year, 20 before |
+| Shodan's InternetDB, for its public addresses | Shodan knows the name 20, or has its address 10; 5 more if Shodan lists CVEs for it. A CDN's address says nothing about the name, so only the name counts there |
+| The public bounty program lists ([bounty-targets-data](https://github.com/arkadiyt/bounty-targets-data)) | A public program names it 30, or covers it with a wildcard 15 |
+
+Under 30 is **Fresh**, under 60 **Some eyes**, the rest **Picked over**. A source that doesn't answer keeps what it said last time; if it never has, that part is left out of the score and the label gets a `?`. crt.sh is often down, so Cert Spotter is asked in its place, and the Internet Archive can take most of a minute. It is a hint for where to look first, not a measure: a fresh name can still have been reported.
+
+**Look up** sends each name to crt.sh (or Cert Spotter) and the Internet Archive and each of its public addresses to Shodan, and downloads the public lists from GitHub once a day (that download sends nothing). Nothing goes to the target, so it doesn't ask for permission to test; names your scope rules exclude, names only ever seen with private addresses, and internal names (`.local`, `.internal`…) are never sent. It looks up 50 at a time, those never looked up first; crt.sh is slow, so a batch takes a minute or two. What it finds is kept in Lattice's data folder for a week and shown again when the names are on the map, and a [connected AI tool](ai.md) can read it with `lattice_freshness`.
+
 ---
 
 [← Back to the README](../README.md)

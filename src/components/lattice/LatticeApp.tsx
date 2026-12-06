@@ -149,6 +149,8 @@ import {
   type TakeoverLead,
 } from "@/lib/graph/takeover";
 import { TakeoverList, TakeoverPanel } from "@/components/lattice/TakeoverList";
+import { FreshnessList } from "@/components/lattice/FreshnessList";
+import { freshNames } from "@/lib/graph/freshness";
 import { LookAlikePanel, LookAlikes } from "@/components/lattice/LookAlikes";
 import { VariantPanel } from "@/components/lattice/Variants";
 import { lookGroups, originLeads, sharedBy, type OriginLead } from "@/lib/graph/lookalike";
@@ -792,6 +794,7 @@ export function LatticeApp() {
   }, [enrichment, graph]);
   // Names that may be open to takeover, and the ones that look open, for the red ring.
   const leads = useMemo(() => takeoverLeads(graph), [graph]);
+  const freshList = useMemo(() => freshNames(graph), [graph]);
   const takeoverIds = useMemo(() => {
     const ids = new Set<string>();
     for (const lead of leads) {
@@ -2287,6 +2290,19 @@ export function LatticeApp() {
                   ruleVerdict([name], scopeRules.rules).state === "out"
                 }
                 program={scopeRules.program}
+                onSelect={(id) => {
+                  setView("graph");
+                  selectFromSearch(id);
+                }}
+              />
+            )}
+            {section === "nodes" && !worldView && (
+              <FreshnessList
+                names={freshList}
+                excluded={(name) =>
+                  scopeRules.rules.length > 0 &&
+                  ruleVerdict([name], scopeRules.rules).state === "out"
+                }
                 onSelect={(id) => {
                   setView("graph");
                   selectFromSearch(id);

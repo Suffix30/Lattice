@@ -49,6 +49,7 @@ Everything stays on your computer. Lattice listens on `localhost` only and needs
 - **Placing hosts to the city:** Lattice's server downloads DB-IP's free city database once (from download.db-ip.com, about 130 MB, into its data folder) and reads it on your machine. Public addresses it doesn't place are looked up on ip-api.com, which sees those addresses; turn this off under **Data → Locations**.
 - **On a button press, one IP at a time:** a single-IP lookup or **Locate my connection** asks ipwho.is, and **Check exposure** asks Shodan's free InternetDB.
 - **Find the real servers** and the **takeover check** send requests to the target's own names and addresses, like a scan, only after you tick that you have permission; where no DNS server can be asked directly, they ask Cloudflare's DNS over HTTPS (cloudflare-dns.com) for the names' records.
+- **Duplicate risk**, on a button press: each name goes to crt.sh (or Cert Spotter, api.certspotter.com, when crt.sh is down) and the Internet Archive (web.archive.org), its public addresses to Shodan's InternetDB, and the public bounty program lists are downloaded from GitHub (raw.githubusercontent.com). Nothing goes to the target. See [Duplicate risk](docs/bug-bounty.md#duplicate-risk).
 - **The webhook**, if you set one up, gets a short message about each finished watch run (or one digest a day).
 - **An AI tool you connect** (see [Connecting an AI tool](docs/ai.md)) reads your scans through Lattice and sends what it reads to its own model's provider, unless that model runs on your computer. Lattice itself sends nothing to any AI service. Only if you start Lattice with `LATTICE_AI_SCAN=on` can the tool start scans, and only of what the project's scope rules cover.
 
@@ -62,7 +63,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Running scans](docs/running-scans.md) | Run scan, the built-in scanner, nmap and BBOT, installing them, scanning from WSL or a VirtualBox VM |
 | [Using the map](docs/using-lattice.md) | The panels, details, the right-click menu, scope, the table, search, report, share, Copy as, keeping your work |
 | [The globe and the world map](docs/world-map.md) | How hosts are placed, how sure that is, CDN addresses and finding the real servers behind them |
-| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover, hosts that share a certificate or page, variant hunting across your programs |
+| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header, subdomain takeover, hosts that share a certificate or page, variant hunting across your programs, duplicate risk |
 | [Connecting an AI tool](docs/ai.md) | Lattice as an MCP server: what Claude Code, Codex, Cursor or a local model can read, letting it scan in scope, connecting one, from WSL too |
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
 | [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, webhooks, running on a VPS, the data folder |

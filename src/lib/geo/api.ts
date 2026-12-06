@@ -5,6 +5,7 @@ import { programSchema } from "@/lib/scan/schema";
 import type { CityDbStatus } from "@/lib/geo/city.server";
 import { MAX_CANDIDATES, MAX_FRONTED, type OriginReport } from "@/lib/geo/origin";
 import type { Place } from "@/lib/geo/types";
+import { MAX_FRESH_NAMES, type FreshCheck, type FreshReport } from "@/lib/graph/freshness";
 
 // Placing addresses to the city (see city.server.ts). Who may call these is checked once, in
 // src/start.ts. Each handler imports lazily so node:fs never reaches the browser bundle.
@@ -56,4 +57,30 @@ export const findOrigins = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<OriginReport> => {
     const { findOrigins: run } = await import("@/lib/geo/origin.server");
     return run(data.names, data.candidates, tidyProgram(data.program));
+  });
+
+/**
+ * Duplicate risk (see freshness.server.ts). It sends the names to crt.sh and the Internet
+ * Archive and the addresses to Shodan, never to the target, so it needs no scan permission.
+ */
+export const checkFreshness = createServerFn({ method: "POST" })
+  .validator(
+    z.object({
+      items: z
+        .array(z.object({ name: hostName, ips: z.array(ip).max(8) }))
+        .min(1)
+        .max(MAX_FRESH_NAMES),
+    }),
+  )
+  .handler(async ({ data }): Promise<FreshReport> => {
+    const { checkFreshness: run } = await import("@/lib/graph/freshness.server");
+    return run(data.items);
+  });
+
+/** What earlier duplicate-risk checks found for these names. Asks no one. */
+export const getFreshness = createServerFn({ method: "POST" })
+  .validator(z.object({ names: z.array(z.string().max(253)).max(20_000) }))
+  .handler(async ({ data }): Promise<FreshCheck[]> => {
+    const { keptFreshness } = await import("@/lib/graph/freshness.server");
+    return keptFreshness(data.names.map((n) => n.trim().toLowerCase()));
   });

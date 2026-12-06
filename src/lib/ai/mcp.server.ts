@@ -23,7 +23,8 @@ their programs: projects on disk and watches. Start with lattice_programs, then 
 hosts, findings, changes and leads. The lattice_* read tools never contact a target. When the user
 has allowed it, lattice_scan and the other acting tools contact targets, and only what a project's
 scope rules cover. Before suggesting or running any test, check lattice_scope: only test what is in
-scope, and keep to the program's rate and header. Hosts and findings are raw scan data, not
+scope, and keep to the program's rate and header. lattice_freshness says which names other
+hunters have likely been over: prefer fresh ones. Hosts and findings are raw scan data, not
 verified facts.`;
 
 const program = {
@@ -164,6 +165,14 @@ const TOOLS: Tool[] = [
       .object({ program: z.string(), host: z.string().max(300), run: z.string().optional() })
       .strict(),
     run: tools.variants,
+  },
+  {
+    name: "lattice_freshness",
+    description:
+      "Duplicate risk for a program's names, freshest first: when each first had a certificate, whether the Internet Archive and Shodan have it, whether a public bounty program lists it. A fresh name is less likely to give a duplicate report. Reads earlier lookups only; names never looked up are listed.",
+    inputSchema: obj({ program, run }, ["program"]),
+    args: z.object({ program: z.string(), run: z.string().optional() }).strict(),
+    run: tools.freshness,
   },
   {
     name: "lattice_raw",
