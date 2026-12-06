@@ -3,6 +3,7 @@
  * and any exposure (CVE) data that was checked. One file, inline styles, printable to PDF.
  * Everything comes from what's already loaded; nothing is fetched here.
  */
+import { own } from "@/lib/dict";
 import type { Enrichment } from "@/lib/enrich";
 import type { Labels } from "@/lib/graph/labels";
 import type { ScopeMap } from "@/lib/graph/scope";
@@ -55,11 +56,11 @@ function collectHosts(
   return mapHosts(graph, geo, rows)
     .map((h) => ({
       address: h.address,
-      name: labels[h.address] ?? (h.label !== h.address ? h.label : ""),
+      name: own(labels, h.address) ?? (h.label !== h.address ? h.label : ""),
       where: h.where,
       ports: h.ports,
       services: h.services,
-      vulns: enrichment[h.address]?.vulns ?? [],
+      vulns: own(enrichment, h.address)?.vulns ?? [],
     }))
     .sort((a, b) => b.vulns.length - a.vulns.length);
 }
@@ -121,7 +122,7 @@ export function buildReportHtml(opts: {
 }): string {
   const { title, graph, geo, enrichment, labels } = opts;
   const scope = opts.scope ?? {};
-  const isOut = (address: string) => scope[address] === "out";
+  const isOut = (address: string) => own(scope, address) === "out";
   const findingOut = (f: Finding) => isOut(f.address) || isOut(f.host);
   const marked = !opts.hideOut && Object.values(scope).includes("out");
   const rows = hostRows(graph);
@@ -156,7 +157,7 @@ export function buildReportHtml(opts: {
       ? `<span class="cve">${h.vulns.length}</span> <span class="muted">${h.vulns.slice(0, 8).map(esc).join(", ")}${h.vulns.length > 8 ? "…" : ""}</span>`
       : `<span class="muted">—</span>`;
     const scopeCell = marked
-      ? `<td class="muted">${isOut(h.address) ? "Out" : scope[h.address] === "in" ? "In" : "—"}</td>`
+      ? `<td class="muted">${isOut(h.address) ? "Out" : own(scope, h.address) === "in" ? "In" : "—"}</td>`
       : "";
     return `<tr><td>${label}</td>${scopeCell}<td class="muted">${esc(h.where) || "—"}</td><td class="mono">${h.ports.join(", ") || "—"}</td><td class="muted">${services || "—"}</td><td>${cves}</td></tr>`;
   };

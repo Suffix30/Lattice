@@ -3,6 +3,7 @@
  * first, each with its reason. Nothing here goes online; it reads the host table, the
  * exposure checks you already ran and what changed since the last run.
  */
+import { own } from "@/lib/dict";
 import type { MapHost } from "@/lib/graph/hosttable";
 import { isPrivate } from "@/lib/scan/target";
 
@@ -99,7 +100,7 @@ export function reasonsFor(h: MapHost, ctx: LookContext = {}): Reason[] {
   else if (h.findings.length)
     add("finding", 60, `${h.findings.length} ${h.findings.length === 1 ? "finding" : "findings"}`);
 
-  const cves = ctx.vulns?.[h.address] ?? [];
+  const cves = own(ctx.vulns, h.address) ?? [];
   if (cves.length) add("cve", 90, `${cves.length} known ${cves.length === 1 ? "CVE" : "CVEs"}`);
 
   if (pub) {

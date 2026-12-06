@@ -63,6 +63,7 @@ const MiniMap = lazy(() =>
 import { RunTab, type MapMeta, type MapOpts } from "@/components/lattice/RunTab";
 import { drawGraph, kindLabel, readPalette, type Palette } from "@/lib/graph/draw";
 import { EMPTY_GRAPH, searchNodes } from "@/lib/graph/search";
+import { copyDict, dict, dictFrom, own } from "@/lib/dict";
 import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/lib/graph/labels";
 import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
 import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
@@ -191,7 +192,7 @@ export function LatticeApp() {
     importOpen: false,
     layoutOpen: false,
     dockOpen: true,
-    labels: {} as Labels,
+    labels: dict<string>(),
     newIds: new Set<string>(),
     changedIds: new Set<string>(),
     vulnIds: new Set<string>(),
@@ -222,22 +223,22 @@ export function LatticeApp() {
   /** What the shown comparison is against, when you picked it with "Compare the map with". */
   const [compareLabel, setCompareLabel] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>({});
+  const [enrichment, setEnrichment] = useState<Record<string, Enrichment>>(dict);
   const [enrichBusy, setEnrichBusy] = useState<string | null>(null);
   /** Opt-in: ask Shodan's free InternetDB what it knows about one public IP. */
   async function enrichHost(ip: string) {
-    if (enrichment[ip] || enrichBusy) return;
+    if (own(enrichment, ip) || enrichBusy) return;
     setEnrichBusy(ip);
     try {
       const e = await enrichIp(ip);
-      if (e) setEnrichment((cur) => ({ ...cur, [ip]: e }));
+      if (e) setEnrichment((cur) => dictFrom([...Object.entries(cur), [ip, e]]));
     } finally {
       setEnrichBusy(null);
     }
   }
   // In/out marks set by hand. What the rest of the page reads is `scope`, below: these marks
   // over the scope rules.
-  const [marks, setScopeMap] = useState<ScopeMap>({});
+  const [marks, setScopeMap] = useState<ScopeMap>(dict);
   const [rulesText, setRulesText] = useState("");
   const [hideOut, setHideOut] = useState(false);
   const [savedQueries, setSavedQueries] = useState<string[]>([]);
@@ -263,18 +264,18 @@ export function LatticeApp() {
   /** Mark a host in or out of scope (or clear it with null), stored in the browser. */
   const setScope = (address: string, state: ScopeState | null) => {
     setScopeMap((cur) => {
-      const next = { ...cur };
+      const next = copyDict(cur);
       if (state) next[address] = state;
       else delete next[address];
       saveScope(next, markSet);
       return next;
     });
   };
-  const [labels, setLabels] = useState<Labels>({});
+  const [labels, setLabels] = useState<Labels>(dict);
   /** Give a host a name (or clear it with an empty string), stored in the browser. */
   const setLabel = (address: string, name: string) => {
     setLabels((cur) => {
-      const next = { ...cur };
+      const next = copyDict(cur);
       const trimmed = name.trim();
       if (trimmed) next[address] = trimmed;
       else delete next[address];
@@ -302,8 +303,8 @@ export function LatticeApp() {
   /** Forget every name and mark in the set in use. Default stays; another set is removed. */
   const clearMarkSet = () => {
     clearSet(markSet);
-    setLabels({});
-    setScopeMap({});
+    setLabels(dict());
+    setScopeMap(dict());
     setRulesText("");
     if (markSet !== DEFAULT_SET) {
       const next: SetList = {
@@ -350,13 +351,13 @@ export function LatticeApp() {
             (h) => haversineKm(radiusCenter.lat, radiusCenter.lon, h.lat, h.lon) <= radiusKm,
           )
         : tv.timedGeo;
-    const base = hideOut ? inRadius.filter((h) => scope[h.ip] !== "out") : inRadius;
+    const base = hideOut ? inRadius.filter((h) => own(scope, h.ip) !== "out") : inRadius;
     const newIps = new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []);
     const changedIps = new Set(diff?.hasPrev ? diff.changedHosts.map((h) => h.address) : []);
     return base.map((h) => {
-      const dim = scope[h.ip] === "out" || h.dim === true;
+      const dim = own(scope, h.ip) === "out" || h.dim === true;
       // On the slider, the run on show decides what is new, not the last comparison.
-      const flag: GeoHost["flag"] = enrichment[h.ip]?.vulns.length
+      const flag: GeoHost["flag"] = own(enrichment, h.ip)?.vulns.length
         ? "vuln"
         : timeline
           ? h.flag
@@ -365,7 +366,7 @@ export function LatticeApp() {
             : changedIps.has(h.ip)
               ? "changed"
               : undefined;
-      const label = labels[h.ip] ?? h.label;
+      const label = own(labels, h.ip) ?? h.label;
       return flag || dim || label !== h.label ? { ...h, label, flag, dim } : h;
     });
   }, [
@@ -387,7 +388,9 @@ export function LatticeApp() {
   const worldView = view === "globe" || view === "map";
   const geoSelRaw = tv.timedGeo.find((h) => h.id === geoSelId) ?? null;
   const geoSel =
-    geoSelRaw && labels[geoSelRaw.ip] ? { ...geoSelRaw, label: labels[geoSelRaw.ip] } : geoSelRaw;
+    geoSelRaw && own(labels, geoSelRaw.ip)
+      ? { ...geoSelRaw, label: own(labels, geoSelRaw.ip)! }
+      : geoSelRaw;
   const [lookupBusy, setLookupBusy] = useState(false);
   const [lookupNote, setLookupNote] = useState<string | null>(null);
   const focusGeo = (host: GeoHost) => {
@@ -488,7 +491,7 @@ export function LatticeApp() {
   // What the table view needs besides the host table: CVEs from exposure checks, and what
   // the last comparison found new or changed.
   const tableVulns = useMemo(
-    () => Object.fromEntries(Object.values(enrichment).map((e) => [e.ip, e.vulns])),
+    () => dictFrom(Object.values(enrichment).map((e) => [e.ip, e.vulns] as const)),
     [enrichment],
   );
   const tableFresh = useMemo(
@@ -2361,12 +2364,12 @@ export function LatticeApp() {
                 key={markSet}
                 host={geoSel}
                 width={Math.min(detailsW, detailsMax)}
-                name={labels[geoSel.ip] ?? ""}
+                name={own(labels, geoSel.ip) ?? ""}
                 onRename={setLabel}
-                scopeInfo={scopeInfo[geoSel.ip]}
+                scopeInfo={own(scopeInfo, geoSel.ip)}
                 rulesOn={scopeRules.rules.length > 0}
                 onScope={(s) => setScope(geoSel.ip, s)}
-                enrichment={enrichment[geoSel.ip] ?? null}
+                enrichment={own(enrichment, geoSel.ip) ?? null}
                 onEnrich={() => enrichHost(geoSel.ip)}
                 enrichBusy={enrichBusy === geoSel.ip}
                 onClose={() => setGeoSelId(null)}
@@ -2950,13 +2953,13 @@ function ChangeGroup({
   onSelect: (addr: string) => void;
 }) {
   if (!items.length) return null;
-  const ranked = rankChanges(items, (a) => scope[a]);
+  const ranked = rankChanges(items, (a) => own(scope, a));
   const detail = (h: HostChange) => {
     if (kind === "gone")
       return h.closedPorts.length ? `had ${h.closedPorts.join(", ")}` : h.address;
     const found = h.newFindings.length;
     const bits = [
-      scope[h.address] === "out" ? "out of scope" : "",
+      own(scope, h.address) === "out" ? "out of scope" : "",
       found ? `${found} new finding${found > 1 ? "s" : ""}` : "",
       h.newPorts.length ? `+${h.newPorts.join(", ")}` : "",
       h.closedPorts.length ? `−${h.closedPorts.join(", ")}` : "",
@@ -3020,7 +3023,7 @@ function ChangesSection({
   /** Forget this history. Missing for a watch run, whose history the server keeps. */
   onClear?: () => void;
 }) {
-  const display = (h: HostChange) => labels[h.address] ?? h.label;
+  const display = (h: HostChange) => own(labels, h.address) ?? h.label;
   if (!diff || !target) {
     return (
       <div className="grid gap-3 text-xs text-pretty">
@@ -3221,7 +3224,7 @@ function Inspector({
         )}
         {address && (
           <ScopeControl
-            info={scopeInfo[address]}
+            info={own(scopeInfo, address)}
             rulesOn={rulesOn}
             onSet={(s) => onScope(address, s)}
           />
@@ -3256,7 +3259,7 @@ function Inspector({
         </ul>
         <ExposurePanel
           ip={enrichIpAddr}
-          enrichment={enrichIpAddr ? (enrichment[enrichIpAddr] ?? null) : null}
+          enrichment={enrichIpAddr ? (own(enrichment, enrichIpAddr) ?? null) : null}
           busy={enrichBusy === enrichIpAddr}
           onEnrich={() => enrichIpAddr && onEnrich(enrichIpAddr)}
         />

@@ -1,4 +1,5 @@
 import type { Fact, GraphData, GraphLink, GraphNode, Kind } from "@/lib/graph/types";
+import { cleanParse } from "@/lib/graph/clean";
 import { isList, listEvent, readList } from "@/lib/graph/plainlist";
 import { toolEvents } from "@/lib/graph/toolfeeds";
 import { pageOfLine, slimResponse, WebEvidence } from "@/lib/graph/webevidence";
@@ -225,7 +226,7 @@ export class BbotFeed {
       };
     }
     const drawn = draw(this.rows, this.events, this.distant, this.web);
-    return this.scan ? { ...drawn, scan: this.scan } : drawn;
+    return cleanParse(this.scan ? { ...drawn, scan: this.scan } : drawn);
   }
 
   /** What a page said about itself, kept for the site's node. */

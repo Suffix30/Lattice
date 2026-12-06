@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { FileUp, Layers, Loader2, Radio, Square } from "lucide-react";
 import type { MapMeta } from "@/components/lattice/RunTab";
 import type { FollowState } from "@/components/lattice/useFollow";
-import { getRunnerInfo } from "@/lib/scan/api";
-import type { RunnerInfo } from "@/lib/scan/types";
+import { getRunnerInfo, listRecent } from "@/lib/scan/api";
+import type { RecentScan, RunnerInfo } from "@/lib/scan/types";
 import { KeyNotice } from "@/components/lattice/KeyNotice";
 import { isKeyRefusal } from "@/lib/auth/key";
 
@@ -166,6 +166,15 @@ function looksPosix(path: string): boolean {
   return (p.startsWith("/") || p.startsWith("~")) && !p.startsWith("//");
 }
 
+/** How long ago, in a few words. */
+function ago(ms: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 90) return "just now";
+  if (s < 5400) return `${Math.round(s / 60)} min ago`;
+  if (s < 129_600) return `${Math.round(s / 3600)} h ago`;
+  return `${Math.round(s / 86_400)} days ago`;
+}
+
 function bytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
@@ -193,6 +202,10 @@ function FollowFile({
   const active = follow?.status === "starting" || follow?.status === "following";
 
   const [asked, setAsked] = useState(0);
+  /** BBOT's recent scans at the chosen location, and why there are none to show. */
+  const [recent, setRecent] = useState<RecentScan[]>([]);
+  const [recentNote, setRecentNote] = useState<string | null>(null);
+  const [recentAsked, setRecentAsked] = useState(0);
 
   useEffect(() => {
     try {
@@ -218,6 +231,27 @@ function FollowFile({
       gone = true;
     };
   }, [asked]);
+
+  const ready = Boolean(info?.enabled);
+  const askAt = active && follow ? follow.location : location;
+  useEffect(() => {
+    if (!ready || active) return;
+    let gone = false;
+    listRecent({ data: { location: askAt } })
+      .then((list) => {
+        if (gone) return;
+        setRecent(list);
+        setRecentNote(null);
+      })
+      .catch((err: unknown) => {
+        if (gone) return;
+        setRecent([]);
+        setRecentNote(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      gone = true;
+    };
+  }, [ready, active, askAt, recentAsked]);
 
   // Keep "last new events 3s ago" current while following.
   useEffect(() => {
@@ -252,7 +286,9 @@ function FollowFile({
     onFollow(location, clean);
   }
 
-  const ago = follow?.grewAt ? Math.max(0, Math.round((Date.now() - follow.grewAt) / 1000)) : null;
+  const since = follow?.grewAt
+    ? Math.max(0, Math.round((Date.now() - follow.grewAt) / 1000))
+    : null;
 
   return (
     <div className="grid gap-2 rounded-xl border border-line p-3">
@@ -289,6 +325,30 @@ function FollowFile({
             aria-label="Path to a BBOT output.json"
             className="h-10 w-full rounded-xl border border-line bg-bg px-3 text-xs text-fg outline-none focus-visible:border-accent disabled:opacity-60"
           />
+          {!active && (
+            <label className="flex items-center gap-1.5 text-muted">
+              Recent scans
+              <select
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) changePath(e.target.value);
+                }}
+                onFocus={() => setRecentAsked((n) => n + 1)}
+                aria-label="Recent BBOT scans"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-line bg-bg px-2 text-xs text-fg outline-none focus-visible:border-accent"
+              >
+                <option value="">
+                  {recent.length ? "Pick a scan to fill the path" : "None found in ~/.bbot/scans"}
+                </option>
+                {recent.map((r) => (
+                  <option key={r.path} value={r.path}>
+                    {r.name} · {bytes(r.size)} · {ago(r.mtime)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {!active && recentNote && <p className="text-pretty text-muted">{recentNote}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 text-muted">
               on
@@ -336,7 +396,9 @@ function FollowFile({
           )}
           {follow.status === "following" &&
             `Following · ${bytes(follow.read)} read` +
-              (ago != null ? ` · last new events ${ago < 2 ? "just now" : `${ago}s ago`}` : "")}
+              (since != null
+                ? ` · last new events ${since < 2 ? "just now" : `${since}s ago`}`
+                : "")}
           {follow.status === "stopped" && `Stopped following · ${bytes(follow.read)} read`}
           {follow.status === "error" && "Couldn't follow that file."}
           {follow.note && <p className="text-fg">{follow.note}</p>}

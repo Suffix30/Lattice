@@ -1,10 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { locationId, sshUser as sshUserPattern, startSchema } from "@/lib/scan/schema";
+import { SCAN_OFF, scanOff } from "@/lib/scan/switches";
 import {
   type FileTail,
   type JobView,
   type LocationDetail,
+  type RecentScan,
   type RunLogEntry,
   type RunnerInfo,
   type SshKeyInfo,
@@ -94,6 +96,19 @@ export const tailFile = createServerFn({ method: "POST" })
   .handler(async ({ data }): Promise<FileTail> => {
     const { tailAt } = await import("@/lib/scan/follow.server");
     return tailAt(data.location, data.path, data.offset, Boolean(data.skip));
+  });
+
+/**
+ * BBOT's recent scans on this PC or in a WSL distro, for Follow's picker. Like every server
+ * function it needs the launch key (src/start.ts). It reads files at a location, so
+ * LATTICE_SCAN=off stops it, as it stops tailFile.
+ */
+export const listRecent = createServerFn({ method: "POST" })
+  .validator(z.object({ location: tailSchema.shape.location }))
+  .handler(async ({ data }): Promise<RecentScan[]> => {
+    if (scanOff()) throw new Error(SCAN_OFF);
+    const { listRecentScans } = await import("@/lib/scan/recent.server");
+    return listRecentScans(data.location);
   });
 
 export const stopScan = createServerFn({ method: "POST" })

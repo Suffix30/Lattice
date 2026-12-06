@@ -15,6 +15,7 @@
  * (TECHNOLOGY events), under exactly the same rules.
  */
 import { isPortNumber } from "@/lib/graph/bbot";
+import { cleanScanText } from "@/lib/text";
 
 export type RecordKind = "dns" | "ip" | "port" | "finding" | "web" | "tech";
 
@@ -103,7 +104,8 @@ const MAX_LINE = 8_000_000;
 const hostKey = (name: string) =>
   /^[\d.]+$/.test(name) || name.includes(":") ? `ip:${name}` : `dns:${name}`;
 
-const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
+/** A string out of a scan event: one clean line (see src/lib/text.ts), or "". */
+const text = (v: unknown): string => (typeof v === "string" ? cleanScanText(v).trim() : "");
 
 const SEVERITIES = ["INFO", "LOW", "MEDIUM", "HIGH", "CRITICAL"];
 
@@ -249,7 +251,10 @@ export class RunReader {
     if (distance > 1) return;
     const key = type === "DNS_NAME" ? `dns:${name}` : `ip:${name}`;
     const ips = Array.isArray(event.resolved_hosts)
-      ? event.resolved_hosts.filter((x): x is string => typeof x === "string").slice(0, 8)
+      ? event.resolved_hosts
+          .filter((x): x is string => typeof x === "string")
+          .slice(0, 8)
+          .map((x) => cleanScanText(x))
       : [];
     const prev = this.hosts.get(key);
     if (prev) {
@@ -301,7 +306,7 @@ export class RunReader {
     const data = event.data_json ?? event.data;
     const url =
       typeof data === "string"
-        ? data.trim()
+        ? text(data)
         : data && typeof data === "object" && !Array.isArray(data)
           ? text((data as Record<string, unknown>).url)
           : "";
@@ -505,12 +510,15 @@ export function applyRun(
   const count = { hosts: 0, ports: 0, findings: 0, web: 0, tech: 0 };
 
   const see = (
-    key: string,
+    rawKey: string,
     kind: RecordKind,
-    label: string,
+    rawLabel: string,
     distance: number,
     more: { ips?: string[]; severity?: string; detail?: string } = {},
   ) => {
+    // Whatever reader made the facts, what is kept is clean text (see src/lib/text.ts).
+    const key = cleanScanText(rawKey);
+    const label = cleanScanText(rawLabel);
     present.add(key);
     const inScope = distance === 0;
     if (inScope) {
@@ -520,7 +528,9 @@ export function applyRun(
       else if (kind === "tech") count.tech++;
       else count.hosts++;
     }
-    const { ips, severity, detail } = more;
+    const { severity } = more;
+    const ips = more.ips?.map((ip) => cleanScanText(ip));
+    const detail = more.detail === undefined ? undefined : cleanScanText(more.detail);
     const what = changeKind(kind);
     const change = (type: Change["type"]): Change => ({
       type,

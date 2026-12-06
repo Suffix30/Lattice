@@ -222,3 +222,14 @@ export type FileTail = {
   /** This read was as big as one read gets, so more is waiting: ask again right away. */
   more: boolean;
 };
+
+/** One BBOT scan found in BBOT's own scans folder, offered by Follow's "Recent scans". */
+export type RecentScan = {
+  /** The scan's folder name (BBOT names a scan after itself). */
+  name: string;
+  /** The scan's output.json, as the location sees it. */
+  path: string;
+  size: number;
+  /** Milliseconds. */
+  mtime: number;
+};

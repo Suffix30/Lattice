@@ -6,6 +6,7 @@
  * where it ran. Runs are only ever compared within a history, so a different scanner or a
  * different file never shows up as hosts that came or went.
  */
+import { dict, own, ownDict } from "@/lib/dict";
 import type { Snapshot } from "@/lib/monitor/snapshot";
 
 const KEY = "lattice.snapshots.v2";
@@ -19,9 +20,10 @@ function load(): Store {
   try {
     if (localStorage.getItem(OLD_KEY) != null) localStorage.removeItem(OLD_KEY);
     const v = JSON.parse(localStorage.getItem(KEY) ?? "{}") as unknown;
-    return v && typeof v === "object" ? (v as Store) : {};
+    // A history is named after the scan's target, which a scan file chooses.
+    return ownDict(v, (list): list is Snapshot[] => Array.isArray(list));
   } catch {
-    return {};
+    return dict();
   }
 }
 
@@ -50,7 +52,7 @@ function save(store: Store, keep?: string): boolean {
 
 /** Snapshots in a history, oldest first. */
 export function loadSnapshots(target: string): Snapshot[] {
-  return load()[target] ?? [];
+  return own(load(), target) ?? [];
 }
 
 /** All histories, most-recently-seen first. */
@@ -68,7 +70,7 @@ export function listTargets(): Array<{ target: string; count: number; at: number
  */
 export function addSnapshot(snap: Snapshot): boolean {
   const store = load();
-  const list = store[snap.target] ?? [];
+  const list = own(store, snap.target) ?? [];
   const at = snap.run ? list.findIndex((s) => s.run === snap.run) : -1;
   if (at >= 0) list[at] = snap;
   else list.push(snap);

@@ -3,16 +3,15 @@
  * `<folder>/<scan name>/output.json` at this computer or inside a WSL distro, read the same
  * way Follow reads a file. Nothing here writes to the folder.
  */
-import { readdir, stat } from "node:fs/promises";
+import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   DATA_FOLDER_REFUSAL,
   pointsAtDataFolder,
-  refuseDataFolder,
   WSL_DATA_GUARD,
   wslDataFolder,
 } from "@/lib/scan/datafolder.server";
-import { expandHome, followFile } from "@/lib/scan/fileread.server";
+import { followFile, resolveLocalFolder } from "@/lib/scan/fileread.server";
 import { capture, findLocation } from "@/lib/scan/locations.server";
 
 export type RunFile = {
@@ -41,8 +40,7 @@ const LIST_WSL = [
 
 export async function listRunFiles(location: string, folder: string): Promise<RunFile[]> {
   if (location === "local") {
-    await refuseDataFolder(folder);
-    return listLocal(folder);
+    return listLocal(await resolveLocalFolder(folder), folder);
   }
   const loc = await findLocation(location);
   if (pointsAtDataFolder(folder)) throw new Error(DATA_FOLDER_REFUSAL);
@@ -50,8 +48,12 @@ export async function listRunFiles(location: string, folder: string): Promise<Ru
   throw new Error("A watch reads a folder on this PC or in a WSL distro.");
 }
 
-async function listLocal(folder: string): Promise<RunFile[]> {
-  const root = expandHome(folder);
+/**
+ * The scans in a folder on this PC. A scan folder or an output.json that is a link is left
+ * out: following it could lead to a network share or out of the folder, and `lstat` does not
+ * follow it. (Following a file is checked again, on its real path, whenever it is read.)
+ */
+export async function listLocal(root: string, folder = root): Promise<RunFile[]> {
   let entries;
   try {
     entries = await readdir(root, { withFileTypes: true });
@@ -68,7 +70,8 @@ async function listLocal(folder: string): Promise<RunFile[]> {
     if (!entry.isDirectory()) continue;
     const path = join(root, entry.name, "output.json");
     try {
-      const st = await stat(path);
+      if (!(await lstat(join(root, entry.name))).isDirectory()) continue;
+      const st = await lstat(path);
       if (st.isFile()) out.push({ dir: entry.name, path, size: st.size, mtime: st.mtimeMs });
     } catch {
       /* no output.json in this folder yet */

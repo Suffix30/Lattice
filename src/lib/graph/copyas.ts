@@ -3,6 +3,7 @@
  * names and addresses, addresses only, host:port pairs, web addresses, or a ready nmap command.
  * Hosts marked out of scope are left out unless asked for, and the caption says how many.
  */
+import { own } from "@/lib/dict";
 import { mapHosts } from "@/lib/graph/hosttable";
 import type { ScopeMap } from "@/lib/graph/scope";
 import type { GraphData } from "@/lib/graph/types";
@@ -60,7 +61,7 @@ export function copyAs(
   includeOut = false,
 ): CopyResult {
   const isOut = (address: string) =>
-    scope[address.toLowerCase()] === "out" || scope[address] === "out";
+    own(scope, address.toLowerCase()) === "out" || own(scope, address) === "out";
   let outOfScope = 0;
   let unsafe = 0;
 

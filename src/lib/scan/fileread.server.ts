@@ -6,7 +6,7 @@
  * anywhere else.
  */
 import { spawn } from "node:child_process";
-import { open } from "node:fs/promises";
+import { open, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -17,13 +17,12 @@ import {
   wslDataFolder,
 } from "@/lib/scan/datafolder.server";
 import { findLocation } from "@/lib/scan/locations.server";
+import { FOLLOWABLE, isNetworkPath, NETWORK_REFUSAL, NOT_FOLLOWABLE } from "@/lib/scan/pathrules";
 import type { FileTail } from "@/lib/scan/types";
 
 /** Most bytes one read returns. A big backlog arrives over a few reads instead of one. */
 const MAX_READ = 4_000_000;
 const WSL_TIMEOUT = 20_000;
-/** Only event files can be followed, not any file on the machine. */
-const FOLLOWABLE = /\.(json|jsonl|ndjson)$/i;
 
 /**
  * One read of an event file. It checks no request, so the callers do: Follow checks the page
@@ -38,14 +37,11 @@ export async function followFile(
   skip: boolean,
 ): Promise<FileTail> {
   const clean = path.trim().replace(/^["']|["']$/g, "");
-  if (!FOLLOWABLE.test(clean)) {
-    throw new Error("Follow a BBOT output.json (a .json, .jsonl or .ndjson file).");
-  }
+  if (!FOLLOWABLE.test(clean)) throw new Error(NOT_FOLLOWABLE);
 
   // This computer needs no look-up (which would also list WSL distros and VMs).
   if (location === "local") {
-    await refuseDataFolder(clean);
-    const read = await readLocal(clean, offset);
+    const read = await readLocal(await resolveLocalFile(clean), offset, clean);
     return cut(read.bytes, read.start, read.size, offset, skip);
   }
   const loc = await findLocation(location);
@@ -103,23 +99,62 @@ export function expandHome(path: string): string {
   return path;
 }
 
-async function readLocal(path: string, offset: number): Promise<Read> {
+/**
+ * The real path of a file on this PC that may be followed. A network path is refused first,
+ * before `realpath`, `stat` or `open` can touch it (Windows would sign in to that server). The
+ * real path (links followed) then gets the same rules: a link to a share, or to a file that
+ * is not an event file, or into Lattice's own data folder, is refused too.
+ */
+export async function resolveLocalFile(path: string): Promise<string> {
+  const given = expandHome(path);
+  if (isNetworkPath(given)) throw new Error(NETWORK_REFUSAL);
+  let real: string;
+  try {
+    real = await realpath(given);
+  } catch {
+    // Not there, or not readable: opening it says which. The data folder still stays closed.
+    await refuseDataFolder(given);
+    return given;
+  }
+  if (isNetworkPath(real)) throw new Error(NETWORK_REFUSAL);
+  if (!FOLLOWABLE.test(real)) throw new Error(NOT_FOLLOWABLE);
+  await refuseDataFolder(real);
+  return real;
+}
+
+/** The same for a folder a watch reads (the extension rule does not apply). */
+export async function resolveLocalFolder(path: string): Promise<string> {
+  const given = expandHome(path);
+  if (isNetworkPath(given)) throw new Error(NETWORK_REFUSAL);
+  let real: string;
+  try {
+    real = await realpath(given);
+  } catch {
+    await refuseDataFolder(given);
+    return given;
+  }
+  if (isNetworkPath(real)) throw new Error(NETWORK_REFUSAL);
+  await refuseDataFolder(real);
+  return real;
+}
+
+async function readLocal(path: string, offset: number, shown = path): Promise<Read> {
   let fh;
   try {
-    fh = await open(expandHome(path), "r");
+    fh = await open(path, "r");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     throw new Error(
       code === "ENOENT"
-        ? `There is no file at ${path} on this PC. For a file inside WSL, pick that distro.`
+        ? `There is no file at ${shown} on this PC. For a file inside WSL, pick that distro.`
         : code === "EACCES" || code === "EPERM"
-          ? `Lattice isn't allowed to read ${path}.`
-          : `Lattice couldn't open ${path}.`,
+          ? `Lattice isn't allowed to read ${shown}.`
+          : `Lattice couldn't open ${shown}.`,
     );
   }
   try {
     const st = await fh.stat();
-    if (!st.isFile()) throw new Error(`${path} is not a file.`);
+    if (!st.isFile()) throw new Error(`${shown} is not a file.`);
     const start = st.size < offset ? 0 : offset;
     const len = Math.min(MAX_READ, st.size - start);
     const bytes = Buffer.alloc(len);

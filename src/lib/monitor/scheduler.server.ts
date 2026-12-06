@@ -9,6 +9,7 @@
  * Everything a scan needs is checked again by the runner's `launch` at every run: the
  * settings come from a file on disk and get no lighter treatment than a request.
  */
+import { dict, own } from "@/lib/dict";
 import { driftReason, hostNames, type Resolved } from "@/lib/monitor/drift";
 import {
   appendLine,
@@ -333,7 +334,8 @@ async function ended(w: ScanWatch, runId: string, end: JobEnd, deps: Deps): Prom
 async function drifted(w: ScanWatch, state: ScanState, deps: Deps): Promise<string | null> {
   const names = hostNames(w.targets);
   if (!names.length) return null;
-  const now: Record<string, string[]> = {};
+  // Names are hostnames, and `constructor` is a valid one.
+  const now = dict<string[]>();
   for (const name of names) {
     try {
       now[name] = [...new Set(await deps.resolve(name))].sort();
@@ -350,7 +352,7 @@ async function drifted(w: ScanWatch, state: ScanState, deps: Deps): Promise<stri
     return null;
   }
   for (const name of names) {
-    const reason = driftReason(name, state.resolved.names[name] ?? [], now[name]);
+    const reason = driftReason(name, own(state.resolved.names, name) ?? [], now[name]);
     if (reason) return `${reason} Lattice did not scan it. ${ACCEPT_HINT(w)}`;
   }
   return null;

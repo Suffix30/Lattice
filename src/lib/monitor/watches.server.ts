@@ -20,6 +20,7 @@ import {
   refreshBackup,
   writeJson,
 } from "@/lib/monitor/disk.server";
+import { own, put } from "@/lib/dict";
 import { listRunFiles, probeRun, readWhole, type RunFile } from "@/lib/monitor/folder.server";
 import {
   applyRun,
@@ -487,8 +488,9 @@ function takeRun(
     quiet: flags.quiet,
     seed: flags.seed,
   });
-  file.processed[key] = at;
-  if (rf.dir) file.seen[rf.dir] = rf.size;
+  // Keys come from scan files: a scan id or folder named `__proto__` is still just a key.
+  put(file.processed, key, at);
+  if (rf.dir) put(file.seen, rf.dir, rf.size);
   file.last = {
     at,
     key,
@@ -674,7 +676,7 @@ async function pollWatch(w: WatchDef, webhook: WebhookConfig | null): Promise<vo
   let problem: unknown;
 
   for (const rf of found) {
-    if (file.seen[rf.dir] === rf.size) continue;
+    if (own(file.seen, rf.dir) === rf.size) continue;
     const memory = `${w.id}|${rf.dir}`;
     if (l.unfinished.get(memory) === rf.size) continue;
 
@@ -689,8 +691,8 @@ async function pollWatch(w: WatchDef, webhook: WebhookConfig | null): Promise<vo
       l.unfinished.set(memory, rf.size);
       continue;
     }
-    if (probe.id && file.processed[probe.id]) {
-      file.seen[rf.dir] = rf.size;
+    if (probe.id && own(file.processed, probe.id)) {
+      put(file.seen, rf.dir, rf.size);
       dirty = true;
       continue;
     }
@@ -711,8 +713,8 @@ async function pollWatch(w: WatchDef, webhook: WebhookConfig | null): Promise<vo
       continue;
     }
     const key = facts.scan.id || `${rf.dir}@${rf.size}`;
-    if (file.processed[key]) {
-      file.seen[rf.dir] = rf.size;
+    if (own(file.processed, key)) {
+      put(file.seen, rf.dir, rf.size);
       dirty = true;
       continue;
     }
@@ -897,7 +899,7 @@ export async function recordWatchRun(
   const webhook = live().config.webhook;
   return withLock(w.id, async () => {
     const file = await loadFile(w.id);
-    if (file.processed[run.key]) {
+    if (own(file.processed, run.key)) {
       return { hosts: file.last?.hosts ?? 0, ports: file.last?.ports ?? 0 };
     }
     const record = takeRun(

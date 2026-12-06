@@ -13,6 +13,7 @@
  * over both. A host no rule mentions is "unlisted": not known to be allowed, worth checking
  * before you touch it. Rules are kept per set of names and marks (see sets.ts).
  */
+import { dict, hasOwn, own } from "@/lib/dict";
 import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 import type { ScopeMap, ScopeState } from "@/lib/graph/scope";
 import { parseScopeFile, type ScopeRule } from "@/lib/scan/scopefile";
@@ -73,10 +74,11 @@ export function effectiveScope(
   marks: ScopeMap,
   rules: ScopeRule[],
 ): { scope: ScopeMap; info: Record<string, ScopeInfo> } {
-  const scope: ScopeMap = {};
-  const info: Record<string, ScopeInfo> = {};
+  // Addresses come from scans: tables with no prototype, so `constructor` is just a name.
+  const scope: ScopeMap = dict();
+  const info = dict<ScopeInfo>();
   const decide = (address: string, names: string[]) => {
-    const mark = marks[address];
+    const mark = own(marks, address);
     const verdict: ScopeInfo = mark
       ? { state: mark, by: "mark" }
       : rules.length
@@ -88,7 +90,7 @@ export function effectiveScope(
   for (const h of hosts) decide(h.address, h.names);
   // A mark on something not loaded right now still counts when it comes back.
   for (const [address, state] of Object.entries(marks)) {
-    if (!(address in info)) {
+    if (!hasOwn(info, address)) {
       info[address] = { state, by: "mark" };
       scope[address] = state;
     }
@@ -104,7 +106,7 @@ export function markOf(info: ScopeInfo | undefined): ScopeState | null {
 /** How many hosts are in, out and unlisted. */
 export function scopeCounts(info: Record<string, ScopeInfo>, addresses: string[]) {
   const counts = { in: 0, out: 0, unlisted: 0 };
-  for (const a of addresses) counts[info[a]?.state ?? "unlisted"] += 1;
+  for (const a of addresses) counts[own(info, a)?.state ?? "unlisted"] += 1;
   return counts;
 }
 

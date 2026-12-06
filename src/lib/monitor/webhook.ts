@@ -6,6 +6,7 @@
  * to mention anyone.
  */
 import { rank } from "@/lib/monitor/importance";
+import { cleanLine } from "@/lib/text";
 import { emptyTally, type Change, type Tally } from "@/lib/monitor/inventory";
 
 export type WebhookKind = "discord" | "ntfy" | "json";
@@ -43,15 +44,8 @@ export type RunNote = {
 
 const MAX_NAMES = 20;
 
-/** Control characters, and the ones that reorder or hide text (bidi marks and overrides). */
-// eslint-disable-next-line no-control-regex
-const UNSAFE = /[\u0000-\u001F\u007F-\u009F\u061C\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/g;
-
-/** One line of plain, printable text, cut to `max` characters. */
-export function cleanText(value: string, max = 120): string {
-  const flat = value.replace(UNSAFE, " ").replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
+/** One line of plain, printable text, cut to `max` characters (see src/lib/text.ts). */
+export const cleanText = cleanLine;
 
 /** The kind of webhook a URL most likely is, when the settings don't say. */
 export function guessKind(url: string): WebhookKind {

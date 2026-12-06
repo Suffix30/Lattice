@@ -3,6 +3,7 @@
  * bug-bounty program covers and dim or hide the rest. Keyed by address (IP or hostname),
  * inside the set in use (see sets.ts).
  */
+import { dict, ownDict, own } from "@/lib/dict";
 import { addressFromId } from "@/lib/graph/labels";
 import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 
@@ -12,9 +13,9 @@ export type ScopeMap = Record<string, ScopeState>;
 export function loadScope(set = DEFAULT_SET): ScopeMap {
   try {
     const v = JSON.parse(localStorage.getItem(storageKey("scope", set)) ?? "{}") as unknown;
-    return v && typeof v === "object" ? (v as ScopeMap) : {};
+    return ownDict(v, (s): s is ScopeState => s === "in" || s === "out");
   } catch {
-    return {};
+    return dict();
   }
 }
 
@@ -30,5 +31,5 @@ export function saveScope(scope: ScopeMap, set = DEFAULT_SET): void {
 export function scopeFor(scope: ScopeMap | undefined, id: string): ScopeState | null {
   if (!scope) return null;
   const addr = addressFromId(id);
-  return addr ? (scope[addr] ?? null) : null;
+  return addr ? (own(scope, addr) ?? null) : null;
 }

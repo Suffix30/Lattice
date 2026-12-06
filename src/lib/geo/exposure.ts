@@ -1,3 +1,5 @@
+import { cleanGraph } from "@/lib/graph/clean";
+import { cleanScanText } from "@/lib/text";
 import type { Fact, GraphData, GraphLink, GraphNode } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 import { jitter } from "@/lib/geo/geoip";
@@ -94,7 +96,35 @@ function vulnList(v: unknown): string[] {
   return [];
 }
 
+/** Read an export. Every string in the result is clean (see src/lib/text.ts). */
 export function parseExposure(raw: string): ExposureResult {
+  return cleanExposure(readExposure(raw));
+}
+
+const one = (s: string | undefined): string | undefined =>
+  typeof s === "string" ? cleanScanText(s) : s;
+
+function cleanExposure(result: ExposureResult): ExposureResult {
+  if (!result.ok) return result;
+  return {
+    ...result,
+    source: cleanScanText(result.source),
+    note: cleanScanText(result.note),
+    geo: result.geo.map((g) => ({
+      ...g,
+      id: cleanScanText(g.id),
+      ip: cleanScanText(g.ip),
+      label: cleanScanText(g.label),
+      city: one(g.city),
+      country: one(g.country),
+      org: one(g.org),
+      notes: g.notes?.map((n) => cleanScanText(n)),
+    })),
+    graph: cleanGraph(result.graph),
+  };
+}
+
+function readExposure(raw: string): ExposureResult {
   const text = raw.replace(/^\uFEFF/, "");
   if (text.length > MAX)
     return { ok: false, error: "That export is too large. Split it into smaller files." };

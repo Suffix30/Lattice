@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
+import { own } from "@/lib/dict";
 import type { MapHost } from "@/lib/graph/hosttable";
 import type { Labels } from "@/lib/graph/labels";
 import type { ScopeState } from "@/lib/graph/scope";
@@ -98,18 +99,18 @@ export function HostTableView({
   const [copied, setCopied] = useState<string | null>(null);
 
   const visibleHosts = useMemo(
-    () => (hideOut ? hosts.filter((h) => scopeInfo[h.address]?.state !== "out") : hosts),
+    () => (hideOut ? hosts.filter((h) => own(scopeInfo, h.address)?.state !== "out") : hosts),
     [hosts, hideOut, scopeInfo],
   );
 
   const scopeText = (h: MapHost) => {
-    const info = scopeInfo[h.address];
+    const info = own(scopeInfo, h.address);
     if (!info || info.state === "unlisted") return rulesOn ? "Unlisted" : "—";
     const word = info.state === "in" ? "In" : "Out";
     return info.by === "mark" ? `${word} (marked)` : word;
   };
   const hostText = (h: MapHost) => {
-    const name = labels[h.address];
+    const name = own(labels, h.address);
     return name
       ? `${name} · ${h.address}`
       : h.label !== h.address
@@ -483,8 +484,8 @@ export function HostTableView({
                         </td>
                       );
                     const scopeTitle =
-                      c.id === "scope" && scopeInfo[r.host.address]?.rule
-                        ? `By the rule “${scopeInfo[r.host.address]!.rule}”`
+                      c.id === "scope" && own(scopeInfo, r.host.address)?.rule
+                        ? `By the rule “${own(scopeInfo, r.host.address)!.rule}”`
                         : undefined;
                     return (
                       <td

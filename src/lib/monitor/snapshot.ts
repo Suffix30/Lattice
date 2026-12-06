@@ -3,6 +3,7 @@
  * monitoring. A snapshot is hosts → ports, services, web origins and findings, derived from
  * a drawn graph, small enough to keep a history of in the browser. Nothing leaves the machine.
  */
+import { dict, own } from "@/lib/dict";
 import { hostRows, severityRank } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 import { riskyPort } from "@/lib/graph/worthalook";
@@ -32,7 +33,8 @@ export type Snapshot = {
 
 /** Hosts → ports → services, from the host table (see hosttable.ts). */
 export function snapshotFromGraph(graph: GraphData, target: string, kicker?: string): Snapshot {
-  const hosts: Record<string, HostState> = {};
+  // A host can be named anything, `constructor` and `__proto__` included.
+  const hosts = dict<HostState>();
   for (const r of hostRows(graph)) {
     hosts[r.address] = {
       label: r.label,
@@ -112,9 +114,10 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot): SnapshotDi
     newWeb: 0,
   };
 
-  const prevHosts = prev?.hosts ?? {};
+  // Snapshots read back from storage are plain objects: only a host they list themselves counts.
+  const prevHosts = prev?.hosts ?? dict<HostState>();
   for (const [addr, h] of Object.entries(next.hosts)) {
-    const before = prevHosts[addr];
+    const before = own(prevHosts, addr);
     if (!before) {
       const change: HostChange = {
         address: addr,
@@ -175,7 +178,7 @@ export function diffSnapshots(prev: Snapshot | null, next: Snapshot): SnapshotDi
     }
   }
   for (const [addr, h] of Object.entries(prevHosts)) {
-    if (!next.hosts[addr]) {
+    if (!own(next.hosts, addr)) {
       goneHosts.push({
         address: addr,
         label: h.label,
