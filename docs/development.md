@@ -7,7 +7,7 @@
 | Path | What it is |
 |---|---|
 | `src/components/lattice/` | The app: map, panels, Import and Run scan, the time slider |
-| `src/lib/graph/` | BBOT, nmap, httpx/nuclei/naabu and certificate readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), what a node's details list (`facts.ts`), what the right-click menu copies and opens (`nodemenu.ts`), host names and sets, scope marks and rules, "worth a look", force layout and drawing |
+| `src/lib/graph/` | BBOT, nmap, httpx/nuclei/naabu and certificate readers (one XML reader for page and server), the host table everything else reads (`hosttable.ts`), adding a file to the map (`combine.ts`), what a node's details list (`facts.ts`), what the right-click menu copies and opens (`nodemenu.ts`), host names and sets, scope marks and rules and reading a platform's scope file (`scopeimport.ts`), "worth a look", force layout and drawing |
 | `src/lib/geo/` | Geolocation (city database, online lookups, bundled country table), CDN marks, finding real servers, IP lookup and list import |
 | `src/lib/auth/` | The launch key in the page, the check every server request passes, and the security headers and outbound host list |
 | `src/lib/monitor/` | Which history a run is saved in and what it is compared with (`history.ts`), scan snapshots and the diff between runs, with findings and web origins, and the runs waiting for review; the background monitor: data folder, folder and scan watches, the scheduler, inventory and alert rules, ranking and the unread list, webhook and its stored address, the time function behind the slider |
@@ -19,7 +19,7 @@
 | `src/lib/project/` | Projects on disk: the folders on the server and the page's side of an open project |
 | `src/lib/storage.ts` | Every read and write of the browser's storage, each value checked before it is used |
 | `src/lib/diagnostics.ts` | The version and the counts-only diagnostics block |
-| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox) and the readers of `wsl -l -v`, VBoxManage and the location probe (`osparse.ts`, tested against recorded outputs in `fixtures/`), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, and safety checks |
+| `src/lib/scan/` | Scan runner: locations (this PC, WSL, VirtualBox) and the readers of `wsl -l -v`, VBoxManage and the location probe (`osparse.ts`, tested against recorded outputs in `fixtures/`), jobs, the command a scan runs and the checks on its ports and skip list, the run log, following a file, the scope file, a program's rate and header (`program.ts`), and safety checks |
 | `scripts/lattice-agent.mjs` | The built-in scanner as a standalone script that runs on any location |
 | `scripts/start.mjs` | Runs the production build on localhost |
 | `scripts/listen.mjs` | Which address and port Lattice listens on (loopback only unless `LATTICE_ALLOW_NETWORK=1`) |

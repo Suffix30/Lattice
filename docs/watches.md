@@ -129,6 +129,7 @@ A scan watch has Lattice start a scan on a timer, with no page and no terminal o
 | `quietHours` | Optional, like `"22:00-07:00"` (this computer's time; it may run past midnight). No scan of this watch starts inside the window: one that falls due waits until it ends. A scan already running is left to finish |
 | `via` | `local` watches on Windows: the WSL distro an nmap or BBOT watch runs through. Left out, Lattice uses the first distro that has the tool and remembers it |
 | `sshUser`, `startVm` | VM watches: the login name in the VM, and whether Lattice may start the VM when it is off (it never does otherwise) |
+| `rate`, `header` | Optional: a program's most requests a second (`5`) and a header it wants on every request (`"X-Bug-Bounty: yourhandle"`), sent as a hand scan's are; see [the program's rate and header](bug-bounty.md#the-programs-rate-and-header) |
 
 The next run is timed from the end of the last one, plus a little random jitter (up to a tenth of the interval, at most 10 minutes). After the computer sleeps, a watch runs once when it wakes, not once for every run it missed. Each location runs one scan at a time; a watch whose location is busy waits its turn. A stopped WSL distro is started for a watch. On Windows, the distro a **This PC** nmap or BBOT watch runs through is started too.
 

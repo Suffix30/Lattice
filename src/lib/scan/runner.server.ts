@@ -20,12 +20,14 @@ import { bbotKeepLine } from "@/lib/graph/bbot";
 import { randomBytes } from "node:crypto";
 import { MIN_PREFIX, parseTarget, type Target } from "@/lib/scan/target";
 import { launchSchema, type LaunchInput } from "@/lib/scan/schema";
-import { checkScope } from "@/lib/scan/scopefile";
+import { checkScope, parseScopeFile } from "@/lib/scan/scopefile";
+import { headerOf, programFromRules, programNotes, tidyProgram } from "@/lib/scan/program";
 import { loadScope, scopePath } from "@/lib/scan/scopefile.server";
 import {
   bbotArgs,
   checkSkip,
   nmapArgs,
+  nmapRunsScripts,
   parsePorts,
   showCommand,
   skipCoversTarget,
@@ -303,6 +305,8 @@ export type LaunchOpts = {
   beforeSpawn?: (where: { location: string; marker: string }) => Promise<void>;
   /** Called once the scanner's process id at its location is known. */
   onPid?: (pid: string) => void;
+  /** A hand scan: the set's scope rules from the page. The scan must stay inside them. */
+  pageRules?: string;
 };
 
 /** Extra time the location's own limit allows past Lattice's, so Lattice's stop comes first. */
@@ -314,6 +318,7 @@ export async function startJob(input: StartInput): Promise<JobView> {
     origin: "hand",
     permission: input.authorized,
     by: input.auto ? "monitor" : "you",
+    pageRules: input.scopeRules,
   });
 }
 
@@ -333,6 +338,13 @@ function handInput(input: StartInput): LaunchInput {
     exclude: skip.exclude.length ? skip.exclude : undefined,
     blacklist: skip.blacklist.length ? skip.blacklist : undefined,
     iface: input.iface,
+    // Only blanks are dropped here: a header that can't be sent is refused by launchSchema.
+    program: input.program
+      ? {
+          rate: input.program.rate,
+          header: input.program.header?.trim() ? input.program.header : undefined,
+        }
+      : undefined,
   };
 }
 
@@ -345,12 +357,17 @@ export async function previewJob(input: Omit<StartInput, "authorized">): Promise
   try {
     const launchInput = handInput({ ...input, authorized: true });
     scope = await scopeNote(launchInput);
-    const p = await plan(launchInput, { origin: "hand", cached: true });
+    const p = await plan(launchInput, {
+      origin: "hand",
+      cached: true,
+      pageRules: input.scopeRules,
+    });
     return {
       ok: true,
       command: p.display,
       where: p.viaDistro ? `${p.loc.label} (via ${p.viaDistro}, WSL)` : p.loc.label,
       scope,
+      notes: p.notes,
     };
   } catch (e) {
     return { ok: false, reason: zodMessage(e), scope };
@@ -407,6 +424,45 @@ async function checkAgainst(
   return { ok: true, rule: covered ? rules.join("; ") : undefined, blacklist };
 }
 
+/**
+ * Every target against the set's scope rules from the page. Rules narrow what a hand scan may
+ * do, never widen it: the permission tick is still needed. A rule Lattice can't read stops
+ * the scan, since a mistyped exclusion must not quietly let more through.
+ */
+function checkPageRules(
+  targets: Target[],
+  engine: Engine,
+  text: string,
+): ScopeVerdictAll & { used: boolean } {
+  // The program's @rate and @header lines are not scope rules; the page sends those apart.
+  // A mistyped @header must not let a scan go out without it, so those lines count too.
+  const lines = programFromRules(text);
+  const own = parseScopeFile(lines.rest);
+  const parsed = { rules: own.rules, problems: [...own.problems, ...lines.problems] };
+  if (!parsed.rules.length && !parsed.problems.length)
+    return { ok: true, blacklist: [], used: false };
+  const rules = {
+    rules: parsed.rules,
+    problems: parsed.problems.map((p) => p.replace(" of the scope file", " of your scope rules")),
+  };
+  // Refused for any target, private ones too: the person meant those lines to count.
+  if (rules.problems.length)
+    return {
+      ok: false,
+      reason: `Your scope rules have a line Lattice can't read. ${rules.problems[0]} Fix it in Nodes → Scope rules.`,
+      used: true,
+    };
+  const used: string[] = [];
+  const blacklist: string[] = [];
+  for (const target of targets) {
+    const verdict = checkScope(target, engine, rules, "scan", "rules");
+    if (!verdict.ok) return { ok: false, reason: verdict.reason, used: true };
+    blacklist.push(...(verdict.blacklist ?? []));
+    if (!target.private) used.push(verdict.rule);
+  }
+  return { ok: true, rule: used.length ? used.join("; ") : undefined, blacklist, used: true };
+}
+
 /** Everything a scan needs, decided and checked, before anything starts. */
 type Plan = {
   input: LaunchInput;
@@ -427,6 +483,8 @@ type Plan = {
   marker: string;
   /** The scope file's rule that covers the target, when it does (see checkAgainst). */
   scopeRule?: string;
+  /** What to say under Start: the page's scope rule that covers it, what a tool can't do. */
+  notes: string[];
 };
 
 function zodMessage(e: unknown): string {
@@ -439,7 +497,7 @@ function zodMessage(e: unknown): string {
 
 async function plan(
   raw: LaunchInput,
-  opts: Pick<LaunchOpts, "origin" | "watchId" | "marker" | "permission"> & {
+  opts: Pick<LaunchOpts, "origin" | "watchId" | "marker" | "permission" | "pageRules"> & {
     /** For a preview: a network list from a moment ago will do, so typing doesn't probe the location. */
     cached?: boolean;
   },
@@ -511,8 +569,17 @@ async function plan(
     for (const name of verdict.blacklist) blacklist.add(name);
     scopeRule = verdict.rule;
   }
+  const notes: string[] = [];
+  if (opts.origin === "hand" && opts.pageRules?.trim()) {
+    const verdict = checkPageRules(targets, input.engine, opts.pageRules);
+    if (!verdict.ok) throw new Error(verdict.reason);
+    for (const name of verdict.blacklist) blacklist.add(name);
+    if (verdict.rule) notes.push(`Inside ${verdict.rule}.`);
+  }
   if (opts.permission === false && !scopeRule)
     throw new Error("Confirm that you own this target or have permission to scan it.");
+  const program = tidyProgram(input.program);
+  notes.push(...programNotes(input.engine, program, nmapRunsScripts(input.nmapProfile ?? "quick")));
 
   const loc = await findLocation(input.location);
   // A watch run gives way to a scan started by hand; anything else holds the location.
@@ -591,12 +658,18 @@ async function plan(
       run: marker,
       limitMs: timeLimit + LOCATION_GRACE_SEC * 1000,
       skip: exclusions.length ? exclusions : undefined,
+      rate: program?.rate,
+      header: headerOf(program) ?? undefined,
     };
     args = ["--input-type=module", "-", JSON.stringify(agentInput)];
     stdin = agentSource;
+    const rules = [
+      program?.rate ? `at most ${program.rate} requests a second` : "",
+      headerOf(program) ? `sending ${headerOf(program)!.name}` : "",
+    ].filter(Boolean);
     display = `Lattice's built-in scanner on ${targets[0].value}${
       exclusions.length ? `, skipping ${exclusions.join(", ")}` : ""
-    } (ping, neighbour table, 34 common ports, web page titles)`;
+    } (ping, neighbour table, 34 common ports, web page titles${rules.length ? `; ${rules.join(", ")}` : ""})`;
   } else if (input.engine === "nmap") {
     cmd = "nmap";
     args = nmapArgs({
@@ -606,6 +679,7 @@ async function plan(
       targets,
       iface: input.iface,
       exclusions,
+      program,
     });
     display = showCommand(cmd, args);
   } else {
@@ -615,6 +689,7 @@ async function plan(
       preset: input.bbotPreset ?? "subdomain-enum",
       blacklist,
       scanName: `lattice_${Date.now().toString(36)}`,
+      program,
     });
     display = showCommand(cmd, args);
   }
@@ -637,6 +712,7 @@ async function plan(
     timeLimit,
     marker,
     scopeRule,
+    notes,
   };
 }
 

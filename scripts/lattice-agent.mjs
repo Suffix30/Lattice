@@ -62,6 +62,10 @@ function localIPv4() {
 }
 export async function runBuiltin(target, hooks) {
   const { signal, emit, log, progress } = hooks;
+  // A program's rules: every ping, probe and page waits its turn, and pages carry its header.
+  const pace = pacer(hooks.rate);
+  const header = programHeader(hooks.header);
+  if (hooks.rate) log(`Keeping to ${hooks.rate} requests a second`);
   const ipEvent = (ip) => `IP_ADDRESS:${ip}`;
   const selfIps = localIPv4();
   const emitted = new Set();
@@ -114,6 +118,7 @@ export async function runBuiltin(target, hooks) {
     log(`Pinging ${addresses.length} addresses`);
     let done = 0;
     await pool(addresses, 48, signal, async (ip) => {
+      await pace();
       if (await ping(ip)) alive.add(ip);
       done += 1;
       progress((done / addresses.length) * 0.35);
@@ -133,7 +138,8 @@ export async function runBuiltin(target, hooks) {
   } else {
     log(`Pinging ${addresses.length === 1 ? addresses[0] : `${addresses.length} addresses`}`);
     await pool(addresses, 8, signal, async (ip) => {
-      if (selfIps.has(ip) || (await ping(ip))) alive.add(ip);
+      if (selfIps.has(ip)) alive.add(ip);
+      else if ((await pace(), await ping(ip))) alive.add(ip);
     });
   }
   if (signal.aborted) return;
@@ -148,6 +154,7 @@ export async function runBuiltin(target, hooks) {
   const open = new Map();
   let checked = 0;
   await pool(jobs, 160, signal, async ({ ip, port }) => {
+    await pace();
     const res = await probe(ip, port, BANNER_PORTS.has(port));
     checked += 1;
     if (checked % 50 === 0) progress(0.35 + (checked / jobs.length) * 0.5);
@@ -266,7 +273,7 @@ export async function runBuiltin(target, hooks) {
   let webDone = 0;
   await pool(webJobs, 12, signal, async ({ ip, port }) => {
     const hostHeader = target.kind === "host" ? target.value : ip;
-    const page = await fetchPage(ip, port, hostHeader);
+    const page = await fetchPage(ip, port, hostHeader, header, pace);
     webDone += 1;
     progress(0.86 + (webDone / webJobs.length) * 0.14);
     if (!page) return;
@@ -418,58 +425,88 @@ function probe(ip, port, wantBanner) {
     });
   });
 }
-function fetchPage(ip, port, hostHeader) {
+/** Starts spaced to at most `rate` a second; with no rate, no wait. */
+function pacer(rate) {
+  const perSecond = Number(rate);
+  if (!Number.isInteger(perSecond) || perSecond < 1) return () => Promise.resolve();
+  const gap = 1000 / perSecond;
+  let next = 0;
+  return () => {
+    const now = Date.now();
+    const at = Math.max(now, next);
+    next = at + gap;
+    return at > now ? new Promise((r) => setTimeout(r, at - now)) : Promise.resolve();
+  };
+}
+/** The program's header, if it is one that can be sent as it is. */
+function programHeader(h) {
+  if (!h || typeof h.name !== "string" || typeof h.value !== "string") return null;
+  if (!/^[A-Za-z0-9-]{1,64}$/.test(h.name)) return null;
+  if (!/^[\x20-\x7e]{1,200}$/.test(h.value) || /['"\\]/.test(h.value)) return null;
+  return { name: h.name, value: h.value };
+}
+function fetchPage(ip, port, hostHeader, extra, pace = () => Promise.resolve()) {
+  const headers = {
+    Host: hostHeader,
+    "User-Agent": "Lattice/1.0 (local network map)",
+    Accept: "text/html,*/*",
+  };
+  if (extra) {
+    // A program's User-Agent takes the place of Lattice's own.
+    const same = Object.keys(headers).find((k) => k.toLowerCase() === extra.name.toLowerCase());
+    if (same) delete headers[same];
+    headers[extra.name] = extra.value;
+  }
   const attempt = (scheme) =>
-    new Promise((resolve) => {
-      const lib = scheme === "https" ? https : http;
-      const req = lib.request(
-        {
-          host: ip,
-          port,
-          path: "/",
-          method: "GET",
-          headers: {
-            Host: hostHeader,
-            "User-Agent": "Lattice/1.0 (local network map)",
-            Accept: "text/html,*/*",
-          },
-          timeout: 3500,
-          // Home devices and lab hosts often use self-signed certificates.
-          rejectUnauthorized: false,
-          servername: net.isIP(hostHeader) ? undefined : hostHeader,
-        },
-        (res) => {
-          let body = "";
-          res.setEncoding("utf8");
-          res.on("data", (chunk) => {
-            body += chunk;
-            if (body.length > 65_536) res.destroy();
-          });
-          const finish = () => {
-            const title = body
-              .match(/<title[^>]*>([^<]{1,200})/i)?.[1]
-              ?.replace(/\s+/g, " ")
-              .trim();
-            const tech = [res.headers.server, res.headers["x-powered-by"]]
-              .flat()
-              .filter((v) => typeof v === "string" && v.length > 0)
-              .map((v) => v.slice(0, 60));
-            resolve({
-              scheme,
-              status: res.statusCode ?? 0,
-              title: title ? decodeEntities(title) : undefined,
-              tech: [...new Set(tech)],
-            });
-          };
-          res.on("end", finish);
-          res.on("close", finish);
-          res.on("error", finish);
-        },
-      );
-      req.on("timeout", () => req.destroy());
-      req.on("error", () => resolve(null));
-      req.end();
-    });
+    pace().then(
+      () =>
+        new Promise((resolve) => {
+          const lib = scheme === "https" ? https : http;
+          const req = lib.request(
+            {
+              host: ip,
+              port,
+              path: "/",
+              method: "GET",
+              headers,
+              timeout: 3500,
+              // Home devices and lab hosts often use self-signed certificates.
+              rejectUnauthorized: false,
+              servername: net.isIP(hostHeader) ? undefined : hostHeader,
+            },
+            (res) => {
+              let body = "";
+              res.setEncoding("utf8");
+              res.on("data", (chunk) => {
+                body += chunk;
+                if (body.length > 65_536) res.destroy();
+              });
+              const finish = () => {
+                const title = body
+                  .match(/<title[^>]*>([^<]{1,200})/i)?.[1]
+                  ?.replace(/\s+/g, " ")
+                  .trim();
+                const tech = [res.headers.server, res.headers["x-powered-by"]]
+                  .flat()
+                  .filter((v) => typeof v === "string" && v.length > 0)
+                  .map((v) => v.slice(0, 60));
+                resolve({
+                  scheme,
+                  status: res.statusCode ?? 0,
+                  title: title ? decodeEntities(title) : undefined,
+                  tech: [...new Set(tech)],
+                });
+              };
+              res.on("end", finish);
+              res.on("close", finish);
+              res.on("error", finish);
+            },
+          );
+          req.on("timeout", () => req.destroy());
+          req.on("error", () => resolve(null));
+          req.end();
+        }),
+    );
   const first = TLS_PORTS.has(port) ? "https" : "http";
   return attempt(first).then((r) => r ?? attempt(first === "https" ? "http" : "https"));
 }
@@ -584,6 +621,8 @@ async function main() {
       log: (text) => write("@log " + text.replace(/\s+/g, " ")),
       progress: (p) => write("@progress " + p.toFixed(3)),
       skip: input.skip,
+      rate: input.rate,
+      header: input.header,
     });
   } catch (err) {
     write("@error " + (err instanceof Error ? err.message : String(err)));

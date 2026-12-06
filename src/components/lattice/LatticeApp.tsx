@@ -118,6 +118,7 @@ import {
   effectiveScope,
   loadRules,
   readRules,
+  ruleVerdict,
   saveRules,
   scopeCounts,
   type ScopeInfo,
@@ -140,7 +141,7 @@ import { Projects } from "@/components/lattice/Projects";
 import { ReportMenu } from "@/components/lattice/ReportMenu";
 import { SavedData } from "@/components/lattice/SavedData";
 import { OriginFinder } from "@/components/lattice/OriginFinder";
-import { originTargets, type OriginReport } from "@/lib/geo/origin";
+import { originTargets, withoutExcluded, type OriginReport } from "@/lib/geo/origin";
 import { Locations } from "@/components/lattice/Locations";
 import { keepScanInProject, putProjectRun, putProjectState } from "@/lib/project/api";
 import type { ProjectInfo } from "@/lib/project/projects.server";
@@ -2189,6 +2190,8 @@ export function LatticeApp() {
               onLive={liveText}
               onKeep={keepLiveScan}
               onActivity={onScanActivity}
+              scopeRules={rulesText}
+              program={scopeRules.program}
             />
             {section === "import" && (
               <ImportSection
@@ -2223,6 +2226,7 @@ export function LatticeApp() {
                   tableRows.map((r) => r.address),
                 )}
                 setName={markSet}
+                program={scopeRules.program}
               />
             )}
             {section === "nodes" &&
@@ -2790,9 +2794,15 @@ export function LatticeApp() {
                 origin={
                   geoSel.cdn ? (
                     <OriginFinder
-                      targets={originTargets(graph)}
+                      targets={withoutExcluded(
+                        originTargets(graph),
+                        (v) =>
+                          scopeRules.rules.length > 0 &&
+                          ruleVerdict([v], scopeRules.rules).state === "out",
+                      )}
                       report={originReport}
                       onReport={placeOrigins}
+                      program={scopeRules.program}
                       onShow={(ip) => {
                         const h = geo.find((x) => x.ip === ip);
                         if (h) focusGeo(h);

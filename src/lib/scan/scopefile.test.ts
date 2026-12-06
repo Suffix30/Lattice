@@ -86,3 +86,27 @@ describe("scope file", () => {
     expect(checkScope(t("example.com"), "nmap", broken)).toMatchObject({ ok: false });
   });
 });
+
+describe("checkScope with the page's scope rules", () => {
+  const rules = parseScopeFile("*.example.com\nexample.com\n!dev.example.com");
+  const host = (v: string) => {
+    const p = parseTarget(v);
+    if (!p.ok) throw new Error(p.error);
+    return p.target;
+  };
+
+  it("names your scope rules, not the scope file", () => {
+    const out = checkScope(host("dev.example.com"), "nmap", rules, "scan", "rules");
+    expect(out).toEqual({
+      ok: false,
+      reason: 'dev.example.com is excluded by line 3 of your scope rules, "!dev.example.com".',
+    });
+    const none = checkScope(host("example.org"), "nmap", rules, "scan", "rules");
+    expect(none).toEqual({ ok: false, reason: "No rule in your scope rules covers example.org." });
+  });
+
+  it("passes exclusions under a BBOT target on as its blacklist", () => {
+    const ok = checkScope(host("example.com"), "bbot", rules, "scan", "rules");
+    expect(ok).toMatchObject({ ok: true, blacklist: ["dev.example.com"] });
+  });
+});

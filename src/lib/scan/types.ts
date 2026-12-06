@@ -1,3 +1,5 @@
+import type { ProgramRules } from "@/lib/scan/program";
+
 export type Engine = "builtin" | "nmap" | "bbot";
 
 export type ToolStatus = {
@@ -131,6 +133,10 @@ export type StartInput = {
   iface?: string;
   /** Started by the Run panel's Monitor timer, not by a click: for the run log. */
   auto?: boolean;
+  /** The program's rate and header (see program.ts). */
+  program?: ProgramRules;
+  /** The set's scope rules as typed in the page: the scan must stay inside them. */
+  scopeRules?: string;
 };
 
 /** What the Run panel shows under Start: the command, and what the scope file says. */
@@ -141,6 +147,8 @@ export type StartPreview =
       command: string;
       where: string;
       scope: ScopeNote;
+      /** The page's scope rule that covers the target, and what a tool can't do of the rules. */
+      notes: string[];
     }
   | { ok: false; reason: string; scope: ScopeNote };
 

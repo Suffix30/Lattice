@@ -197,6 +197,7 @@ function inputFor(w: ScanWatch, via: string | undefined): LaunchInput {
     timeLimitMs: w.timeLimitMs,
     iface: w.iface,
     exclude: w.exclude.length ? w.exclude : undefined,
+    program: w.program,
   };
 }
 

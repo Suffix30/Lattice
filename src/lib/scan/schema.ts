@@ -3,6 +3,7 @@
  * watch settings in config.json, and again inside the runner before anything starts.
  */
 import { z } from "zod";
+import { MAX_RATE, parseHeader } from "@/lib/scan/program";
 import {
   BBOT_PRESETS,
   NMAP_PROFILES,
@@ -31,6 +32,19 @@ export const portsText = z.string().max(200);
 export const skipText = z.string().max(4000);
 /** A target as typed; parseTarget decides whether it is one. */
 export const targetText = z.string().min(1).max(260);
+/** Scope rules as typed in the page (the same limit the page keeps them to). */
+export const scopeRulesText = z.string().max(20_000);
+
+/** A program's rate and header (see program.ts). Kept here so the page never loads zod. */
+export const programSchema = z
+  .object({
+    rate: z.number().int().min(1).max(MAX_RATE).optional(),
+    header: z.string().max(270).optional(),
+  })
+  .refine((p) => !p.header || parseHeader(p.header).ok, {
+    message: "The program's header isn't one Lattice can send.",
+    path: ["header"],
+  });
 
 export const startSchema = z.object({
   location: locationId,
@@ -45,6 +59,10 @@ export const startSchema = z.object({
   skip: skipText.optional(),
   iface: z.string().regex(INTERFACE).optional(),
   auto: z.boolean().optional(),
+  /** The program's rate and header, kept with the set's scope rules. */
+  program: programSchema.optional(),
+  /** The set's scope rules as typed: the scan must stay inside them (see checkScope). */
+  scopeRules: scopeRulesText.optional(),
 });
 
 /** What the runner's internal launch takes: a request's fields, plus what only watches set. */
@@ -77,6 +95,8 @@ export const launchSchema = z.object({
   exclude: z.array(targetText).max(200).optional(),
   /** Network interface nmap must send from (`-e`). */
   iface: z.string().regex(INTERFACE).optional(),
+  /** A program's rate and header (see program.ts). A watch in config.json may set it too. */
+  program: programSchema.optional(),
 });
 
 export type LaunchInput = z.infer<typeof launchSchema>;

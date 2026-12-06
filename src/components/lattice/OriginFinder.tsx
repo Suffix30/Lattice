@@ -4,6 +4,7 @@
  * the target's addresses, so it asks for the same yes as a scan. Names are checked 25 at a
  * time; a scan with more is finished with "Check the next".
  */
+import { describeProgram, type ProgramRules } from "@/lib/scan/program";
 import { useState } from "react";
 import { Crosshair } from "lucide-react";
 import { findOrigins } from "@/lib/geo/api";
@@ -26,6 +27,7 @@ export function OriginFinder({
   report,
   onReport,
   onShow,
+  program,
 }: {
   targets: OriginTargets;
   /** What the searches so far found, kept by the page so it survives closing the panel. */
@@ -33,6 +35,8 @@ export function OriginFinder({
   onReport: (report: OriginReport) => void;
   /** Fly to a server that was found. */
   onShow: (ip: string) => void;
+  /** The program's rate and header: every request of the search keeps to them. */
+  program?: ProgramRules;
 }) {
   const [allowed, setAllowed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -48,7 +52,7 @@ export function OriginFinder({
     setError(null);
     try {
       const got = await findOrigins({
-        data: { names, candidates: targets.candidates, authorized: true },
+        data: { names, candidates: targets.candidates, authorized: true, program },
       });
       onReport(joined(fresh ? null : report, got));
     } catch (e) {
@@ -88,6 +92,16 @@ export function OriginFinder({
         />
         <span>I have permission to test these hosts.</span>
       </label>
+      {(targets.leftOut || describeProgram(program)) && (
+        <p className="text-xs text-pretty text-muted">
+          {targets.leftOut
+            ? `${targets.leftOut} ${targets.leftOut === 1 ? "name or address your scope rules exclude is" : "names and addresses your scope rules exclude are"} left alone. `
+            : ""}
+          {describeProgram(program)
+            ? `Every request keeps to the program: ${describeProgram(program)}.`
+            : ""}
+        </p>
+      )}
       <button
         type="button"
         disabled={!allowed || busy}

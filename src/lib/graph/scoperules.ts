@@ -16,6 +16,7 @@
 import { dict, hasOwn, own } from "@/lib/dict";
 import { DEFAULT_SET, storageKey } from "@/lib/graph/sets";
 import type { ScopeMap, ScopeState } from "@/lib/graph/scope";
+import { programFromRules, type ProgramRules } from "@/lib/scan/program";
 import { parseScopeFile, type ScopeRule } from "@/lib/scan/scopefile";
 import { toInt } from "@/lib/scan/target";
 import { readText, removeKey, writeText } from "@/lib/storage";
@@ -29,16 +30,23 @@ export type ScopeInfo = {
   rule?: string;
 };
 
-export type ScopeRules = { rules: ScopeRule[]; problems: string[] };
+export type ScopeRules = {
+  rules: ScopeRule[];
+  problems: string[];
+  /** The program's rate and header, from @rate and @header lines (see program.ts). */
+  program?: ProgramRules;
+};
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
 
 /** Rules as typed, read. A line that isn't a rule is reported, and the others still count. */
 export function readRules(text: string): ScopeRules {
-  const parsed = parseScopeFile(text);
+  const { program, problems, rest } = programFromRules(text);
+  const parsed = parseScopeFile(rest);
   return {
     rules: parsed.rules,
-    problems: parsed.problems.map((p) => p.replace(" of the scope file", "")),
+    problems: [...parsed.problems.map((p) => p.replace(" of the scope file", "")), ...problems],
+    program,
   };
 }
 

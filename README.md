@@ -61,6 +61,7 @@ Nothing else is sent. The details are in [Security and privacy](docs/security.md
 | [Running scans](docs/running-scans.md) | Run scan, the built-in scanner, nmap and BBOT, installing them, scanning from WSL or a VirtualBox VM |
 | [Using the map](docs/using-lattice.md) | The panels, details, the right-click menu, scope, the table, search, report, share, Copy as, keeping your work |
 | [The globe and the world map](docs/world-map.md) | How hosts are placed, how sure that is, CDN addresses and finding the real servers behind them |
+| [Bug bounty work](docs/bug-bounty.md) | A program's scope rules and importing them from the platform, scans that stay inside them, the program's rate and header |
 | [Changes and the time slider](docs/changes.md) | What a re-scan changed, runs to review, comparing runs, playing back a history |
 | [Watches](docs/watches.md) | The background monitor: folder watches, scan watches on a timer, webhooks, running on a VPS, the data folder |
 | [Security and privacy](docs/security.md) | The launch key, who can start scans, the content security policy, what is sent and when |

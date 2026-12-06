@@ -417,6 +417,55 @@ describe("a scan started by hand", () => {
     expect(launched).toEqual([]);
   });
 
+  it("stays inside the page's scope rules, and passes their exclusions to BBOT", async () => {
+    const scopeRules = "*.example.com\nexample.com\n!dev.example.com\n@rate 3";
+    await expect(
+      startJob({ ...hand, engine: "bbot", target: "example.org", scopeRules }),
+    ).rejects.toThrow("No rule in your scope rules covers example.org.");
+    await expect(
+      startJob({ ...hand, engine: "nmap", target: "dev.example.com", scopeRules }),
+    ).rejects.toThrow(/excluded by line 3 of your scope rules/);
+    // A line Lattice can't read stops every scan, a private one too.
+    await expect(
+      startJob({ ...hand, scopeRules: "example.com\n!dev.example.com/x\n@header Host: x" }),
+    ).rejects.toThrow(/can't read/);
+    expect(launched).toEqual([]);
+    // Rules narrow, never widen: the permission tick is still needed.
+    await expect(
+      startJob({ ...hand, engine: "bbot", target: "example.com", scopeRules, authorized: false }),
+    ).rejects.toThrow(/permission/);
+    await startJob({ ...hand, engine: "bbot", target: "example.com", scopeRules });
+    const run = launched.at(-1)!;
+    expect(run.args.slice(run.args.indexOf("-b") + 1)).toEqual(["dev.example.com"]);
+    // Private targets are allowed whatever the rules say, as with the scope file.
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, scopeRules });
+  });
+
+  it("sends the program's rate and header to each engine, and says what one can't do", async () => {
+    const program = { rate: 4, header: "X-Bug-Bounty: someone" };
+    await startJob({ ...hand, program });
+    expect(launched.at(-1)!.args).toEqual(expect.arrayContaining(["--max-rate", "4"]));
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, engine: "builtin", program });
+    const agent = JSON.parse(launched.at(-1)!.args.at(-1)!);
+    expect(agent.rate).toBe(4);
+    expect(agent.header).toEqual({ name: "X-Bug-Bounty", value: "someone" });
+    await new Promise((r) => setTimeout(r, 5));
+    await startJob({ ...hand, engine: "bbot", target: "example.com", program });
+    expect(launched.at(-1)!.args.slice(-3)).toEqual([
+      "-c",
+      "web.http_headers={X-Bug-Bounty: 'someone'}",
+      "modules.httpx.threads=4",
+    ]);
+    await new Promise((r) => setTimeout(r, 5));
+    const preview = await previewJob({ ...hand, program });
+    expect(preview.ok && preview.notes).toEqual([
+      "nmap can't send X-Bug-Bounty: its requests go without it.",
+    ]);
+    await expect(startJob({ ...hand, program: { header: "Host: x" } })).rejects.toThrow();
+  });
+
   it("pins to a network interface the way a watch does", async () => {
     await startJob({ ...hand, iface: "eth9" });
     const args = launched.at(-1)!.args;

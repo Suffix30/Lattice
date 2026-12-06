@@ -72,7 +72,13 @@ export function parseScopeFile(content: string): ScopeFile {
   return { rules, problems };
 }
 
-const quote = (r: ScopeRule) => `line ${r.line} of the scope file, "${r.text}"`;
+/** Where rules come from: the scope file named at launch, or the set's rules in the page. */
+export type ScopeSource = "file" | "rules";
+
+const SOURCE: Record<ScopeSource, string> = { file: "the scope file", rules: "your scope rules" };
+
+const quoteIn = (source: ScopeSource) => (r: ScopeRule) =>
+  `line ${r.line} of ${SOURCE[source]}, "${r.text}"`;
 
 /** Does a rule cover this name? */
 function coversName(r: ScopeRule, name: string): boolean {
@@ -104,7 +110,9 @@ export function checkScope(
   scope: ScopeFile | null,
   /** What is being checked, for the messages: a watch's run, or a scan started by hand. */
   what: "watch" | "scan" = "watch",
+  source: ScopeSource = "file",
 ): ScopeVerdict & { blacklist?: string[] } {
+  const quote = quoteIn(source);
   if (target.private) return { ok: true, rule: "private or loopback address" };
   if (!scope) {
     return {
@@ -113,7 +121,10 @@ export function checkScope(
     };
   }
   if (scope.problems.length) {
-    return { ok: false, reason: `The scope file can't be used. ${scope.problems[0]}` };
+    return {
+      ok: false,
+      reason: `${source === "file" ? "The scope file" : "Your scope rules"} can't be used. ${scope.problems[0]}`,
+    };
   }
   const includes = scope.rules.filter((r) => !r.exclude);
   const excludes = scope.rules.filter((r) => r.exclude);
@@ -123,7 +134,7 @@ export function checkScope(
     const hit = excludes.find((r) => coversName(r, name));
     if (hit) return { ok: false, reason: `${name} is excluded by ${quote(hit)}.` };
     const self = includes.find((r) => coversName(r, name));
-    if (!self) return { ok: false, reason: `No rule in the scope file covers ${name}.` };
+    if (!self) return { ok: false, reason: `No rule in ${SOURCE[source]} covers ${name}.` };
     if (engine !== "bbot") return { ok: true, rule: quote(self) };
     // BBOT looks for the names under its target, so those must be allowed too.
     const none = excludes.find((r) => r.kind === "suffix" && r.suffix === name);
@@ -137,7 +148,7 @@ export function checkScope(
     if (!below) {
       return {
         ok: false,
-        reason: `A BBOT ${what} on ${name} also scans the names under it, and the scope file allows only ${quote(self)}. Add "*.${name}" to allow them.`,
+        reason: `A BBOT ${what} on ${name} also scans the names under it, and ${SOURCE[source]} ${source === "file" ? "allows" : "allow"} only ${quote(self)}. Add "*.${name}" to allow them.`,
       };
     }
     const blacklist = excludes.map((r) => excludedBelow(r, name)).filter((n): n is string => !!n);
@@ -162,7 +173,7 @@ export function checkScope(
   if (!inside) {
     return {
       ok: false,
-      reason: `${target.value} is not wholly inside any range in the scope file.`,
+      reason: `${target.value} is not wholly inside any range in ${SOURCE[source]}.`,
     };
   }
   return { ok: true, rule: quote(inside) };

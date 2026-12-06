@@ -1,3 +1,4 @@
+import type { ProgramRules } from "@/lib/scan/program";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   Activity,
@@ -134,6 +135,8 @@ export function RunTab({
   onLive,
   onKeep,
   onActivity,
+  scopeRules,
+  program,
 }: {
   visible: boolean;
   active: boolean;
@@ -144,6 +147,10 @@ export function RunTab({
   onKeep?: (scan: string, meta: MapMeta) => void;
   /** Called with the number of scans running anywhere. */
   onActivity?: (running: number) => void;
+  /** The set's scope rules as typed: a scan must stay inside them (the server checks). */
+  scopeRules?: string;
+  /** The program's rate and header, from the scope rules' @rate and @header lines. */
+  program?: ProgramRules;
 }) {
   const onKeepRef = useRef(onKeep);
   onKeepRef.current = onKeep;
@@ -489,6 +496,8 @@ export function RunTab({
       timing: plan.timing,
       skip: plan.skip,
       iface: plan.iface,
+      program,
+      scopeRules: scopeRules?.trim() ? scopeRules : undefined,
     };
   }
 
@@ -1096,6 +1105,11 @@ export function RunTab({
                         Will run:{" "}
                         <code className="break-all font-mono text-fg">{preview.command}</code> on{" "}
                         {preview.where}
+                        {preview.notes.map((n) => (
+                          <span key={n} className="mt-1 block">
+                            {n}
+                          </span>
+                        ))}
                       </>
                     ) : (
                       <span className="text-fg">{preview.reason}</span>

@@ -26,6 +26,7 @@ import {
   type OriginHit,
   type OriginReport,
 } from "@/lib/geo/origin";
+import { headerOf, pacer, type ProgramRules } from "@/lib/scan/program";
 import { isPublicIp } from "@/lib/scan/target";
 
 const TIMEOUT_MS = 4000;
@@ -37,8 +38,26 @@ const DEADLINE_MS = 75_000;
 
 type Answer = { status: number; title: string; altNames: string | null };
 
+/** How every request of one search is sent: the program's pace and header. */
+type Manners = { pace: () => Promise<void>; headers: Record<string, string> };
+
+function mannersOf(program: ProgramRules | undefined): Manners {
+  const headers: Record<string, string> = {
+    "User-Agent": "Mozilla/5.0 (Lattice origin check)",
+    Accept: "*/*",
+  };
+  const header = headerOf(program);
+  if (header) {
+    // A program's User-Agent takes the place of Lattice's own.
+    if (header.name.toLowerCase() === "user-agent") delete headers["User-Agent"];
+    headers[header.name] = header.value;
+  }
+  return { pace: pacer(program?.rate), headers };
+}
+
 /** One request: to `ip`, asking for `name`. Resolves to null when nothing answers. */
-function ask(ip: string, name: string, secure: boolean): Promise<Answer | null> {
+async function ask(ip: string, name: string, secure: boolean, m: Manners): Promise<Answer | null> {
+  await m.pace();
   return new Promise((resolve) => {
     const lib = secure ? https : http;
     let altNames: string | null = null;
@@ -50,7 +69,7 @@ function ask(ip: string, name: string, secure: boolean): Promise<Answer | null> 
         method: "GET",
         servername: secure ? name : undefined,
         rejectUnauthorized: false,
-        headers: { Host: name, "User-Agent": "Mozilla/5.0 (Lattice origin check)", Accept: "*/*" },
+        headers: { Host: name, ...m.headers },
         timeout: TIMEOUT_MS,
         agent: false,
       },
@@ -78,14 +97,14 @@ function ask(ip: string, name: string, secure: boolean): Promise<Answer | null> 
 }
 
 /** What the CDN serves for a name: the page to compare an address's answer with. */
-async function baseline(name: string, trouble: Trouble): Promise<Answer | null> {
+async function baseline(name: string, trouble: Trouble, m: Manners): Promise<Answer | null> {
   try {
     const [ip] = await addressesOf(name, trouble);
     if (!ip) return null;
     // The page with a title: HTTPS first, plain HTTP if that has none.
-    const secure = await ask(ip, name, true);
+    const secure = await ask(ip, name, true, m);
     if (secure?.title) return secure;
-    return (await ask(ip, name, false)) ?? secure;
+    return (await ask(ip, name, false, m)) ?? secure;
   } catch {
     return null;
   }
@@ -188,8 +207,13 @@ async function inTurn<T>(items: T[], each: (item: T) => Promise<void>): Promise<
   );
 }
 
-export async function findOrigins(names: string[], scanned: string[]): Promise<OriginReport> {
+export async function findOrigins(
+  names: string[],
+  scanned: string[],
+  program?: ProgramRules,
+): Promise<OriginReport> {
   const stopAt = Date.now() + DEADLINE_MS;
+  const m = mannersOf(program);
   // Every address that might be a real server, with where it came from. One found in a
   // domain's own records is only tried for names in that domain.
   const via = new Map<string, { via: string; apex: string | null }>();
@@ -216,7 +240,7 @@ export async function findOrigins(names: string[], scanned: string[]): Promise<O
 
   const base = new Map<string, Answer | null>();
   await inTurn(names, async (name) => {
-    base.set(name, await baseline(name, trouble));
+    base.set(name, await baseline(name, trouble, m));
   });
 
   const hits: OriginHit[] = [];
@@ -226,9 +250,9 @@ export async function findOrigins(names: string[], scanned: string[]): Promise<O
     checked += 1;
     const want = base.get(name)?.title;
     const same = (a: Answer | null) => !!want && a?.title === want && a.status < 400;
-    const secure = await ask(ip, name, true);
+    const secure = await ask(ip, name, true, m);
     // Plain HTTP too, when HTTPS didn't answer or didn't serve the same page.
-    const plain = same(secure) ? null : await ask(ip, name, false);
+    const plain = same(secure) ? null : await ask(ip, name, false, m);
     const evidence: string[] = [];
     let score = 0;
     if (secure?.altNames && certCovers(secure.altNames, name)) {

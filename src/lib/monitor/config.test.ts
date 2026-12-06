@@ -40,8 +40,15 @@ describe("watch settings", () => {
       scan({ quietHours: "late" }),
       scan({ exclude: ["example.com"] }),
       scan({ exclude: ["127.0.0.9"] }, "builtin"),
+      scan({ rate: 0 }),
+      scan({ rate: 1.5 }),
+      scan({ header: "Host: example.com" }),
+      scan({ header: "X-A: it's" }),
     ])
       expect(parseWatches([bad]).scans).toEqual([]);
+    const program = parseWatches([scan({ rate: 3, header: "X-Bug-Bounty: someone" })]);
+    expect(program.problems).toEqual([]);
+    expect(program.scans[0].program).toEqual({ rate: 3, header: "X-Bug-Bounty: someone" });
   });
 
   it("reads folder watches both ways, and scan watches", () => {

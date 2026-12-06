@@ -21,7 +21,20 @@ export type OriginTargets = {
   fronted: { name: string; cdn: string }[];
   /** Public addresses in the scan that are not a CDN's: each might be a real server. */
   candidates: string[];
+  /** Names and addresses left out because the scope rules exclude them. */
+  leftOut?: number;
 };
+
+/** The targets without anything the scope rules take out: those are never contacted. */
+export function withoutExcluded(
+  t: OriginTargets,
+  excluded: (value: string) => boolean,
+): OriginTargets {
+  const fronted = t.fronted.filter((f) => !excluded(f.name));
+  const candidates = t.candidates.filter((ip) => !excluded(ip));
+  const leftOut = t.fronted.length - fronted.length + (t.candidates.length - candidates.length);
+  return { fronted, candidates, leftOut: leftOut || undefined };
+}
 
 export function originTargets(graph: GraphData): OriginTargets {
   const tagsById = new Map(graph.nodes.map((n) => [n.id, n.tags]));

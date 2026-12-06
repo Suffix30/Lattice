@@ -3,6 +3,7 @@
  * for the "Will run" line under Start, so what is shown is what runs. Nothing here touches a
  * shell: the runner hands each piece to the program as its own argument.
  */
+import { bbotProgramConfig, nmapProgramArgs, type ProgramRules } from "@/lib/scan/program";
 import { parseTarget, toInt, type Target } from "@/lib/scan/target";
 import {
   BBOT_PRESETS,
@@ -123,7 +124,13 @@ export type NmapOptions = {
   targets: Target[];
   iface?: string;
   exclusions: string[];
+  program?: ProgramRules;
 };
+
+/** Does this nmap profile run scripts (and so read web pages)? */
+export function nmapRunsScripts(profile: NmapProfile): boolean {
+  return (NMAP_PROFILES[profile] ?? NMAP_PROFILES.quick).args.some((a) => a === "--script");
+}
 
 /** nmap's arguments: the profile, with the person's ports and timing in place of its own. */
 export function nmapArgs(o: NmapOptions): string[] {
@@ -139,6 +146,7 @@ export function nmapArgs(o: NmapOptions): string[] {
       i += 1;
     } else args.push(a);
   }
+  args.push(...nmapProgramArgs(o.program, nmapRunsScripts(o.profile)));
   args.push("--stats-every", "3s", "-oX", "-");
   if (o.targets.every((t) => t.kind !== "cidr")) args.push("-Pn");
   if (o.iface) args.push("-e", o.iface);
@@ -153,6 +161,7 @@ export function bbotArgs(o: {
   preset: BbotPreset;
   blacklist: Iterable<string>;
   scanName: string;
+  program?: ProgramRules;
 }): string[] {
   const preset = BBOT_PRESETS[o.preset] ?? BBOT_PRESETS["subdomain-enum"];
   const args = [
@@ -167,6 +176,8 @@ export function bbotArgs(o: {
   ];
   const blacklist = [...o.blacklist];
   if (blacklist.length) args.push("-b", ...blacklist);
+  const config = bbotProgramConfig(o.program);
+  if (config.length) args.push("-c", ...config);
   return args;
 }
 

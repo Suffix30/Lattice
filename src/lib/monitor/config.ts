@@ -11,6 +11,7 @@
  */
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { parseHeader, rateProblem, tidyProgram, type ProgramRules } from "@/lib/scan/program";
 import {
   bbotPreset,
   DISTRO,
@@ -57,6 +58,8 @@ export type ScanWatch = {
   quiet?: Quiet;
   /** The window as it was written, to show back. */
   quietText?: string;
+  /** The program's rate and header, sent as a hand scan's are (see program.ts). */
+  program?: ProgramRules;
 };
 
 const MINUTE = 60_000;
@@ -121,6 +124,8 @@ const scanSource = z
     interface: z.string().regex(INTERFACE).optional(),
     exclude: z.array(targetText).max(200).optional(),
     quietHours: z.string().max(20).optional(),
+    rate: z.number().optional(),
+    header: z.string().max(270).optional(),
   })
   .strict()
   .superRefine((s, ctx) => {
@@ -179,6 +184,12 @@ const scanSource = z
     }
     if (s.quietHours != null && !parseQuiet(s.quietHours))
       say('Write quiet hours as "22:00-07:00", in this computer\'s time.', "quietHours");
+    const rate = rateProblem(s.rate);
+    if (rate) say(rate, "rate");
+    if (s.header != null) {
+      const header = parseHeader(s.header);
+      if (!header.ok) say(header.error, "header");
+    }
   });
 
 const watchItem = z.preprocess(
@@ -296,6 +307,7 @@ export function parseWatches(list: unknown): ParsedWatches {
       exclude: [...new Set((source.exclude ?? []).map((t) => t.trim().toLowerCase()))],
       quiet: source.quietHours ? (parseQuiet(source.quietHours) ?? undefined) : undefined,
       quietText: source.quietHours?.trim() || undefined,
+      program: tidyProgram({ rate: source.rate, header: source.header }),
     });
   });
   return out;

@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
+import { tidyProgram } from "@/lib/scan/program";
+import { programSchema } from "@/lib/scan/schema";
 import type { CityDbStatus } from "@/lib/geo/city.server";
 import { MAX_CANDIDATES, MAX_FRONTED, type OriginReport } from "@/lib/geo/origin";
 import type { Place } from "@/lib/geo/types";
@@ -48,9 +50,10 @@ export const findOrigins = createServerFn({ method: "POST" })
       names: z.array(hostName).min(1).max(MAX_FRONTED),
       candidates: z.array(ip).max(MAX_CANDIDATES),
       authorized: z.literal(true),
+      program: programSchema.optional(),
     }),
   )
   .handler(async ({ data }): Promise<OriginReport> => {
     const { findOrigins: run } = await import("@/lib/geo/origin.server");
-    return run(data.names, data.candidates);
+    return run(data.names, data.candidates, tidyProgram(data.program));
   });
