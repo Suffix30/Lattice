@@ -60,6 +60,23 @@ export function exposureColor(e: Exposure): string {
   return e === "risky" ? "#ff5a6a" : e === "notable" ? "#ffb703" : "#35d0c4";
 }
 
+/**
+ * How far from its dot a host may really be, in kilometres. An address only tells the city
+ * (and the dot is nudged a few km so hosts in one city don't stack); with only the country,
+ * it could be anywhere across a wide area.
+ */
+export function placeAreaKm(host: Pick<GeoHost, "precision">): number {
+  return host.precision === "country" ? 300 : 25;
+}
+
+/** The text that says how far to trust a host's place. */
+export function placeNote(host: Pick<GeoHost, "precision" | "city">): string {
+  if (host.precision === "country")
+    return "Placed only to its country: download the city database under Data for the city.";
+  const where = host.city ? `around ${host.city}` : "in the same city";
+  return `Placed to the city, not the building: it is somewhere ${where}, within about ${placeAreaKm(host)} km of the dot. The shaded circle on the zoomed-in map shows that area.`;
+}
+
 /** A map/globe point's colour: a known CVE (red), new (green) or changed (amber) win over ports. */
 export function hostColor(host: GeoHost): string {
   if (host.dim) return "#44555a";

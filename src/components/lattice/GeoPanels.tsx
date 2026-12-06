@@ -7,7 +7,7 @@ import type { ScopeState } from "@/lib/graph/scope";
 import type { ScopeInfo } from "@/lib/graph/scoperules";
 import { isIp } from "@/lib/geo/geoip";
 import { isPublicIp } from "@/lib/scan/target";
-import { exposureOf, hostColor, type Exposure, type GeoHost } from "@/lib/geo/types";
+import { exposureOf, hostColor, placeNote, type Exposure, type GeoHost } from "@/lib/geo/types";
 
 const LABEL: Record<Exposure, string> = { risky: "Risky", notable: "Notable", info: "Open" };
 
@@ -293,11 +293,7 @@ export function GeoInspector({
           </p>
         )}
         {host.cdn && origin}
-        <p className="mt-2 text-xs text-pretty text-muted">
-          {host.precision === "country"
-            ? "Placed only to its country: download the city database under Data for the city."
-            : "Location is approximate: usually the right city, sometimes off."}
-        </p>
+        <p className="mt-2 text-xs text-pretty text-muted">{placeNote(host)}</p>
       </div>
     </aside>
   );

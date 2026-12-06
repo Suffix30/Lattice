@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import type {
   ExpressionSpecification,
   GeoJSONSource,
@@ -11,7 +11,7 @@ import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { getCountriesGeo } from "@/lib/geo/countries";
 import { circlePolygon } from "@/lib/geo/distance";
-import { hostColor, type GeoHost } from "@/lib/geo/types";
+import { hostColor, placeAreaKm, type GeoHost } from "@/lib/geo/types";
 
 function emptyFc(): GeoJSON.FeatureCollection {
   return { type: "FeatureCollection", features: [] };
@@ -102,6 +102,30 @@ function tintBasemap(map: MlMap) {
   }
 }
 
+/** Metres per pixel at the equator at zoom 0 (512-pixel tiles). */
+const METRES_PER_PX_Z0 = 78271.517;
+/** Zoomed in past this, a host's dot would look like an exact spot: show the area instead. */
+const AREA_ZOOM = 8;
+/** A circle `area0` pixels across at zoom 0 doubles with every zoom level: a fixed size on the ground. */
+const AREA_RADIUS: ExpressionSpecification = [
+  "interpolate",
+  ["exponential", 2],
+  ["zoom"],
+  0,
+  ["get", "area0"],
+  22,
+  ["*", ["get", "area0"], 2 ** 22],
+];
+const AREA_FADE = (to: number): ExpressionSpecification => [
+  "interpolate",
+  ["linear"],
+  ["zoom"],
+  AREA_ZOOM - 1.5,
+  0,
+  AREA_ZOOM,
+  to,
+];
+
 /** Host dot size: bigger at street level, where the roads are busy, and bigger still when picked. */
 function dotRadius(selectedId: string | null): ExpressionSpecification {
   const size = (base: number): ExpressionSpecification => [
@@ -122,6 +146,8 @@ function toFeatures(hosts: GeoHost[]) {
       hostId: h.id,
       label: h.label,
       color: hostColor(h),
+      // The area it may really be in, as a radius in pixels at zoom 0 (see AREA_RADIUS).
+      area0: (placeAreaKm(h) * 1000) / (METRES_PER_PX_Z0 * Math.cos((h.lat * Math.PI) / 180)),
       where: [h.city, h.region, h.country].filter(Boolean).join(", "),
       org: [h.org, h.cdn && `${h.cdn} edge`].filter(Boolean).join(" · "),
       ports: h.ports.join(", "),
@@ -153,6 +179,8 @@ export function MapView({
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MlMap | null>(null);
   const readyRef = useRef(false);
+  /** Past city level, where a dot could be mistaken for an exact spot. */
+  const [zoomedIn, setZoomedIn] = useState(false);
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
   const onSelectRef = useRef(onSelect);
@@ -276,6 +304,9 @@ export function MapView({
       map.on("zoom", () => {
         if (map && map.getZoom() >= STREET_ZOOM) void loadStreets();
       });
+      map.on("zoomend", () => {
+        if (map) setZoomedIn(map.getZoom() >= AREA_ZOOM);
+      });
       // Picking a host centres on it. It only zooms into street level once streets are on
       // (you zoomed in yourself); before that it stops short, so a click fetches nothing.
       focusZoomRef.current = () => {
@@ -352,6 +383,26 @@ export function MapView({
             "circle-radius": ["interpolate", ["linear"], ["zoom"], STREET_ZOOM, 11, 10, 18],
           },
         });
+        // Where each host may really be: its address only tells the city. Fades in as you zoom
+        // past city level, so a dot over a building is never read as that building.
+        map.addLayer(
+          {
+            id: "host-area",
+            type: "circle",
+            source: "hosts",
+            filter: ["!", ["has", "point_count"]],
+            paint: {
+              "circle-radius": AREA_RADIUS,
+              "circle-color": ["get", "color"],
+              "circle-opacity": AREA_FADE(0.07),
+              "circle-stroke-color": ["get", "color"],
+              "circle-stroke-opacity": AREA_FADE(0.45),
+              "circle-stroke-width": 1,
+              "circle-pitch-alignment": "map",
+            },
+          },
+          "host-glow",
+        );
         // Radius circle, drawn under the hosts.
         map.addSource("radius", { type: "geojson", data: emptyFc() });
         map.addLayer(
@@ -580,5 +631,14 @@ export function MapView({
     }
   }, [selectedId]);
 
-  return <div ref={containerRef} className="h-full w-full" />;
+  return (
+    <div className="relative h-full w-full">
+      <div ref={containerRef} className="h-full w-full" />
+      {zoomedIn && (
+        <p className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full whitespace-nowrap border border-line bg-surface/85 px-3 py-1 text-center text-[11px] text-muted">
+          Placed to the city, not the building: each host is somewhere in its circle
+        </p>
+      )}
+    </div>
+  );
 }
