@@ -6,8 +6,8 @@
 import type { Enrichment } from "@/lib/enrich";
 import type { Labels } from "@/lib/graph/labels";
 import type { ScopeMap } from "@/lib/graph/scope";
-import { snapshotFromGraph } from "@/lib/monitor/snapshot";
-import type { GraphData, GraphNode } from "@/lib/graph/types";
+import { findingRows, hostRows, mapHosts, type HostRow } from "@/lib/graph/hosttable";
+import type { GraphData } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
 
 type ReportHost = {
@@ -19,7 +19,7 @@ type ReportHost = {
   vulns: string[];
 };
 
-type Finding = { severity: string; host: string; title: string; detail: string };
+type Finding = { severity: string; host: string; address: string; title: string; detail: string };
 
 function esc(s: string): string {
   return s
@@ -29,62 +29,39 @@ function esc(s: string): string {
     .replace(/"/g, "&quot;");
 }
 
-function fact(node: GraphNode, key: string): string {
-  return node.facts.find((f) => f.k === key)?.v ?? "";
+function findingsOf(graph: GraphData, rows: HostRow[]): Finding[] {
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  return findingRows(graph, rows).map((f) => {
+    const owner = f.hostId ? byId.get(f.hostId) : undefined;
+    return {
+      severity: f.severity,
+      host: f.host,
+      // A finding's host is "name (address)" for nmap and the name or address for BBOT.
+      address: owner?.address ?? f.host.match(/\(([^)]+)\)$/)?.[1] ?? f.host,
+      title: f.title,
+      detail: f.detail,
+    };
+  });
 }
 
-function findingsOf(graph: GraphData): Finding[] {
-  const order: Record<string, number> = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3, INFO: 4 };
-  return graph.nodes
-    .filter((n) => n.kind === "finding")
-    .map((n) => ({
-      severity: (fact(n, "Severity") || n.role || "INFO").toUpperCase(),
-      host: fact(n, "Host"),
-      title: n.label,
-      detail: n.summary,
-    }))
-    .sort((a, b) => (order[a.severity] ?? 5) - (order[b.severity] ?? 5));
-}
-
-/** Merge graph hosts and geo hosts into one table, with names, locations and CVEs. */
+/** The host table (see hosttable.ts), with names and CVEs, most CVEs first. */
 function collectHosts(
   graph: GraphData,
   geo: GeoHost[],
   enrichment: Record<string, Enrichment>,
   labels: Labels,
+  rows: HostRow[],
 ): ReportHost[] {
-  const out = new Map<string, ReportHost>();
-  const snap = snapshotFromGraph(graph, "report");
-  for (const [address, h] of Object.entries(snap.hosts)) {
-    out.set(address, {
-      address,
-      name: labels[address] ?? "",
-      where: "",
+  return mapHosts(graph, geo, rows)
+    .map((h) => ({
+      address: h.address,
+      name: labels[h.address] ?? (h.label !== h.address ? h.label : ""),
+      where: h.where,
       ports: h.ports,
       services: h.services,
-      vulns: enrichment[address]?.vulns ?? [],
-    });
-  }
-  for (const h of geo) {
-    // Your own connection and addresses you looked up are not part of the scan.
-    if (h.lookup) continue;
-    const cur = out.get(h.ip);
-    const where = [h.city, h.country].filter(Boolean).join(", ");
-    if (cur) {
-      if (!cur.where) cur.where = where;
-      for (const p of h.ports) if (!cur.ports.includes(p)) cur.ports.push(p);
-    } else {
-      out.set(h.ip, {
-        address: h.ip,
-        name: labels[h.ip] ?? (h.label && h.label !== h.ip ? h.label : ""),
-        where,
-        ports: [...h.ports].sort((a, b) => a - b),
-        services: {},
-        vulns: enrichment[h.ip]?.vulns ?? [],
-      });
-    }
-  }
-  return [...out.values()].sort((a, b) => b.vulns.length - a.vulns.length);
+      vulns: enrichment[h.address]?.vulns ?? [],
+    }))
+    .sort((a, b) => b.vulns.length - a.vulns.length);
 }
 
 /**
@@ -145,14 +122,13 @@ export function buildReportHtml(opts: {
   const { title, graph, geo, enrichment, labels } = opts;
   const scope = opts.scope ?? {};
   const isOut = (address: string) => scope[address] === "out";
-  // A finding's host is "name (address)" for nmap and the name or address for BBOT.
-  const findingOut = (host: string) =>
-    isOut(host.match(/\(([^)]+)\)$/)?.[1] ?? host) || isOut(host);
+  const findingOut = (f: Finding) => isOut(f.address) || isOut(f.host);
   const marked = !opts.hideOut && Object.values(scope).includes("out");
-  const hosts = collectHosts(graph, geo, enrichment, labels).filter(
+  const rows = hostRows(graph);
+  const hosts = collectHosts(graph, geo, enrichment, labels, rows).filter(
     (h) => !(opts.hideOut && isOut(h.address)),
   );
-  const findings = findingsOf(graph).filter((f) => !(opts.hideOut && findingOut(f.host)));
+  const findings = findingsOf(graph, rows).filter((f) => !(opts.hideOut && findingOut(f)));
   const portCount = hosts.reduce((n, h) => n + h.ports.length, 0);
   const vulnHosts = hosts.filter((h) => h.vulns.length > 0);
   const when = new Date().toLocaleString();
@@ -164,7 +140,7 @@ export function buildReportHtml(opts: {
     ? `<h2>Findings</h2><table><thead><tr><th>Severity</th><th>Host</th><th>Finding</th><th>Detail</th></tr></thead><tbody>${findings
         .map(
           (f) =>
-            `<tr><td class="sev ${esc(f.severity)}">${esc(f.severity)}</td><td class="mono">${esc(f.host)}${marked && findingOut(f.host) ? ` <span class="muted">(out of scope)</span>` : ""}</td><td>${esc(f.title)}</td><td class="muted">${esc(f.detail)}</td></tr>`,
+            `<tr><td class="sev ${esc(f.severity)}">${esc(f.severity)}</td><td class="mono">${esc(f.host)}${marked && findingOut(f) ? ` <span class="muted">(out of scope)</span>` : ""}</td><td>${esc(f.title)}</td><td class="muted">${esc(f.detail)}</td></tr>`,
         )
         .join("")}</tbody></table>`
     : "";
@@ -179,7 +155,9 @@ export function buildReportHtml(opts: {
     const cves = h.vulns.length
       ? `<span class="cve">${h.vulns.length}</span> <span class="muted">${h.vulns.slice(0, 8).map(esc).join(", ")}${h.vulns.length > 8 ? "…" : ""}</span>`
       : `<span class="muted">—</span>`;
-    const scopeCell = marked ? `<td class="muted">${isOut(h.address) ? "Out" : "In"}</td>` : "";
+    const scopeCell = marked
+      ? `<td class="muted">${isOut(h.address) ? "Out" : scope[h.address] === "in" ? "In" : "—"}</td>`
+      : "";
     return `<tr><td>${label}</td>${scopeCell}<td class="muted">${esc(h.where) || "—"}</td><td class="mono">${h.ports.join(", ") || "—"}</td><td class="muted">${services || "—"}</td><td>${cves}</td></tr>`;
   };
 

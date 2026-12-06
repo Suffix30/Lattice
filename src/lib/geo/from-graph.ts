@@ -1,3 +1,4 @@
+import { hostRows } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 import { isPrivate } from "@/lib/scan/target";
 import { geolocate, jitter } from "@/lib/geo/geoip";
@@ -15,78 +16,41 @@ function ipOf(facts: { k: string; v: string }[], label: string): string | null {
   return IPV4.test(label) ? label.match(IPV4)![1] : null;
 }
 
-/** Hosts in a graph that have a public IPv4, with the ports reachable from each. */
+/**
+ * Hosts in a graph that have a public IPv4, with their open ports, from the host table (see
+ * hosttable.ts). An address also gets the ports of the names that resolve to it, and a name
+ * that only says which address it has (in its facts) is placed at that address.
+ */
 export function publicHosts(graph: GraphData): HostLite[] {
-  const anchors = new Map<string, HostLite>(); // node id -> host
-  const nodeIp = new Map<string, string>(); // node id -> its own ip (any, for stopping BFS)
-  for (const n of graph.nodes) {
-    const ip = ipOf(n.facts, n.label);
-    if (!ip) continue;
-    nodeIp.set(n.id, ip);
-    if (!isPrivate(ip)) {
-      const existing = anchors.get(n.id);
-      const label = IPV4.test(n.label) ? ip : n.label;
-      if (existing) existing.label = label;
-      else anchors.set(n.id, { ip, label, ports: new Set() });
-    }
-  }
-  if (!anchors.size) return [];
-
-  // Adjacency, so we can collect the ports hanging off each host.
-  const adj = new Map<string, string[]>();
-  for (const l of graph.links) {
-    (adj.get(l.source) ?? adj.set(l.source, []).get(l.source)!).push(l.target);
-    (adj.get(l.target) ?? adj.set(l.target, []).get(l.target)!).push(l.source);
-  }
-  const portOf = (label: string) => {
-    const m = label.match(/^(\d{1,5})\//);
-    const p = m ? Number(m[1]) : 0;
-    return p > 0 && p < 65536 ? p : null;
-  };
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-
-  // A big scan lists open ports on the host node instead of drawing each one. An address
-  // has its own, plus those listed on the names that resolve to it.
-  const namesOf = new Map<string, string[]>();
-  for (const l of graph.links) {
-    if (l.label === "resolves")
-      (namesOf.get(l.target) ?? namesOf.set(l.target, []).get(l.target)!).push(l.source);
-  }
-
-  for (const [anchorId, host] of anchors) {
-    for (const id of [anchorId, ...(namesOf.get(anchorId) ?? [])]) {
-      for (const p of byId.get(id)?.ports ?? []) host.ports.add(p);
-    }
-    const seen = new Set([anchorId]);
-    const queue = [anchorId];
-    while (queue.length) {
-      const id = queue.shift()!;
-      for (const next of adj.get(id) ?? []) {
-        if (seen.has(next)) continue;
-        // Don't wander into another host's territory.
-        if (next !== anchorId && nodeIp.has(next) && nodeIp.get(next) !== host.ip) continue;
-        const node = byId.get(next);
-        // Software is shared by every port running it, on any host: don't walk through it.
-        if (node?.kind === "tech") continue;
-        seen.add(next);
-        if (node?.kind === "port") {
-          const p = portOf(node.label);
-          if (p) host.ports.add(p);
-        }
-        queue.push(next);
-      }
-    }
-  }
-  // One node's IP can appear on several nodes (host, its URL, …). Merge to one host per IP.
+  const rows = hostRows(graph);
+  const byAddress = new Map(rows.map((r) => [r.address, r]));
   const byIp = new Map<string, HostLite>();
-  for (const h of anchors.values()) {
-    const cur = byIp.get(h.ip);
-    if (!cur) {
-      byIp.set(h.ip, h);
-      continue;
+  const add = (ip: string, label: string, ports: number[]) => {
+    if (isPrivate(ip)) return;
+    const cur = byIp.get(ip) ?? byIp.set(ip, { ip, label: ip, ports: new Set() }).get(ip)!;
+    for (const p of ports) cur.ports.add(p);
+    if (cur.label === cur.ip && label && label !== ip) cur.label = label;
+  };
+  const nodeById = new Map(graph.nodes.map((n) => [n.id, n]));
+  for (const r of rows) {
+    if (r.isIp && IPV4.test(r.address)) {
+      add(r.address, r.label, r.ports);
+      for (const name of r.names) {
+        const named = byAddress.get(name);
+        if (named) add(r.address, named.label, named.ports);
+      }
+    } else {
+      const node = nodeById.get(r.id);
+      const ip = node ? ipOf(node.facts, "") : null;
+      if (ip) add(ip, r.label, r.ports);
     }
-    for (const p of h.ports) cur.ports.add(p);
-    if (cur.label === cur.ip && h.label !== h.ip) cur.label = h.label;
+  }
+  // Anything else that names a public address (a web page on a bare address, say) still puts
+  // that address on the map.
+  for (const n of graph.nodes) {
+    if (n.kind === "host" || n.kind === "finding") continue;
+    const ip = ipOf(n.facts, n.label);
+    if (ip && !byIp.has(ip)) add(ip, ip, []);
   }
   return [...byIp.values()];
 }

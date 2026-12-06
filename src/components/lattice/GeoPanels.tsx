@@ -4,6 +4,7 @@ import { ExposurePanel } from "@/components/lattice/ExposurePanel";
 import { ScopeControl } from "@/components/lattice/ScopeControl";
 import type { Enrichment } from "@/lib/enrich";
 import type { ScopeState } from "@/lib/graph/scope";
+import type { ScopeInfo } from "@/lib/graph/scoperules";
 import { isIp } from "@/lib/geo/geoip";
 import { isPublicIp } from "@/lib/scan/target";
 import { exposureOf, hostColor, type Exposure, type GeoHost } from "@/lib/geo/types";
@@ -172,7 +173,8 @@ export function GeoInspector({
   width,
   name,
   onRename,
-  scopeState,
+  scopeInfo,
+  rulesOn,
   onScope,
   enrichment,
   onEnrich,
@@ -185,7 +187,8 @@ export function GeoInspector({
   /** The custom name set for this host, or "" if none. */
   name: string;
   onRename: (address: string, name: string) => void;
-  scopeState: ScopeState | null;
+  scopeInfo: ScopeInfo | undefined;
+  rulesOn: boolean;
   onScope: (state: ScopeState | null) => void;
   enrichment: Enrichment | null;
   onEnrich: () => void;
@@ -263,7 +266,7 @@ export function GeoInspector({
             </ul>
           </>
         )}
-        <ScopeControl state={scopeState} onSet={onScope} />
+        <ScopeControl info={scopeInfo} rulesOn={rulesOn} onSet={onScope} />
         <ExposurePanel
           ip={isPublicIp(host.ip) ? host.ip : null}
           enrichment={enrichment}

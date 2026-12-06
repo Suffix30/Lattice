@@ -1,13 +1,31 @@
 import type { ScopeState } from "@/lib/graph/scope";
+import { markOf, type ScopeInfo } from "@/lib/graph/scoperules";
 
-/** Two toggles to mark a host in or out of scope; clicking the active one clears it. */
+/** What decided a host's scope, in words. */
+function why(info: ScopeInfo | undefined, rulesOn: boolean): string | null {
+  if (!info) return rulesOn ? "Unlisted: no scope rule mentions it." : null;
+  if (info.by === "mark") return rulesOn ? "Marked by hand, over the scope rules." : null;
+  if (info.by === "rule")
+    return `${info.state === "in" ? "In scope" : "Out of scope"} by the rule “${info.rule}”.`;
+  return rulesOn ? "Unlisted: no scope rule mentions it. Check before you touch it." : null;
+}
+
+/**
+ * Two toggles to mark a host in or out of scope; clicking the active one clears it. A mark
+ * wins over the scope rules; the line under them says what decided it.
+ */
 export function ScopeControl({
-  state,
+  info,
+  rulesOn = false,
   onSet,
 }: {
-  state: ScopeState | null;
+  info: ScopeInfo | undefined;
+  /** Whether the set in use has scope rules, so "unlisted" means something. */
+  rulesOn?: boolean;
   onSet: (state: ScopeState | null) => void;
 }) {
+  const state = markOf(info);
+  const reason = why(info, rulesOn);
   return (
     <div className="mt-4 grid gap-1.5">
       <span className="text-xs tracking-widest text-muted uppercase">Scope</span>
@@ -40,6 +58,7 @@ export function ScopeControl({
           Out of scope
         </button>
       </div>
+      {reason && <p className="text-xs text-pretty text-muted">{reason}</p>}
     </div>
   );
 }

@@ -3,7 +3,7 @@
  * monitoring. A snapshot is just hosts → ports → services, derived from a drawn graph,
  * small enough to keep a history of in the browser. Nothing leaves the machine.
  */
-import { addressFromId } from "@/lib/graph/labels";
+import { hostRows } from "@/lib/graph/hosttable";
 import type { GraphData } from "@/lib/graph/types";
 
 export type HostState = {
@@ -23,62 +23,11 @@ export type Snapshot = {
   hosts: Record<string, HostState>;
 };
 
-function portOf(label: string): number | null {
-  const m = label.match(/^(\d{1,5})\//);
-  const p = m ? Number(m[1]) : 0;
-  return p > 0 && p < 65536 ? p : null;
-}
-
-/** Hosts → ports → services, walked out from each host node in a scan's graph. */
+/** Hosts → ports → services, from the host table (see hosttable.ts). */
 export function snapshotFromGraph(graph: GraphData, target: string, kicker?: string): Snapshot {
-  const byId = new Map(graph.nodes.map((n) => [n.id, n]));
-  const adj = new Map<string, string[]>();
-  const link = (a: string, b: string) => (adj.get(a) ?? adj.set(a, []).get(a)!).push(b);
-  for (const l of graph.links) {
-    link(l.source, l.target);
-    link(l.target, l.source);
-  }
-
   const hosts: Record<string, HostState> = {};
-  for (const n of graph.nodes) {
-    if (n.kind !== "host") continue;
-    const addr = addressFromId(n.id);
-    if (!addr) continue;
-    // Ports a big scan lists on the host itself instead of drawing as nodes.
-    const ports = new Set<number>(n.ports ?? []);
-    const services: Record<number, string> = { ...n.services };
-    const seen = new Set([n.id]);
-    const queue = [n.id];
-    while (queue.length) {
-      const id = queue.shift()!;
-      for (const next of adj.get(id) ?? []) {
-        if (seen.has(next)) continue;
-        const node = byId.get(next);
-        if (!node) continue;
-        // Stay in this host's territory — don't cross into another host.
-        if (node.kind === "host" && next !== n.id) continue;
-        // Software is shared: one node for every port running it, on any host. Walking
-        // through it would hand this host the ports of others.
-        if (node.kind === "tech") continue;
-        // A web page can be shared too (two addresses, one name): a port reached through
-        // one belongs to this host only if its id says so.
-        if (node.kind === "port" && id !== n.id && !next.startsWith(`port:${addr}:`)) continue;
-        seen.add(next);
-        if (node.kind === "port") {
-          const p = portOf(node.label);
-          if (p) {
-            ports.add(p);
-            if (node.services?.[p]) services[p] = node.services[p];
-            for (const t of adj.get(next) ?? []) {
-              const tech = byId.get(t);
-              if (tech?.kind === "tech") services[p] = tech.label;
-            }
-          }
-        }
-        queue.push(next);
-      }
-    }
-    hosts[addr] = { label: n.label, ports: [...ports].sort((a, b) => a - b), services };
+  for (const r of hostRows(graph)) {
+    hosts[r.address] = { label: r.label, ports: r.ports, services: r.services };
   }
   return { target, at: Date.now(), kicker, hosts };
 }

@@ -19,6 +19,7 @@ import {
   ListTree,
   LocateFixed,
   Map as MapIcon,
+  Table2,
   Minus,
   Pin,
   Plus,
@@ -66,6 +67,17 @@ import { addressFromId, loadLabels, nameFor, saveLabels, type Labels } from "@/l
 import { loadScope, saveScope, scopeFor, type ScopeMap, type ScopeState } from "@/lib/graph/scope";
 import { clearSet, DEFAULT_SET, loadSets, saveSets, type SetList } from "@/lib/graph/sets";
 import { MarkSets } from "@/components/lattice/MarkSets";
+import { ScopeRulesEditor } from "@/components/lattice/ScopeRulesEditor";
+import { mapHosts, type MapHost } from "@/lib/graph/hosttable";
+import { HostTableView } from "@/components/lattice/HostTableView";
+import {
+  effectiveScope,
+  loadRules,
+  readRules,
+  saveRules,
+  scopeCounts,
+  type ScopeInfo,
+} from "@/lib/graph/scoperules";
 import { CopyAs } from "@/components/lattice/CopyAs";
 import {
   diffSnapshots,
@@ -203,7 +215,10 @@ export function LatticeApp() {
       setEnrichBusy(null);
     }
   }
-  const [scope, setScopeMap] = useState<ScopeMap>({});
+  // In/out marks set by hand. What the rest of the page reads is `scope`, below: these marks
+  // over the scope rules.
+  const [marks, setScopeMap] = useState<ScopeMap>({});
+  const [rulesText, setRulesText] = useState("");
   const [hideOut, setHideOut] = useState(false);
   const [savedQueries, setSavedQueries] = useState<string[]>([]);
   const saveQuery = (q: string) => {
@@ -257,12 +272,19 @@ export function LatticeApp() {
     saveSets(next);
     setLabels(loadLabels(name));
     setScopeMap(loadScope(name));
+    setRulesText(loadRules(name));
+  };
+  /** Change the scope rules of the set in use. */
+  const changeRules = (text: string) => {
+    setRulesText(text);
+    saveRules(text, markSet);
   };
   /** Forget every name and mark in the set in use. Default stays; another set is removed. */
   const clearMarkSet = () => {
     clearSet(markSet);
     setLabels({});
     setScopeMap({});
+    setRulesText("");
     if (markSet !== DEFAULT_SET) {
       const next: SetList = {
         current: DEFAULT_SET,
@@ -272,13 +294,14 @@ export function LatticeApp() {
       saveSets(next);
       setLabels(loadLabels(DEFAULT_SET));
       setScopeMap(loadScope(DEFAULT_SET));
+      setRulesText(loadRules(DEFAULT_SET));
     }
   };
   const [section, setSection] = useState<Section | null>(null);
   const [panelW, setPanelW] = useState(PANEL.initial);
   const [detailsW, setDetailsW] = useState(DETAILS.initial);
   const [scansRunning, setScansRunning] = useState(0);
-  const [view, setView] = useState<"graph" | "globe" | "map">("graph");
+  const [view, setView] = useState<"graph" | "globe" | "map" | "table">("graph");
   const [geo, setGeo] = useState<GeoHost[]>([]);
   const [geoSelId, setGeoSelId] = useState<string | null>(null);
   const [spin, setSpin] = useState(true);
@@ -293,6 +316,13 @@ export function LatticeApp() {
   const timelineRef = useRef<TimelineState | null>(null);
   timelineRef.current = timeline;
   const tv = useTimelineView(graph, geo, timeline);
+  // One host table behind the table view, scope, report and Copy as (see hosttable.ts).
+  const tableRows = useMemo(() => mapHosts(graph, geo), [graph, geo]);
+  const scopeRules = useMemo(() => readRules(rulesText), [rulesText]);
+  const { scope, info: scopeInfo } = useMemo(
+    () => effectiveScope(tableRows, marks, scopeRules.rules),
+    [tableRows, marks, scopeRules],
+  );
   const shownGeo = useMemo(() => {
     const inRadius =
       radiusOn && radiusCenter
@@ -435,6 +465,38 @@ export function LatticeApp() {
   const [importNote, setImportNote] = useState<string | null>(null);
   const [forces, setForces] = useState<Forces>(DEFAULT_FORCES);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  // What the table view needs besides the host table: CVEs from exposure checks, and what
+  // the last comparison found new or changed.
+  const tableVulns = useMemo(
+    () => Object.fromEntries(Object.values(enrichment).map((e) => [e.ip, e.vulns])),
+    [enrichment],
+  );
+  const tableFresh = useMemo(
+    () => ({
+      fresh: new Set(diff?.hasPrev ? diff.newHosts.map((h) => h.address) : []),
+      changed: new Set(
+        diff?.hasPrev
+          ? diff.changedHosts.filter((h) => h.newPorts.length).map((h) => h.address)
+          : [],
+      ),
+    }),
+    [diff],
+  );
+  /** Open a table row's host: its details beside the table, or its place on the map. */
+  const openTableHost = (row: MapHost) => {
+    if (graph.nodes.some((n) => n.id === row.id)) {
+      setGeoSelId(null);
+      setSelectedId(row.id);
+      return;
+    }
+    // A host that is only on the world map: show it there.
+    const point = geo.find((g) => g.id === (row.geoId ?? row.id));
+    if (!point) return;
+    setSelectedId(null);
+    setGeoSelId(point.id);
+    setView("map");
+    window.setTimeout(() => mapViewRef.current?.flyTo(point.lat, point.lon), 700);
+  };
   const [query, setQuery] = useState("");
   const [focusSearch, setFocusSearch] = useState(0);
   const [frozen, setFrozen] = useState(false);
@@ -542,6 +604,7 @@ export function LatticeApp() {
     setMarkSets(sets);
     setLabels(loadLabels(sets.current));
     setScopeMap(loadScope(sets.current));
+    setRulesText(loadRules(sets.current));
     setSavedQueries(readPref<string[]>("lattice.queries", []));
   }, []);
   useEffect(() => writePref("lattice.section", section), [section]);
@@ -1639,9 +1702,22 @@ export function LatticeApp() {
               <MarkSets
                 sets={markSets}
                 names={Object.keys(labels).length}
-                marks={Object.keys(scope).length}
+                marks={Object.keys(marks).length}
                 onUse={switchMarkSet}
                 onClear={clearMarkSet}
+              />
+            )}
+            {section === "nodes" && (
+              <ScopeRulesEditor
+                text={rulesText}
+                onText={changeRules}
+                problems={scopeRules.problems}
+                ruleCount={scopeRules.rules.length}
+                counts={scopeCounts(
+                  scopeInfo,
+                  tableRows.map((r) => r.address),
+                )}
+                setName={markSet}
               />
             )}
             {section === "nodes" &&
@@ -1763,10 +1839,29 @@ export function LatticeApp() {
               >
                 <MapIcon className="size-4" />
               </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={view === "table"}
+                title="Table view: every host, sortable, with what is worth a look"
+                onClick={() => setView("table")}
+                className={
+                  "grid size-8 place-items-center rounded-full " +
+                  (view === "table" ? "bg-accent text-accent-ink" : "text-muted hover:text-fg")
+                }
+              >
+                <Table2 className="size-4" />
+              </button>
             </div>
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm leading-tight text-fg">
-                {view === "graph" ? graph.title : view === "globe" ? "Globe" : "Map"}
+                {view === "graph"
+                  ? graph.title
+                  : view === "globe"
+                    ? "Globe"
+                    : view === "table"
+                      ? "Table"
+                      : "Map"}
               </p>
               <p
                 ref={statusRef}
@@ -1774,7 +1869,9 @@ export function LatticeApp() {
               >
                 {view === "graph"
                   ? `${graph.nodes.length} nodes · ${graph.links.length} links · Settled`
-                  : `${tv.timedGeo.length} located ${tv.timedGeo.length === 1 ? "host" : "hosts"}`}
+                  : view === "table"
+                    ? `${tableRows.length} ${tableRows.length === 1 ? "host" : "hosts"}`
+                    : `${tv.timedGeo.length} located ${tv.timedGeo.length === 1 ? "host" : "hosts"}`}
               </p>
             </div>
             {Object.keys(scope).length > 0 && (
@@ -1865,7 +1962,7 @@ export function LatticeApp() {
                   </button>
                 </div>
               </>
-            ) : view === "globe" ? (
+            ) : view === "table" ? null : view === "globe" ? (
               <>
                 {geo.length > 0 && (
                   <ToolButton
@@ -1962,6 +2059,22 @@ export function LatticeApp() {
                   </button>
                 </div>
               </div>
+            )}
+            {view === "table" && (
+              <HostTableView
+                hosts={tableRows}
+                labels={labels}
+                scopeInfo={scopeInfo}
+                rulesOn={scopeRules.rules.length > 0}
+                hideOut={hideOut}
+                vulns={tableVulns}
+                fresh={tableFresh.fresh}
+                changed={tableFresh.changed}
+                onOpen={openTableHost}
+                onScope={(addresses, state) => {
+                  for (const a of addresses) setScope(a, state);
+                }}
+              />
             )}
             {(view === "globe" || view === "map") &&
               (geo.length === 0 ? (
@@ -2073,7 +2186,8 @@ export function LatticeApp() {
                 width={Math.min(detailsW, detailsMax)}
                 name={labels[geoSel.ip] ?? ""}
                 onRename={setLabel}
-                scopeState={scope[geoSel.ip] ?? null}
+                scopeInfo={scopeInfo[geoSel.ip]}
+                rulesOn={scopeRules.rules.length > 0}
                 onScope={(s) => setScope(geoSel.ip, s)}
                 enrichment={enrichment[geoSel.ip] ?? null}
                 onEnrich={() => enrichHost(geoSel.ip)}
@@ -2091,7 +2205,8 @@ export function LatticeApp() {
                   held={holds.has(selected.id)}
                   labels={labels}
                   onRename={setLabel}
-                  scope={scope}
+                  scopeInfo={scopeInfo}
+                  rulesOn={scopeRules.rules.length > 0}
                   onScope={setScope}
                   enrichment={enrichment}
                   onEnrich={enrichHost}
@@ -2733,7 +2848,8 @@ function Inspector({
   held,
   labels,
   onRename,
-  scope,
+  scopeInfo,
+  rulesOn,
   onScope,
   enrichment,
   onEnrich,
@@ -2749,7 +2865,8 @@ function Inspector({
   held: boolean;
   labels: Labels;
   onRename: (address: string, name: string) => void;
-  scope: ScopeMap;
+  scopeInfo: Record<string, ScopeInfo>;
+  rulesOn: boolean;
   onScope: (address: string, state: ScopeState | null) => void;
   enrichment: Record<string, Enrichment>;
   onEnrich: (ip: string) => void;
@@ -2826,7 +2943,11 @@ function Inspector({
           </label>
         )}
         {address && (
-          <ScopeControl state={scope[address] ?? null} onSet={(s) => onScope(address, s)} />
+          <ScopeControl
+            info={scopeInfo[address]}
+            rulesOn={rulesOn}
+            onSet={(s) => onScope(address, s)}
+          />
         )}
         <dl className="mt-4">
           {node.facts.map((f) => (

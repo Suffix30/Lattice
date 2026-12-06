@@ -3,7 +3,7 @@
  * names and addresses, addresses only, host:port pairs, web addresses, or a ready nmap command.
  * Hosts marked out of scope are left out unless asked for, and the caption says how many.
  */
-import { snapshotFromGraph } from "@/lib/monitor/snapshot";
+import { mapHosts } from "@/lib/graph/hosttable";
 import type { ScopeMap } from "@/lib/graph/scope";
 import type { GraphData } from "@/lib/graph/types";
 import type { GeoHost } from "@/lib/geo/types";
@@ -38,22 +38,9 @@ const INLINE_HOSTS = 40;
 
 type Row = { address: string; ports: number[] };
 
-/** Every host on the map, merged with the located ones, with its open ports. */
+/** Every host loaded, from the host table (see hosttable.ts), with its open ports. */
 function rowsOf(graph: GraphData, geo: GeoHost[]): Row[] {
-  const rows = new Map<string, Set<number>>();
-  const snap = snapshotFromGraph(graph, "copy");
-  for (const [address, h] of Object.entries(snap.hosts)) rows.set(address, new Set(h.ports));
-  for (const h of geo) {
-    // Your own connection and addresses you looked up are not part of the scan.
-    if (h.lookup) continue;
-    const ports = rows.get(h.ip) ?? new Set<number>();
-    for (const p of h.ports) ports.add(p);
-    rows.set(h.ip, ports);
-  }
-  return [...rows.entries()].map(([address, ports]) => ({
-    address,
-    ports: [...ports].sort((a, b) => a - b),
-  }));
+  return mapHosts(graph, geo).map((h) => ({ address: h.address, ports: h.ports }));
 }
 
 /** The host of a web address, for checking it against the scope marks. */
