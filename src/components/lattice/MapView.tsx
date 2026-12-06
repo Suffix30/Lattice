@@ -22,7 +22,16 @@ export type MapHandle = {
   zoomOut: () => void;
   reset: () => void;
   flyTo: (lat: number, lon: number) => void;
+  /** Frame every host, staying out at country level (street tiles are asked for nearer in). */
+  fit: () => void;
 };
+
+/** Where a right-click (or a long press) landed: on a host, or on the map at a place. */
+export type GeoMenuAt = { x: number; y: number; hostId: string | null; lat: number; lon: number };
+
+/** How long a touch is held to open the menu, and how far it may drift. */
+const LONG_PRESS_MS = 550;
+const LONG_PRESS_SLOP = 10;
 
 // The map starts from a style of its own that needs no network: a plain background, the
 // bundled country outlines and the hosts. Roads and buildings come from OpenFreeMap, and
@@ -114,6 +123,7 @@ export function MapView({
   radius,
   onSelect,
   onPick,
+  onMenu,
   handle,
 }: {
   hosts: GeoHost[];
@@ -123,6 +133,8 @@ export function MapView({
   onSelect: (host: GeoHost | null) => void;
   /** Click on the map background (sets the radius centre). */
   onPick?: (lat: number, lon: number) => void;
+  /** Right-click or long press: open the menu there. */
+  onMenu?: (at: GeoMenuAt) => void;
   handle?: Ref<MapHandle>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -134,6 +146,10 @@ export function MapView({
   onSelectRef.current = onSelect;
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
+  const onMenuRef = useRef(onMenu);
+  onMenuRef.current = onMenu;
+  /** When a long press last opened the menu: the click that ends it is not a pick. */
+  const pressedAtRef = useRef(0);
   /** How far to zoom when a host is picked; set once the map exists. */
   const focusZoomRef = useRef<() => number>(() => 6);
 
@@ -149,6 +165,24 @@ export function MapView({
         zoom: focusZoomRef.current(),
         duration: 700,
       }),
+    fit: () => {
+      const map = mapRef.current;
+      const list = hostsRef.current;
+      if (!map) return;
+      if (!list.length) {
+        map.easeTo({ center: [8, 18], zoom: 1.35, duration: 650 });
+        return;
+      }
+      const lons = list.map((h) => h.lon);
+      const lats = list.map((h) => h.lat);
+      map.fitBounds(
+        [
+          [Math.min(...lons), Math.min(...lats)],
+          [Math.max(...lons), Math.max(...lats)],
+        ],
+        { padding: 60, maxZoom: STREET_ZOOM - 0.5, duration: 650 },
+      );
+    },
   }));
 
   useEffect(() => {
@@ -372,8 +406,56 @@ export function MapView({
         });
         syncClusters();
 
+        // Right-click, or a long press on a touch screen, opens Lattice's menu there.
+        const menuAt = (clientX: number, clientY: number) => {
+          const r = map!.getCanvas().getBoundingClientRect();
+          const point: [number, number] = [clientX - r.left, clientY - r.top];
+          const hit = map!.queryRenderedFeatures(point, { layers: ["hosts-point"] })[0];
+          const at = map!.unproject(point);
+          onMenuRef.current?.({
+            x: clientX,
+            y: clientY,
+            hostId: (hit?.properties?.hostId as string | undefined) ?? null,
+            lat: at.lat,
+            lon: at.lng,
+          });
+        };
+        map.on("contextmenu", (e) => {
+          e.preventDefault();
+          e.originalEvent.preventDefault();
+          menuAt(e.originalEvent.clientX, e.originalEvent.clientY);
+        });
+        const canvas = map.getCanvas();
+        let press: { timer: number; x: number; y: number } | null = null;
+        const endPress = () => {
+          if (press) window.clearTimeout(press.timer);
+          press = null;
+        };
+        canvas.addEventListener("pointerdown", (e) => {
+          if (e.pointerType !== "touch" || !e.isPrimary) return;
+          endPress();
+          const { clientX: x, clientY: y } = e;
+          press = {
+            x,
+            y,
+            timer: window.setTimeout(() => {
+              press = null;
+              pressedAtRef.current = Date.now();
+              menuAt(x, y);
+            }, LONG_PRESS_MS),
+          };
+        });
+        canvas.addEventListener("pointermove", (e) => {
+          if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > LONG_PRESS_SLOP) {
+            endPress();
+          }
+        });
+        for (const type of ["pointerup", "pointercancel"]) canvas.addEventListener(type, endPress);
+        const fromPress = () => Date.now() - pressedAtRef.current < 800;
+
         // A click on the map background (not a host or cluster) sets the radius centre.
         map.on("click", (e) => {
+          if (fromPress()) return;
           const hit = map!.queryRenderedFeatures(e.point, {
             layers: ["hosts-point", "clusters"],
           });
@@ -391,6 +473,7 @@ export function MapView({
           });
         });
         map.on("click", "hosts-point", (e) => {
+          if (fromPress()) return;
           const id = e.features?.[0]?.properties?.hostId as string | undefined;
           const host = hostsRef.current.find((h) => h.id === id) ?? null;
           onSelectRef.current(host);

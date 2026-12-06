@@ -169,7 +169,8 @@ import { getRunText, getUnread, getWatchTimeline } from "@/lib/monitor/api";
 import { diffFromRun } from "@/lib/monitor/rundiff";
 import { sampleRuns, sampleTimeline, SAMPLE_TARGET } from "@/lib/monitor/sample";
 import { TimeSlider } from "@/components/lattice/TimeSlider";
-import { MapMenu } from "@/components/lattice/NodeMenu";
+import { GeoMenu, MapMenu } from "@/components/lattice/NodeMenu";
+import type { GeoMenuAt } from "@/components/lattice/MapView";
 import { useTimelineView, type TimelineState } from "@/components/lattice/useTimelineView";
 import { WatchesPanel } from "@/components/lattice/WatchesPanel";
 import type { RunRecord, WatchView } from "@/lib/monitor/watches.server";
@@ -680,6 +681,9 @@ export function LatticeApp() {
   const [frozen, setFrozen] = useState(false);
   // The map's right-click menu: where it opened, and the node under it (null: empty space).
   const [menu, setMenu] = useState<{ x: number; y: number; id: string | null } | null>(null);
+  /** The globe's or map's right-click menu, where it was opened. */
+  const [geoMenu, setGeoMenu] = useState<GeoMenuAt | null>(null);
+  const closeGeoMenu = useCallback(() => setGeoMenu(null), []);
   const closeMenu = useCallback(() => setMenu(null), []);
   const [holds, setHolds] = useState<Set<string>>(() => new Set());
 
@@ -2691,6 +2695,7 @@ export function LatticeApp() {
                     center={radiusOn ? radiusCenter : null}
                     onSelect={(h) => setGeoSelId(h ? h.id : null)}
                     onPick={setCenter}
+                    onMenu={setGeoMenu}
                     onView={(lat, lon) => setLookAt({ lat, lon })}
                     handle={globeRef}
                   />
@@ -2709,6 +2714,7 @@ export function LatticeApp() {
                     radius={radiusOn && radiusCenter ? { ...radiusCenter, km: radiusKm } : null}
                     onSelect={(h) => setGeoSelId(h ? h.id : null)}
                     onPick={setCenter}
+                    onMenu={setGeoMenu}
                     handle={mapViewRef}
                   />
                 </Suspense>
@@ -2860,6 +2866,52 @@ export function LatticeApp() {
             onReheat: () => apiRef.current?.reheat(),
             onFreeze: () => apiRef.current?.toggleFreeze(),
           }}
+        />
+      )}
+      {geoMenu && worldView && (
+        <GeoMenu
+          x={geoMenu.x}
+          y={geoMenu.y}
+          host={(geoMenu.hostId && shownGeo.find((h) => h.id === geoMenu.hostId)) || null}
+          scope={(() => {
+            const h = geoMenu.hostId ? shownGeo.find((x) => x.id === geoMenu.hostId) : null;
+            return h ? (own(marks, h.ip) ?? null) : null;
+          })()}
+          onClose={closeGeoMenu}
+          actions={(() => {
+            const h = geoMenu.hostId ? shownGeo.find((x) => x.id === geoMenu.hostId) : null;
+            return {
+              onCopy: (text: string) =>
+                void navigator.clipboard
+                  .writeText(text)
+                  .then(() => setToast(`Copied ${text}`))
+                  .catch(() => setToast("The browser didn't allow copying.")),
+              onOpen: (url: string) => void window.open(url, "_blank", "noopener,noreferrer"),
+              onDetails: () => h && setGeoSelId(h.id),
+              onFly: () => h && focusGeo(h),
+              onScope: h && !h.lookup ? (state) => setScope(h.ip, state) : undefined,
+              onRealServers: h?.cdn
+                ? () => {
+                    setGeoSelId(h.id);
+                    window.setTimeout(
+                      () =>
+                        document
+                          .querySelector('[aria-label="Find the real servers"]')
+                          ?.scrollIntoView({ block: "center", behavior: "smooth" }),
+                      150,
+                    );
+                  }
+                : undefined,
+              onFit: () => (view === "globe" ? globeRef.current?.fit() : mapViewRef.current?.fit()),
+              onRadiusHere: () => setCenter(geoMenu.lat, geoMenu.lon),
+              onClearRadius: radiusOn
+                ? () => {
+                    setRadiusOn(false);
+                    setRadiusCenter(null);
+                  }
+                : undefined,
+            };
+          })()}
         />
       )}
       {toast && (

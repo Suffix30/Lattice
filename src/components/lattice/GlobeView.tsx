@@ -3,10 +3,13 @@ import * as THREE from "three";
 import type { GlobeInstance } from "globe.gl";
 import { getCountriesGeo } from "@/lib/geo/countries";
 import { hostColor, type GeoHost } from "@/lib/geo/types";
+import type { GeoMenuAt } from "@/components/lattice/MapView";
 
 export type GlobeHandle = {
   /** Fly the camera to face a point and zoom in. Used by the corner mini-map. */
   focus: (lat: number, lon: number, altitude?: number) => void;
+  /** Turn to face every host, from far enough out to see them all. */
+  fit: () => void;
 };
 
 /** Camera distance (globe radii) above which single dots merge into density clusters. */
@@ -26,6 +29,7 @@ export function GlobeView({
   onSelect,
   onPick,
   onView,
+  onMenu,
   handle,
 }: {
   hosts: GeoHost[];
@@ -38,6 +42,8 @@ export function GlobeView({
   onPick?: (lat: number, lon: number) => void;
   /** The point the globe is facing, as it moves (for the mini-map marker). */
   onView?: (lat: number, lon: number) => void;
+  /** Right-click: open the menu there. */
+  onMenu?: (at: GeoMenuAt) => void;
   handle?: Ref<GlobeHandle>;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -53,10 +59,29 @@ export function GlobeView({
   onPickRef.current = onPick;
   const onViewRef = useRef(onView);
   onViewRef.current = onView;
+  const onMenuRef = useRef(onMenu);
+  onMenuRef.current = onMenu;
 
   useImperativeHandle(handle, () => ({
     focus: (lat, lon, altitude = 0.6) =>
       worldRef.current?.pointOfView({ lat, lng: lon, altitude }, 900),
+    fit: () => {
+      const list = hostsRef.current;
+      // Face the middle of the hosts (averaged on the sphere), far enough out to see them all.
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (const h of list) {
+        const la = (h.lat * Math.PI) / 180;
+        const lo = (h.lon * Math.PI) / 180;
+        x += Math.cos(la) * Math.cos(lo);
+        y += Math.cos(la) * Math.sin(lo);
+        z += Math.sin(la);
+      }
+      const lat = list.length ? (Math.atan2(z, Math.hypot(x, y)) * 180) / Math.PI : 20;
+      const lng = list.length ? (Math.atan2(y, x) * 180) / Math.PI : 0;
+      worldRef.current?.pointOfView({ lat, lng, altitude: 2.4 }, 900);
+    },
   }));
 
   // Create the globe once.
@@ -145,6 +170,20 @@ export function GlobeView({
         // Click empty globe → set the radius centre.
         world.onGlobeClick(({ lat, lng }) => onPickRef.current?.(lat, lng));
 
+        // Right-click → Lattice's menu: on a host, or on the globe (a country counts as globe).
+        const menu = (hostId: string | null, e: MouseEvent, lat: number, lon: number) => {
+          e.preventDefault();
+          onMenuRef.current?.({ x: e.clientX, y: e.clientY, hostId, lat, lon });
+        };
+        world
+          .onPointRightClick((d, e) => {
+            const h = d as GeoHost;
+            menu(h.id, e, h.lat, h.lon);
+          })
+          .onGlobeRightClick(({ lat, lng }, e) => menu(null, e, lat, lng))
+          .onPolygonRightClick((_p, e, { lat, lng }) => menu(null, e, lat, lng))
+          .onHexRightClick((_h, e, { lat, lng }) => menu(null, e, lat, lng));
+
         const resize = () => {
           const r = containerRef.current?.getBoundingClientRect();
           if (r && world) world.width(r.width).height(r.height);
@@ -201,7 +240,7 @@ export function GlobeView({
 
   return (
     <div className="relative h-full w-full">
-      <div ref={containerRef} className="h-full w-full" />
+      <div ref={containerRef} className="h-full w-full" onContextMenu={(e) => e.preventDefault()} />
       {/* Vignette: fade the edges into the background for depth, like the Meridian atlas. */}
       <div
         aria-hidden

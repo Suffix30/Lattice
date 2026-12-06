@@ -2,14 +2,18 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Crosshair,
   ExternalLink,
   Flame,
+  LocateFixed,
   Maximize,
   PanelRight,
   Pin,
   PinOff,
+  Server,
   Share2,
   Snowflake,
+  X,
 } from "lucide-react";
 import { STATUSES, STATUS_COLOR, STATUS_KEY, STATUS_LABEL, type Status } from "@/lib/graph/notes";
 import { copyFor, webUrl } from "@/lib/graph/nodemenu";
@@ -17,47 +21,69 @@ import { own } from "@/lib/dict";
 import { addressFromId } from "@/lib/graph/labels";
 import type { ScopeMap, ScopeState } from "@/lib/graph/scope";
 import type { GraphData, GraphNode } from "@/lib/graph/types";
+import { geoCopies, geoWebUrl } from "@/lib/geo/menu";
+import type { GeoHost } from "@/lib/geo/types";
 
-export type NodeMenuActions = {
-  onCopy: (text: string) => void;
-  onOpen: (url: string) => void;
-  onDetails: () => void;
-  onStatus: (status: Status | null) => void;
-  /** Absent for a node that isn't a host: only hosts are marked in or out. */
-  onScope?: (state: ScopeState | null) => void;
-  onHold: () => void;
-  onNear: () => void;
-  onFit: () => void;
-  onReheat: () => void;
-  onFreeze: () => void;
+type MenuUi = {
+  item: (
+    label: string,
+    icon: React.ReactNode,
+    run: () => void,
+    opts?: { hint?: string; checked?: boolean },
+  ) => React.ReactNode;
+  rule: React.ReactNode;
+  heading: (text: string) => React.ReactNode;
 };
 
+/** Items, rules and headings for a menu; `onClose` runs before an item's action. */
+function menuUi(onClose: () => void): MenuUi {
+  const item = (
+    label: string,
+    icon: React.ReactNode,
+    run: () => void,
+    opts: { hint?: string; checked?: boolean } = {},
+  ) => (
+    <button
+      type="button"
+      role={opts.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+      aria-checked={opts.checked}
+      onClick={() => {
+        onClose();
+        run();
+      }}
+      className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-fg outline-none hover:bg-surface-2 focus-visible:bg-surface-2"
+    >
+      <span className="grid size-4 shrink-0 place-items-center text-muted">{icon}</span>
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {opts.checked && <Check className="size-3.5 shrink-0 text-accent" />}
+      {opts.hint && <kbd className="text-[10px] text-muted">{opts.hint}</kbd>}
+    </button>
+  );
+  const rule = <div role="separator" className="my-1 h-px bg-line" />;
+  const heading = (text: string) => (
+    <div className="px-2 pt-1 pb-0.5 text-[10px] tracking-widest text-muted uppercase">{text}</div>
+  );
+
+  return { item, rule, heading };
+}
+
 /**
- * The map's own right-click menu (a long press on a touch screen), in place of the browser's.
- * On a node it copies, opens, sets a status or scope, holds it, or shows what it links to; on
- * empty space it fits, reheats or freezes the layout. Arrow keys move through it, Escape closes.
+ * A right-click menu's frame: placed at the pointer but kept on screen, its first item
+ * focused; arrow keys move through it, and Escape, a click elsewhere, a scroll or a resize
+ * closes it.
  */
-export function NodeMenu({
+function MenuFrame({
   x,
   y,
-  node,
-  held,
-  status,
-  scope,
-  frozen,
-  actions,
+  label,
   onClose,
+  children,
 }: {
   x: number;
   y: number;
-  node: GraphNode | null;
-  held: boolean;
-  status: Status | null;
-  /** The hand mark on this host, if any. */
-  scope: ScopeState | null;
-  frozen: boolean;
-  actions: NodeMenuActions;
+  label: string;
   onClose: () => void;
+  children: React.ReactNode;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState({ left: x, top: y });
@@ -108,33 +134,62 @@ export function NodeMenu({
     };
   }, [onClose]);
 
-  const item = (
-    label: string,
-    icon: React.ReactNode,
-    run: () => void,
-    opts: { hint?: string; checked?: boolean } = {},
-  ) => (
-    <button
-      type="button"
-      role={opts.checked === undefined ? "menuitem" : "menuitemcheckbox"}
-      aria-checked={opts.checked}
-      onClick={() => {
-        onClose();
-        run();
-      }}
-      className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-sm text-fg outline-none hover:bg-surface-2 focus-visible:bg-surface-2"
+  return (
+    <div
+      ref={box}
+      role="menu"
+      aria-label={label}
+      onContextMenu={(e) => e.preventDefault()}
+      style={{ left: pos.left, top: pos.top }}
+      className="fixed z-50 grid w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-surface p-1.5 shadow-lg"
     >
-      <span className="grid size-4 shrink-0 place-items-center text-muted">{icon}</span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {opts.checked && <Check className="size-3.5 shrink-0 text-accent" />}
-      {opts.hint && <kbd className="text-[10px] text-muted">{opts.hint}</kbd>}
-    </button>
+      {children}
+    </div>
   );
-  const rule = <div role="separator" className="my-1 h-px bg-line" />;
-  const heading = (text: string) => (
-    <div className="px-2 pt-1 pb-0.5 text-[10px] tracking-widest text-muted uppercase">{text}</div>
-  );
+}
 
+export type NodeMenuActions = {
+  onCopy: (text: string) => void;
+  onOpen: (url: string) => void;
+  onDetails: () => void;
+  onStatus: (status: Status | null) => void;
+  /** Absent for a node that isn't a host: only hosts are marked in or out. */
+  onScope?: (state: ScopeState | null) => void;
+  onHold: () => void;
+  onNear: () => void;
+  onFit: () => void;
+  onReheat: () => void;
+  onFreeze: () => void;
+};
+
+/**
+ * The map's own right-click menu (a long press on a touch screen), in place of the browser's.
+ * On a node it copies, opens, sets a status or scope, holds it, or shows what it links to; on
+ * empty space it fits, reheats or freezes the layout. Arrow keys move through it, Escape closes.
+ */
+export function NodeMenu({
+  x,
+  y,
+  node,
+  held,
+  status,
+  scope,
+  frozen,
+  actions,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  node: GraphNode | null;
+  held: boolean;
+  status: Status | null;
+  /** The hand mark on this host, if any. */
+  scope: ScopeState | null;
+  frozen: boolean;
+  actions: NodeMenuActions;
+  onClose: () => void;
+}) {
+  const { item, rule, heading } = menuUi(onClose);
   let body: React.ReactNode;
   if (node) {
     const copy = copyFor(node);
@@ -198,16 +253,14 @@ export function NodeMenu({
   }
 
   return (
-    <div
-      ref={box}
-      role="menu"
-      aria-label={node ? `Actions for ${node.label}` : "Map actions"}
-      onContextMenu={(e) => e.preventDefault()}
-      style={{ left: pos.left, top: pos.top }}
-      className="fixed z-50 grid w-60 max-w-[calc(100vw-1rem)] rounded-xl border border-line bg-surface p-1.5 shadow-lg"
+    <MenuFrame
+      x={x}
+      y={y}
+      label={node ? `Actions for ${node.label}` : "Map actions"}
+      onClose={onClose}
     >
       {body}
-    </div>
+    </MenuFrame>
   );
 }
 
@@ -242,5 +295,104 @@ export function MapMenu({
       actions={address ? actions : { ...actions, onScope: undefined }}
       {...rest}
     />
+  );
+}
+
+export type GeoMenuActions = {
+  onCopy: (text: string) => void;
+  onOpen: (url: string) => void;
+  onDetails: () => void;
+  onFly: () => void;
+  /** Absent for a host placed by hand (a lookup): only scanned hosts are marked in or out. */
+  onScope?: (state: ScopeState | null) => void;
+  /** For a CDN address: open its details at the search for the real servers. */
+  onRealServers?: () => void;
+  /** Empty space: show every host again. */
+  onFit: () => void;
+  /** Empty space: centre the radius filter where the menu was opened. */
+  onRadiusHere: () => void;
+  /** Empty space, with the radius filter on: turn it off. */
+  onClearRadius?: () => void;
+};
+
+/**
+ * The globe's and map's own right-click menu. On a host it copies, opens its web page, shows
+ * its details, flies to it, marks its scope or looks for the real server behind a CDN; on
+ * empty space it fits every host or centres the radius filter there.
+ */
+export function GeoMenu({
+  x,
+  y,
+  host,
+  scope,
+  actions,
+  onClose,
+}: {
+  x: number;
+  y: number;
+  host: GeoHost | null;
+  scope: ScopeState | null;
+  actions: GeoMenuActions;
+  onClose: () => void;
+}) {
+  const { item, rule, heading } = menuUi(onClose);
+  let body: React.ReactNode;
+  if (host) {
+    const url = geoWebUrl(host);
+    body = (
+      <>
+        <div className="truncate px-2 pt-1 pb-1.5 text-xs text-muted" title={host.label}>
+          {host.label}
+          {host.cdn ? ` · ${host.cdn}` : ""}
+        </div>
+        {geoCopies(host).map((c) => (
+          <div key={c.text}>
+            {item(c.label, <Copy className="size-4" />, () => actions.onCopy(c.text))}
+          </div>
+        ))}
+        {url &&
+          item("Open in a new tab", <ExternalLink className="size-4" />, () => actions.onOpen(url))}
+        {item("Show details", <PanelRight className="size-4" />, actions.onDetails)}
+        {item("Fly to it", <Crosshair className="size-4" />, actions.onFly)}
+        {actions.onRealServers &&
+          item("Find the real servers", <Server className="size-4" />, actions.onRealServers)}
+        {actions.onScope && (
+          <>
+            {rule}
+            {heading("Scope")}
+            {(["in", "out"] as const).map((s) => (
+              <div key={s}>
+                {item(
+                  s === "in" ? "In scope" : "Out of scope",
+                  null,
+                  () => actions.onScope?.(scope === s ? null : s),
+                  { checked: scope === s },
+                )}
+              </div>
+            ))}
+          </>
+        )}
+      </>
+    );
+  } else {
+    body = (
+      <>
+        {item("Show every host", <Maximize className="size-4" />, actions.onFit)}
+        {item("Centre the radius here", <LocateFixed className="size-4" />, actions.onRadiusHere)}
+        {actions.onClearRadius &&
+          item("Turn the radius off", <X className="size-4" />, actions.onClearRadius)}
+      </>
+    );
+  }
+  return (
+    <MenuFrame
+      key={`${x},${y},${host?.id ?? ""}`}
+      x={x}
+      y={y}
+      label={host ? `Actions for ${host.label}` : "Map actions"}
+      onClose={onClose}
+    >
+      {body}
+    </MenuFrame>
   );
 }
