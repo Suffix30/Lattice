@@ -55,7 +55,8 @@ afterEach(async () => {
 
 const NETWORK_FORMS = [
   "\\\\server.example\\share\\output.json",
-  "//server.example/share/output.json",
+  // `//server/share` is a network path on Windows only; elsewhere it is an ordinary path.
+  ...(process.platform === "win32" ? ["//server.example/share/output.json"] : []),
   "\\\\?\\UNC\\server.example\\share\\output.json",
   "\\\\.\\UNC\\server.example\\share\\output.json",
   '"\\\\server.example\\share\\output.json"',
@@ -70,7 +71,9 @@ describe("Follow and network paths", () => {
   });
 
   it("refuses a folder watch on a network path before anything touches it", async () => {
-    for (const p of ["\\\\server.example\\share\\scans", "//server.example/share/scans"]) {
+    const forms = ["\\\\server.example\\share\\scans"];
+    if (process.platform === "win32") forms.push("//server.example/share/scans");
+    for (const p of forms) {
       await expect(listRunFiles("local", p), p).rejects.toThrow(NETWORK_REFUSAL);
     }
     expect(touched.filter((t) => t.includes("server.example"))).toEqual([]);
