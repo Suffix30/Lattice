@@ -6,7 +6,7 @@ process.env.LATTICE_KEY = KEY;
 let ip = "127.0.0.1";
 vi.mock("@tanstack/react-start/server", () => ({ getRequestIP: () => ip }));
 
-const { csrf, gate, sendKey, startInstance, SCAN_OFF } = await import("@/start");
+const { csrf, gate, headers, sendKey, startInstance, SCAN_OFF } = await import("@/start");
 const { KEY_REFUSAL } = await import("@/lib/auth/key");
 
 const PASSED = Symbol("passed");
@@ -157,11 +157,12 @@ describe("server function gate", () => {
 });
 
 describe("the cross-site check", () => {
-  it("is still registered by name, first", async () => {
+  it("is still registered by name, right after the headers", async () => {
     const options = await startInstance.getOptions();
     const chain = options.requestMiddleware as unknown as object[];
-    expect(chain[0]).toBe(csrf);
-    expect(Symbol.for("tanstack-start:csrf-middleware") in chain[0]).toBe(true);
+    expect(chain[0]).toBe(headers);
+    expect(chain[1]).toBe(csrf);
+    expect(Symbol.for("tanstack-start:csrf-middleware") in chain[1]).toBe(true);
     expect(chain).toContain(gate);
   });
 

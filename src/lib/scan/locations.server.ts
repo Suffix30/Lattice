@@ -132,9 +132,46 @@ export const SSH_KEY_PATH = join(homedir(), ".ssh", "lattice_ed25519");
 
 export const KNOWN_HOSTS_PATH = join(homedir(), ".ssh", "lattice_known_hosts");
 
-function sshArgs(loc: ScanLocation, user: string): string[] {
+/**
+ * The VM connection carries nothing of this computer's: no agent, no X11, no port or tunnel
+ * forwarding, no shared connection, no proxy or local command from your own SSH settings, and
+ * never a password or keyboard prompt (only Lattice's key, or your default ones). Whatever the
+ * VM sends back is read as scan output, never acted on.
+ */
+export const SSH_SEALED = [
+  "-T",
+  "-a",
+  "-x",
+  "-o",
+  "ForwardAgent=no",
+  "-o",
+  "ForwardX11=no",
+  "-o",
+  "ClearAllForwardings=yes",
+  "-o",
+  "Tunnel=no",
+  "-o",
+  "PermitLocalCommand=no",
+  "-o",
+  "ProxyCommand=none",
+  "-o",
+  "ControlMaster=no",
+  "-o",
+  "ControlPath=none",
+  "-o",
+  "PasswordAuthentication=no",
+  "-o",
+  "KbdInteractiveAuthentication=no",
+  "-o",
+  "PreferredAuthentications=publickey",
+  "-o",
+  "UpdateHostKeys=no",
+];
+
+export function sshArgs(loc: ScanLocation, user: string, keyPath = SSH_KEY_PATH): string[] {
   if (!loc.ssh) throw new Error(`${loc.name} has no SSH route.`);
   const args = [
+    ...SSH_SEALED,
     "-o",
     "BatchMode=yes",
     "-o",
@@ -153,7 +190,7 @@ function sshArgs(loc: ScanLocation, user: string): string[] {
     "-p",
     String(loc.ssh.port),
   ];
-  if (existsSync(SSH_KEY_PATH)) args.push("-i", SSH_KEY_PATH);
+  if (existsSync(keyPath)) args.push("-o", "IdentitiesOnly=yes", "-i", keyPath);
   args.push(`${user}@${loc.ssh.host}`, "--");
   return args;
 }

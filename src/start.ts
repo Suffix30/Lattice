@@ -2,15 +2,34 @@
  * Lattice's server function checks, in one place.
  *
  * Listing any request middleware here replaces the framework's default cross-site check,
- * so `createCsrfMiddleware` is listed again by name, first. `gate` then checks every server
+ * so `createCsrfMiddleware` is listed again by name, after `headers`, which only adds
+ * response headers. `gate` then checks every server
  * function call (src/lib/auth/gate.server.ts). `sendKey` adds the launch key to every call the
  * page makes and, on the server, applies the LATTICE_SCAN=off switch to the scan functions.
  */
 import { createCsrfMiddleware, createMiddleware, createStart } from "@tanstack/react-start";
 import { getKey, KEY_HEADER } from "@/lib/auth/key";
+import { newNonce, withSecurityHeaders } from "@/lib/auth/headers";
 import { SCAN_OFF, scanOff } from "@/lib/scan/switches";
 
 export { SCAN_OFF };
+
+/**
+ * Security headers on every response (src/lib/auth/headers.ts). The page's nonce goes to the
+ * router through the request context, so the framework's inline scripts carry it. `vite dev`
+ * injects scripts of its own, so the content security policy is for the built server only.
+ */
+export const headers = createMiddleware().server(async ({ next }) => {
+  const nonce = import.meta.env.PROD ? newNonce() : undefined;
+  const result: unknown = await next({ context: { nonce } });
+  // A later step may answer with a Response of its own (a refusal) instead of a result.
+  if (result instanceof Response) return withSecurityHeaders(result, nonce);
+  const r = result as Awaited<ReturnType<typeof next>> | undefined;
+  if (r?.response instanceof Response) {
+    return { ...r, response: withSecurityHeaders(r.response, nonce) };
+  }
+  return r as Awaited<ReturnType<typeof next>>;
+});
 
 export const csrf = createCsrfMiddleware({
   filter: (ctx) => ctx.handlerType === "serverFn",
@@ -62,6 +81,6 @@ export const sendKey = createMiddleware({ type: "function" })
   });
 
 export const startInstance = createStart(() => ({
-  requestMiddleware: [csrf, gate],
+  requestMiddleware: [headers, csrf, gate],
   functionMiddleware: [sendKey],
 }));
