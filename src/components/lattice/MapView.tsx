@@ -97,7 +97,20 @@ function tintBasemap(map: MlMap) {
     else if (id.startsWith("highway_minor") || id.startsWith("highway_path"))
       map.setPaintProperty(id, "line-color", "#1f7a74");
     else if (id === "waterway") map.setPaintProperty(id, "line-color", "#1a4a4e");
+    // Roads stay behind the hosts: dimmed, so a dot doesn't get lost among them.
+    if (id.startsWith("highway_")) map.setPaintProperty(id, "line-opacity", 0.45);
   }
+}
+
+/** Host dot size: bigger at street level, where the roads are busy, and bigger still when picked. */
+function dotRadius(selectedId: string | null): ExpressionSpecification {
+  const size = (base: number): ExpressionSpecification => [
+    "case",
+    ["==", ["get", "hostId"], selectedId ?? ""],
+    base * 1.55,
+    base,
+  ];
+  return ["interpolate", ["linear"], ["zoom"], STREET_ZOOM, size(4.5), 10, size(7)];
 }
 
 function toFeatures(hosts: GeoHost[]) {
@@ -333,9 +346,9 @@ export function MapView({
           filter: ["!", ["has", "point_count"]],
           paint: {
             "circle-color": ["get", "color"],
-            "circle-opacity": 0.2,
+            "circle-opacity": ["interpolate", ["linear"], ["zoom"], STREET_ZOOM, 0.2, 10, 0.35],
             "circle-blur": 1,
-            "circle-radius": 11,
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], STREET_ZOOM, 11, 10, 18],
           },
         });
         // Radius circle, drawn under the hosts.
@@ -366,9 +379,9 @@ export function MapView({
           filter: ["!", ["has", "point_count"]],
           paint: {
             "circle-color": ["get", "color"],
-            "circle-radius": ["case", ["==", ["get", "hostId"], selectedId ?? ""], 7, 4.5],
+            "circle-radius": dotRadius(selectedId),
             "circle-stroke-color": "#05080c",
-            "circle-stroke-width": 1,
+            "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], STREET_ZOOM, 1, 10, 2.5],
           },
         });
 
@@ -562,12 +575,7 @@ export function MapView({
   useEffect(() => {
     const map = mapRef.current;
     if (readyRef.current && map?.getLayer("hosts-point")) {
-      map.setPaintProperty("hosts-point", "circle-radius", [
-        "case",
-        ["==", ["get", "hostId"], selectedId ?? ""],
-        7,
-        4.5,
-      ]);
+      map.setPaintProperty("hosts-point", "circle-radius", dotRadius(selectedId));
     }
   }, [selectedId]);
 

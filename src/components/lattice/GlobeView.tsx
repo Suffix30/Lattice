@@ -21,6 +21,24 @@ function shouldCluster(altitude: number, count: number): boolean {
   return altitude > CLUSTER_ABOVE && count > CLUSTER_MIN_HOSTS;
 }
 
+/** The globe has country outlines only: closer than this there is nothing more to see. */
+const MIN_ALTITUDE = 0.08;
+/** Globe radius in scene units (globe.gl's), to turn an altitude into a camera distance. */
+const GLOBE_RADIUS = 100;
+/** Near the closest zoom, point to the map for street detail. */
+const CLOSE_ALTITUDE = 0.12;
+
+/**
+ * A host dot's radius in degrees for a camera altitude: in step with the zoom, so a dot stays
+ * about the same size on screen instead of covering a whole region when you zoom in.
+ * Stepped, so the dots aren't redrawn on every frame of a zoom.
+ */
+function dotRadius(altitude: number): number {
+  const raw = Math.min(0.8, Math.max(0.004, altitude * 0.22));
+  const step = Math.log(1.2);
+  return Number(Math.exp(Math.round(Math.log(raw) / step) * step).toPrecision(3));
+}
+
 export function GlobeView({
   hosts,
   spin,
@@ -50,6 +68,8 @@ export function GlobeView({
   const worldRef = useRef<GlobeInstance | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [clustered, setClustered] = useState(false);
+  const [dot, setDot] = useState(() => dotRadius(2.4));
+  const [close, setClose] = useState(false);
   // Keep the latest props reachable from globe.gl callbacks without re-creating the globe.
   const hostsRef = useRef(hosts);
   hostsRef.current = hosts;
@@ -108,9 +128,12 @@ export function GlobeView({
           .pointLat((d) => (d as GeoHost).lat)
           .pointLng((d) => (d as GeoHost).lon)
           .pointColor((d) => hostColor(d as GeoHost))
-          .pointAltitude(0.012)
-          .pointRadius(0.26)
+          // Just above the land (drawn at 0.007): a flat disc, not a column that streaks
+          // across the screen when you look at it from the side up close.
+          .pointAltitude(0.0075)
+          .pointRadius(dotRadius(2.4))
           .pointsMerge(false)
+          .pointsTransitionDuration(0)
           .pointLabel((d) => tooltip(d as GeoHost))
           .onPointClick((d) => {
             const h = d as GeoHost;
@@ -132,7 +155,8 @@ export function GlobeView({
           .polygonsData(getCountriesGeo().collection.features as object[])
           .polygonCapColor(() => "#0e2e2c")
           .polygonSideColor(() => "rgba(0,0,0,0)")
-          .polygonStrokeColor(() => "#3ce8dc")
+          // Dimmer than the hosts, so a teal dot on a coastline still stands out.
+          .polygonStrokeColor(() => "rgba(60,232,220,0.45)")
           .polygonAltitude(() => 0.007);
 
         // Cyberpunk globe surface: near-black with a faint neon glow, no texture (offline).
@@ -152,6 +176,7 @@ export function GlobeView({
         controls.autoRotate = spin;
         controls.autoRotateSpeed = 0.45;
         controls.enableDamping = true;
+        controls.minDistance = GLOBE_RADIUS * (1 + MIN_ALTITUDE);
 
         world.pointOfView({ lat: 20, lng: 0, altitude: 2.4 }, 0);
         const initCluster = shouldCluster(2.4, hostsRef.current.length);
@@ -160,7 +185,10 @@ export function GlobeView({
 
         // Switch between dots and density clusters by how far out the camera is.
         world.onZoom((pov) => {
-          const next = shouldCluster(pov.altitude ?? 0, hostsRef.current.length);
+          const alt = pov.altitude ?? 0;
+          setDot(dotRadius(alt));
+          setClose(alt < CLOSE_ALTITUDE);
+          const next = shouldCluster(alt, hostsRef.current.length);
           setClustered((cur) => (cur === next ? cur : next));
           applyData(world!, hostsRef.current, next);
           if (typeof pov.lat === "number" && typeof pov.lng === "number")
@@ -214,6 +242,11 @@ export function GlobeView({
     if (world) applyData(world, hosts, clustered);
   }, [hosts, clustered]);
 
+  // Dots keep their size on screen as you zoom.
+  useEffect(() => {
+    worldRef.current?.pointRadius(dot);
+  }, [dot]);
+
   useEffect(() => {
     const controls = worldRef.current?.controls() as unknown as { autoRotate: boolean } | undefined;
     if (controls) controls.autoRotate = spin;
@@ -233,10 +266,11 @@ export function GlobeView({
       .ringLat((d) => (d as Ring).lat)
       .ringLng((d) => (d as Ring).lon)
       .ringColor((d: object) => ((d as Ring).kind === "center" ? "#3ce8dc" : "#b8fff6"))
-      .ringMaxRadius((d: object) => ((d as Ring).kind === "center" ? 6 : 3))
-      .ringPropagationSpeed(2)
+      // In step with the dots, so a ring stays around its host as you zoom.
+      .ringMaxRadius((d: object) => ((d as Ring).kind === "center" ? dot * 12 : dot * 6))
+      .ringPropagationSpeed(dot * 4)
       .ringRepeatPeriod(700);
-  }, [selectedId, hosts, center]);
+  }, [selectedId, hosts, center, dot]);
 
   return (
     <div className="relative h-full w-full">
@@ -258,6 +292,11 @@ export function GlobeView({
       {clustered && !error && (
         <p className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface/80 px-3 py-1 text-[11px] text-muted">
           Clustered — zoom in to see individual hosts
+        </p>
+      )}
+      {close && !error && (
+        <p className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full border border-line bg-surface/80 px-3 py-1 text-[11px] text-muted">
+          As close as the globe goes: the Map view shows streets
         </p>
       )}
     </div>
