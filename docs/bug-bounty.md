@@ -316,7 +316,7 @@ Lattice can keep a picture of a web page, so you can see what is there without o
 ### What the browser does
 
 - **Which browser:** Chrome, Chromium or Edge already on the computer running Lattice. It runs headless, with a new empty profile each time that is deleted afterwards. Set `CHROME` to its path if Lattice doesn't find it.
-- **Only the page's own host:** the page may load only from its own host name. Requests to anything else (fonts, analytics, CDNs) are held back, and the result says how many hosts were. A redirect to another host isn't followed.
+- **Only the page's own host:** the page may load only from its own host name. Requests to anything else (fonts, analytics, CDNs) are held back, and the result says how many hosts were. A redirect to another name is followed only when that name is the same machine (it has the same address, such as a box's address sending you to `box.htb`) and your scope allows it. The result says when it was.
 - **The program's rate and header** go with every request, as with a scan.
 - **Certificate errors** are ignored, since test hosts often have bad certificates.
 - **Apps that draw themselves:** after the page loads, Lattice waits until nothing has loaded for a moment (at most 10 seconds more), so a page built by its scripts isn't taken blank.
@@ -327,8 +327,9 @@ Lattice can keep a picture of a web page, so you can see what is there without o
 A lab VPN (Hack The Box, TryHackMe) is often connected inside a WSL distro such as Kali, and Windows has no route to the boxes. Lattice still takes their pictures:
 
 - **How:** when Windows can't reach a page but a running distro can, Lattice runs a small proxy in that distro for the batch. The browser stays on Windows, and the page loads through the distro and its VPN. The result says **Loaded through** and the distro.
+- **Which distro:** one whose `/etc/hosts` names the page, where you work on that box, else the first that reaches it.
 - **Names:** they resolve in the distro, so a box name in Kali's `/etc/hosts` (`box.htb`) works.
-- **The proxy:** it listens on `127.0.0.1` (WSL forwards it to Windows), connects only to the pages asked for, and stops when the batch ends. It needs `python3` in the distro.
+- **The proxy:** it listens on `127.0.0.1` (WSL forwards it to Windows), connects only to the machines of the pages asked for, and stops when the batch ends. It needs `python3` in the distro.
 - **Small packets:** it asks the box for small packets, since a VPN in WSL often can't carry full-size ones (see [Lab VPNs](running-scans.md#lab-vpns-hack-the-box-tryhackme)).
 - **The check:** before a batch, Lattice tries one connection to each page from Windows, and from a running distro for those Windows can't reach.
 - **Turning it off:** `LATTICE_SHOTS_VIA=off`.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { distroRoutes, hostPort } from "./route.server";
+import { distroRoutes, hostPort, sameMachine } from "./route.server";
 
 const WSL_LIST =
   "  NAME      STATE           VERSION\n* Ubuntu    Running         2\n  kali-linux Running        2\n  arch      Stopped         2\n";
@@ -51,6 +51,49 @@ describe("distroRoutes", () => {
     expect(r.get("http://192.0.2.10/")).toBe("Ubuntu");
     expect(r.get("http://box.example:8080/")).toBe("kali-linux");
     expect(r.has("https://198.51.100.5/")).toBe(false);
-    expect(asked).toEqual(["Ubuntu", "kali-linux"]);
+    expect(asked.sort()).toEqual(["Ubuntu", "kali-linux"].sort());
+  });
+
+  it("prefers the distro whose /etc/hosts names the page", async () => {
+    const run = async (_c: string, a: string[]) => {
+      if (a[0] === "-l") return { code: 0, out: WSL_LIST, err: "" };
+      // Both reach the address (WSL distros share one network); only kali's hosts file names it.
+      const out = a[1] === "kali-linux" ? "known 192.0.2.10:80\n" : "yes 192.0.2.10:80\n";
+      return { code: 0, out, err: "" };
+    };
+    const r = await distroRoutes(["http://192.0.2.10/"], {
+      platform: "win32",
+      env: {},
+      run,
+      here: async () => false,
+    });
+    expect(r.get("http://192.0.2.10/")).toBe("kali-linux");
+  });
+});
+
+describe("sameMachine", () => {
+  it("compares addresses here", async () => {
+    expect(await sameMachine("192.0.2.10", "192.0.2.10")).toBe(true);
+    expect(await sameMachine("192.0.2.10", "198.51.100.5")).toBe(false);
+  });
+
+  it("asks the distro when the pages go through one", async () => {
+    const asked: string[][] = [];
+    const run = async (_c: string, a: string[]) => {
+      asked.push(a);
+      return {
+        code: 0,
+        out: "192.0.2.10 192.0.2.10\nbox.example 192.0.2.10\nfar.example 198.51.100.5\n",
+        err: "",
+      };
+    };
+    expect(await sameMachine("192.0.2.10", "box.example", "kali-linux", run)).toBe(true);
+    expect(await sameMachine("192.0.2.10", "far.example", "kali-linux", run)).toBe(false);
+    expect(asked[0][1]).toBe("kali-linux");
+  });
+
+  it("never matches a name that doesn't resolve", async () => {
+    const run = async () => ({ code: 0, out: "192.0.2.10 192.0.2.10\nbox.example\n", err: "" });
+    expect(await sameMachine("192.0.2.10", "box.example", "kali-linux", run)).toBe(false);
   });
 });

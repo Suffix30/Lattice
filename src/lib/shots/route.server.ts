@@ -5,7 +5,8 @@
  * proxy that Lattice runs in that distro for the one batch:
  *
  * - It listens on 127.0.0.1 in the distro, which WSL forwards to Windows' own 127.0.0.1.
- * - It connects only to the hosts and ports of the pages asked for. Anything else gets 403.
+ * - It connects only to the machines of the pages asked for: their hosts, or another name for
+ *   the same address (a box's address that redirects to `box.htb`). Anything else gets 403.
  * - Names resolve in the distro, so a name in its /etc/hosts (`box.htb`) works.
  * - It asks the far end for small packets, since a VPN in WSL often can't carry full-size ones.
  * - It stops when Lattice closes it (its input ends), and after 15 minutes regardless.
@@ -14,6 +15,7 @@
  * directly as before.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { lookup } from "node:dns/promises";
 import { connect } from "node:net";
 import { capture } from "@/lib/scan/locations.server";
 import { parseWslList } from "@/lib/scan/osparse";
@@ -29,7 +31,16 @@ export function hostPort(url: string): { host: string; port: number } {
 const PROXY_PY = `
 import os, select, socket, sys, threading, time
 port = int(sys.argv[1])
-allow = set(a for a in sys.argv[2].split(",") if a)
+allow = set(a.lower() for a in sys.argv[2].split(",") if a)
+def addrs(h):
+    try:
+        return set(a[4][0] for a in socket.getaddrinfo(h, None))
+    except Exception:
+        return set()
+# A page's own machine under another name (a redirect from the address to box.htb) is allowed.
+allow_ips = set()
+for h in allow:
+    allow_ips |= addrs(h)
 srv = socket.socket()
 srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 srv.bind(("127.0.0.1", port))
@@ -94,7 +105,7 @@ def handle(c):
             host, _, p = hp.rpartition(":") if ":" in hp.split("]")[-1] else (hp, "", "80")
         host = host.strip("[]").lower()
         p = int(p or 80)
-        if "%s:%d" % (host, p) not in allow:
+        if host not in allow and not (addrs(host) & allow_ips):
             c.sendall(b"HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n")
             return
         up = dial(host, p)
@@ -124,13 +135,54 @@ while True:
     threading.Thread(target=handle, args=(c,), daemon=True).start()
 `;
 
+const RESOLVE_PY = `
+import socket, sys
+for h in sys.argv[1:]:
+    try:
+        print(h, *sorted(set(a[4][0] for a in socket.getaddrinfo(h, None))))
+    except Exception:
+        print(h)
+`;
+
+/**
+ * Whether two names are the same machine: they share an address. Resolved in the distro when
+ * the pages go through one (its /etc/hosts may know the name), else here.
+ */
+export async function sameMachine(
+  a: string,
+  b: string,
+  via?: string,
+  run: Run = capture,
+): Promise<boolean> {
+  const ips = new Map<string, Set<string>>();
+  if (via) {
+    const res = await run("wsl", pyArgs(via, RESOLVE_PY, [a, b]), 15_000);
+    for (const line of res.out.split(/\r?\n/)) {
+      const [name, ...found] = line.trim().split(/\s+/);
+      if (name) ips.set(name, new Set(found));
+    }
+  } else {
+    for (const name of [a, b]) {
+      const found = await lookup(name, { all: true }).catch(() => []);
+      ips.set(name, new Set(found.map((f) => f.address)));
+    }
+  }
+  const one = ips.get(a) ?? new Set<string>();
+  return [...(ips.get(b) ?? [])].some((ip) => one.has(ip));
+}
+
 const REACH_PY = `
 import socket, sys
+try:
+    hosts = open("/etc/hosts").read().split()
+except Exception:
+    hosts = []
 for hp in sys.argv[1:]:
     h, _, p = hp.rpartition(":")
     try:
         socket.create_connection((h.strip("[]"), int(p)), timeout=4).close()
-        print("yes " + hp)
+        # "known": this distro's /etc/hosts names the host, so it is where the user works on it.
+        print(("known " if h.strip("[]") in hosts else "yes ") + hp)
     except Exception:
         print("no " + hp)
 `;
@@ -188,24 +240,31 @@ export async function distroRoutes(
   const checks = await Promise.all(
     urls.map(async (url) => ({ url, ...hostPort(url), ok: await here(...hpOf(url)) })),
   );
-  let left = checks.filter((c) => !c.ok);
+  const left = checks.filter((c) => !c.ok);
   if (!left.length) return routes;
   const list = await run("wsl", ["-l", "-v"], 10_000);
   if (list.code !== 0) return routes;
   const running = parseWslList(list.out).filter((l) => l.state === "running");
-  for (const d of running) {
-    if (!left.length) break;
-    const name = d.name;
-    const keys = [...new Set(left.map((c) => key(c.host, c.port)))];
-    const res = await run("wsl", pyArgs(name, REACH_PY, keys), 30_000);
-    const yes = new Set(
-      res.out
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith("yes "))
-        .map((l) => l.slice(4).trim()),
-    );
-    for (const c of left) if (yes.has(key(c.host, c.port))) routes.set(c.url, name);
-    left = left.filter((c) => !routes.has(c.url));
+  // Every running distro is asked at once. A page goes through one whose /etc/hosts names
+  // it (where the user works on that box, so its other names resolve there too), else the
+  // first that reaches it.
+  const keys = [...new Set(left.map((c) => key(c.host, c.port)))];
+  const answers = await Promise.all(
+    running.map(async (d) => {
+      const res = await run("wsl", pyArgs(d.name, REACH_PY, keys), 30_000);
+      const said = new Map<string, "yes" | "known">();
+      for (const l of res.out.split(/\r?\n/)) {
+        const m = l.trim().match(/^(yes|known) (\S+)$/);
+        if (m) said.set(m[2], m[1] as "yes" | "known");
+      }
+      return { name: d.name, said };
+    }),
+  );
+  for (const c of left) {
+    const k = key(c.host, c.port);
+    const best =
+      answers.find((a) => a.said.get(k) === "known") ?? answers.find((a) => a.said.has(k));
+    if (best) routes.set(c.url, best.name);
   }
   return routes;
 }
@@ -224,14 +283,7 @@ export async function startProxy(
   urls: string[],
   port: number,
 ): Promise<DistroProxy> {
-  const allow = [
-    ...new Set(
-      urls.map((u) => {
-        const { host, port: p } = hostPort(u);
-        return `${host}:${p}`;
-      }),
-    ),
-  ].join(",");
+  const allow = [...new Set(urls.map((u) => hostPort(u).host))].join(",");
   const child: ChildProcess = spawn("wsl", pyArgs(distro, PROXY_PY, [String(port), allow]), {
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],

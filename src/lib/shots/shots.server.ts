@@ -21,7 +21,7 @@ import { checkScope, parseScopeFile, type ScopeFile } from "@/lib/scan/scopefile
 import { loadScope, scopePath } from "@/lib/scan/scopefile.server";
 import { parseTarget } from "@/lib/scan/target";
 import { freePort, openBrowser, VIEW, type Browser } from "./browser.server";
-import { distroRoutes, startProxy, type DistroProxy } from "./route.server";
+import { distroRoutes, sameMachine, startProxy, type DistroProxy } from "./route.server";
 import {
   looksDifferent,
   MAX_SHOT_URLS,
@@ -115,7 +115,16 @@ function refusal(url: string, ask: ShotAsk, file: ScopeFile | null): string | nu
 }
 
 type Taken =
-  | { ok: true; jpeg: Buffer; hash: string; status?: number; title?: string; held: string[] }
+  | {
+      ok: true;
+      jpeg: Buffer;
+      hash: string;
+      status?: number;
+      title?: string;
+      held: string[];
+      /** Another name for the same machine that the page redirected to. */
+      followed?: string;
+    }
   | { ok: false; note: string };
 
 const NET_ERRORS: Record<string, string> = {
@@ -147,9 +156,20 @@ const HASH_SCRIPT = (b64: string) => `(async () => {
   return hex;
 })()`;
 
-/** Load one page, its own host only, and take it. */
-async function capture(b: Browser, url: string, pace: () => Promise<void>): Promise<Taken> {
+/**
+ * Load one page, its own host only, and take it. `follow` says whether the page may go on to
+ * another name it redirects to (the same machine, and allowed by scope).
+ */
+async function capture(
+  b: Browser,
+  url: string,
+  pace: () => Promise<void>,
+  follow: (to: string) => Promise<boolean> = async () => false,
+): Promise<Taken> {
   const host = new URL(url).hostname;
+  // The page's own host, and a name it redirects to on the same machine (box.htb).
+  const own = new Set([host]);
+  let followed: string | undefined;
   const held = new Set<string>();
   let heldPage: string | undefined;
   let status: number | undefined;
@@ -171,21 +191,35 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
       } catch {
         // Not an address: held back.
       }
-      if (to === host) {
+      const go = () =>
         void pace().then(() => b.send("Fetch.continueRequest", { requestId }).catch(() => {}));
+      const stop = () => {
+        if (to) held.add(to);
+        if (p.resourceType === "Document" && to && !heldPage) heldPage = to;
+        void b
+          .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
+          .catch(() => {});
+      };
+      if (to && own.has(to)) return go();
+      if (to && p.resourceType === "Document" && !followed && p.frameId === mainFrame) {
+        const name = to;
+        void follow(name)
+          .catch(() => false)
+          .then((yes) => {
+            if (!yes) return stop();
+            own.add(name);
+            followed = name;
+            go();
+          });
         return;
       }
-      if (to) held.add(to);
-      if (p.resourceType === "Document" && to && !heldPage) heldPage = to;
-      void b
-        .send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" })
-        .catch(() => {});
+      stop();
     }),
     b.on("Network.responseReceived", (p) => {
       const r = p.response as { url: string; status: number };
-      if (p.type === "Document" && status === undefined) {
+      if (p.type === "Document") {
         try {
-          if (new URL(r.url).hostname.toLowerCase() === host) status = r.status;
+          if (own.has(new URL(r.url).hostname.toLowerCase())) status = r.status;
         } catch {
           // Ignore.
         }
@@ -205,13 +239,17 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
       lastNet = Date.now();
     }),
   ];
+  const mainFrame = await b
+    .send<{ frameTree: { frame: { id: string } } }>("Page.getFrameTree")
+    .then((t) => t.frameTree.frame.id)
+    .catch(() => undefined);
   try {
     const nav = await b.send<{ errorText?: string }>("Page.navigate", { url });
     if (nav.errorText) {
       if (nav.errorText === "net::ERR_BLOCKED_BY_CLIENT" && heldPage)
         return {
           ok: false,
-          note: `It sends visitors to ${heldPage}, another host, which Lattice didn't follow.`,
+          note: `It sends visitors to ${heldPage}, which Lattice didn't follow: it isn't the same machine, or scope leaves it out.`,
         };
       return { ok: false, note: NET_ERRORS[nav.errorText] ?? `It didn't load (${nav.errorText}).` };
     }
@@ -246,6 +284,7 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
       status,
       title: title || undefined,
       held: [...held].sort(),
+      followed,
     };
   } finally {
     for (const off of offs) off();
@@ -317,7 +356,7 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
   const stopAt = Date.now() + DEADLINE_MS;
   try {
     for (const [via, urls] of groups) {
-      notReached += await batch(urls, via, ask, index, stopAt, results);
+      notReached += await batch(urls, via, ask, file, index, stopAt, results);
     }
   } finally {
     await prune(index);
@@ -331,6 +370,7 @@ async function batch(
   urls: string[],
   via: string | undefined,
   ask: ShotAsk,
+  file: ScopeFile | null,
   index: Index,
   stopAt: number,
   results: ShotResult[],
@@ -375,7 +415,15 @@ async function batch(
       const before = index.entries[url];
       let taken: Taken;
       try {
-        taken = await capture(b, url, pace);
+        // A redirect to another name is followed only to the same machine, inside scope.
+        const from = new URL(url);
+        const follow = async (to: string) => {
+          const next = new URL(url);
+          next.hostname = to;
+          if (refusal(next.toString(), ask, file)) return false;
+          return sameMachine(from.hostname.replace(/^\[|\]$/g, ""), to, via);
+        };
+        taken = await capture(b, url, pace, follow);
       } catch (e) {
         taken = { ok: false, note: e instanceof Error ? e.message : String(e) };
       }
@@ -389,12 +437,15 @@ async function batch(
       }
       delete entry.problem;
       const last = entry.versions.at(-1);
+      const followNote = taken.followed
+        ? `Followed its redirect to ${taken.followed}, the same machine.`
+        : undefined;
       const heldNote = taken.held.length
         ? `Held back requests to ${taken.held.length} other ${taken.held.length === 1 ? "host" : "hosts"} (${taken.held.slice(0, 3).join(", ")}${taken.held.length > 3 ? ", …" : ""}).`
         : undefined;
       if (!looksDifferent(last?.hash, taken.hash)) {
         index.entries[url] = entry;
-        results.push({ url, state: "same", note: join2(heldNote, through) });
+        results.push({ url, state: "same", note: join2(followNote, heldNote, through) });
         continue;
       }
       const v: ShotVersion = {
@@ -407,7 +458,11 @@ async function batch(
       await saveImage(fileOf(url, at), taken.jpeg);
       entry.versions.push(v);
       index.entries[url] = entry;
-      results.push({ url, state: last ? "changed" : "new", note: join2(heldNote, through) });
+      results.push({
+        url,
+        state: last ? "changed" : "new",
+        note: join2(followNote, heldNote, through),
+      });
     }
   } finally {
     await b.close();

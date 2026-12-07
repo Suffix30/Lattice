@@ -102,7 +102,7 @@ describe.skipIf(!findBrowser())("takeShots with a real browser", () => {
     expect(files.filter((f) => f.endsWith(".jpg"))).toHaveLength(2);
   }, 60_000);
 
-  it("doesn't follow a redirect to another host", async () => {
+  it("doesn't follow a redirect to a host it may not load", async () => {
     const report = await takeShots({ urls: [`${base}/away`], by: "you" });
     expect(report.results[0].state).toBe("failed");
     expect(report.results[0].note).toContain("localhost");
