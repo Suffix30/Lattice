@@ -884,17 +884,29 @@ export function RunTab({
                         key={n.name + n.cidr}
                         type="button"
                         disabled={running}
-                        onClick={() => setTargets((cur) => ({ ...cur, [loc.id]: n.cidr }))}
-                        title={`${n.name} · ${n.address}`}
+                        // A VPN's own network is other people's machines (a lab's other
+                        // players, say), so its chip picks the VPN to send through, never a target.
+                        onClick={() =>
+                          n.kind === "vpn"
+                            ? setIfaces((cur) => ({
+                                ...cur,
+                                [loc.id]: cur[loc.id] === n.name ? "" : n.name,
+                              }))
+                            : setTargets((cur) => ({ ...cur, [loc.id]: n.cidr }))
+                        }
+                        title={
+                          n.kind === "vpn"
+                            ? `Send this scan only through ${n.name} (${n.address})`
+                            : `${n.name} · ${n.address}`
+                        }
                         className={
                           "h-8 rounded-full border px-3 disabled:opacity-60 " +
-                          (target === n.cidr
+                          ((n.kind === "vpn" ? ifaces[loc.id] === n.name : target === n.cidr)
                             ? "border-accent text-fg"
                             : "border-line text-muted hover:text-fg")
                         }
                       >
-                        {n.kind === "vpn" ? "VPN " : ""}
-                        {n.name} · {n.cidr}
+                        {n.kind === "vpn" ? `Through VPN ${n.name}` : `${n.name} · ${n.cidr}`}
                       </button>
                     ))}
                   </div>

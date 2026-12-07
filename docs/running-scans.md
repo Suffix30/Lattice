@@ -111,8 +111,14 @@ The **Run on** row lists every place Lattice can scan from, found automatically:
 ### Networks
 
 - **What it lists:** the selected machine's networks, its LAN first, then VPNs.
-- **Using one:** click one to fill in its range.
+- **Using one:** click a network to fill in its range.
+- **A VPN:** click it to send the scan only through that VPN. It never fills in the VPN's own range: on a lab VPN such as Hack The Box or TryHackMe, that range is other players' machines. Type the box's address yourself.
 - **Hidden:** container and VM bridges.
+
+### Lab VPNs (Hack The Box, TryHackMe)
+
+- **VPN in a WSL distro** (`sudo openvpn lab.ovpn` in Kali): nmap and BBOT scans in that distro reach the boxes; pick it, or **This PC**, which runs them there. Windows itself can't reach the boxes, so the built-in scanner and screenshots can't either.
+- **VPN on Windows** (the OpenVPN client): everything reaches the boxes, including screenshots and your own browser, and WSL distros usually reach them through Windows too.
 
 ## VirtualBox VMs
 
