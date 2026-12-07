@@ -323,7 +323,7 @@ export async function startJob(input: StartInput): Promise<JobView> {
 }
 
 /** The Run panel's request as the runner's own launch input. */
-function handInput(input: StartInput): LaunchInput {
+export function handInput(input: StartInput): LaunchInput {
   const skip = checkSkip(input.engine, input.skip);
   if (!skip.ok) throw new Error(skip.error);
   return {

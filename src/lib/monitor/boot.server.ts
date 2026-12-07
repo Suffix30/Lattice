@@ -30,6 +30,10 @@ async function tick(): Promise<void> {
       const { reconcileOnStart } = await import("@/lib/monitor/scheduler.server");
       await reconcileOnStart((await loadConfig()).scans);
     }
+    // WSL's link to Windows programs, which another distro shutting down removes: done even
+    // with the monitor off, since an AI tool in WSL needs it to reach Lattice at all.
+    const { keepWslLink } = await import("@/lib/scan/wsllink.server");
+    await keepWslLink().catch(() => undefined);
     if (process.env.LATTICE_MONITOR === "off") return;
     await runWatches();
     const { runScanWatches } = await import("@/lib/monitor/scheduler.server");

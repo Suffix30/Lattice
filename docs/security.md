@@ -49,13 +49,14 @@ Lattice doesn't listen on your network unless you set `LATTICE_ALLOW_NETWORK=1`.
 
 Start Lattice with any of these:
 
-| Setting               | What it turns off                                                                                                                                                   |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LATTICE_SCAN=off`    | Run scan and scan watches, plus Follow's file reads, its **Recent scans** list, **Find the real servers**, the takeover check and screenshots. Only Import is left. |
-| `LATTICE_MONITOR=off` | The background monitor: folder and scan watches alike.                                                                                                              |
-| `LATTICE_AI=off`      | The [AI connection](ai.md) (`/mcp`).                                                                                                                                |
+| Setting                | What it turns off                                                                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LATTICE_SCAN=off`     | Run scan and scan watches, plus Follow's file reads, its **Recent scans** list, **Find the real servers**, the takeover check and screenshots. Only Import is left. |
+| `LATTICE_MONITOR=off`  | The background monitor: folder and scan watches alike.                                                                                                              |
+| `LATTICE_AI=off`       | The [AI connection](ai.md) (`/mcp`).                                                                                                                                |
+| `LATTICE_WSL_LINK=off` | Putting back WSL's link to Windows programs when a distro removed it (see [An AI tool in WSL](ai.md#an-ai-tool-in-wsl-lattice-on-windows)).                         |
 
-The AI connection needs the key like everything else, and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`. Even then, an AI tool can scan only what a project's scope rules cover (see [Letting it scan](ai.md#letting-it-scan)).
+The AI connection needs the key like everything else, and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`. Even then, your AI tool asks you before each scan or settings change, the scope file can't be changed from it, a scan for a project is held to its scope rules, and a scope file (`LATTICE_SCOPE`) holds every scan (see [Letting it scan](ai.md#letting-it-scan)).
 
 ## What stays on your machine
 

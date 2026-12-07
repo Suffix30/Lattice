@@ -3,13 +3,15 @@
  * check and the search for real servers behind a CDN. These contact targets, so they are held
  * tighter than the same things on the page:
  *
- * - Off unless Lattice was started with `LATTICE_AI_SCAN=on`.
- * - Only for a project with scope rules, and only at what those rules cover. Out is refused,
- *   and so is unlisted; a private address must be covered too (the page lets one through).
- *   No tick stands in for the rules: the AI can't say it has permission.
+ * - Off unless Lattice was started with `LATTICE_AI_SCAN=on`. The AI client asks the person
+ *   before each call (these tools are marked as acting), which stands in for the page's tick.
+ * - Any target the person asks for. A scope file (LATTICE_SCOPE) still holds every scan.
+ * - For a project with scope rules, only what those rules cover: out is refused, and so is
+ *   unlisted; a private address must be covered too (the page lets one through).
  * - The program's rate and header go with every request, as they do for Run scan.
  * - A scan is started like one from the Run panel, so it shows in the page's Run tab and run
- *   log ("An AI tool"), and its output is kept in the project, where the AI can read it.
+ *   log ("An AI tool"), and its output is kept in its project, or in "AI scans" when none was
+ *   named, where the AI can read it.
  * - The AI can stop only the scans it started.
  */
 import { MAX_TAKEOVER_NAMES } from "@/lib/graph/takeover";
@@ -31,44 +33,62 @@ const started = new Map<string, { projectId: string; name: string }>();
 
 type Rules = { text: string; program?: ProgramRules; scope: ReturnType<typeof parseScopeFile> };
 
-/** A project's scope rules, read for acting on: refused when there are none or one is unreadable. */
-async function rulesFor(programId: string): Promise<{ p: Program; rules: Rules }> {
+/** Where an AI scan named with no project is kept. */
+export const AI_PROJECT = "AI scans";
+
+function mayAct() {
   if (!aiScanOn()) throw new Error(AI_SCAN_OFF);
   if (scanOff()) throw new Error(SCAN_OFF);
-  const p = await programOf(programId);
-  if (p.kind !== "project") {
-    throw new Error("An AI tool can only start scans for a project, which holds the scope rules.");
-  }
+}
+
+/**
+ * A program's scope rules, read for acting on: null when it has none (then anything may be
+ * scanned), refused when a line can't be read, since a mistyped exclusion must not let more
+ * through.
+ */
+async function rulesOf(p: Program): Promise<Rules | null> {
   const text = (await setOf(p))?.rules ?? "";
   const lines = programFromRules(text);
   const scope = parseScopeFile(lines.rest);
-  if (!scope.rules.length) {
-    throw new Error(
-      `"${p.name}" has no scope rules, so nothing in it may be scanned from an AI tool. Add the program's scope in Nodes → Scope rules while the project is open.`,
-    );
-  }
   const problems = [...scope.problems, ...lines.problems];
   if (problems.length) {
     throw new Error(
       `The scope rules of "${p.name}" have a line Lattice can't read: ${problems[0]}`,
     );
   }
-  return { p, rules: { text, program: tidyProgram(lines.program), scope } };
+  if (!scope.rules.length && !lines.program) return null;
+  return { text, program: tidyProgram(lines.program), scope };
+}
+
+async function rulesFor(programId: string): Promise<{ p: Program; rules: Rules | null }> {
+  mayAct();
+  const p = await programOf(programId);
+  return { p, rules: await rulesOf(p) };
+}
+
+/** The project an AI scan is kept in: the one named, or "AI scans", made the first time. */
+async function keepIn(p: Program | null): Promise<string> {
+  if (p?.kind === "project") return p.program.slice("project:".length);
+  const { createProject, listProjects } = await import("@/lib/project/projects.server");
+  const have = (await listProjects()).find((x) => x.name === AI_PROJECT);
+  return have ? have.id : (await createProject(AI_PROJECT)).id;
 }
 
 /**
  * Whether the rules cover a target, for an AI: as for a hand scan with scope rules, except that
- * a private address is no exception. Null when covered, else why not.
+ * a private address is no exception. With no scope rules, any target. Null when covered, else
+ * why not.
  */
-export function refusal(target: string, engine: Engine, rules: Rules): string | null {
+export function refusal(target: string, engine: Engine, rules: Rules | null): string | null {
   const parsed = parseTarget(target);
   if (!parsed.ok) return `${target.slice(0, 80)}: ${parsed.error}`;
+  if (!rules?.scope.rules.length) return null;
   const strict = { ...parsed.target, private: false } as Target;
   const verdict = checkScope(strict, engine, rules.scope, "scan", "rules");
   return verdict.ok ? null : verdict.reason;
 }
 
-function heldTo(names: string[], rules: Rules): { kept: string[]; refused: string[] } {
+function heldTo(names: string[], rules: Rules | null): { kept: string[]; refused: string[] } {
   const kept: string[] = [];
   const refused: string[] = [];
   for (const n of names) (refusal(n, "builtin", rules) ? refused : kept).push(n);
@@ -112,40 +132,58 @@ const short = (j: JobView, withLog = true) => ({
 });
 
 export async function scan(args: {
-  program: string;
+  program?: string;
   target: string;
   engine: Engine;
   location?: string;
+  sshUser?: string;
   nmapProfile?: string;
   bbotPreset?: string;
   ports?: string;
+  timing?: string;
+  skip?: string;
+  iface?: string;
+  rate?: number;
+  header?: string;
 }) {
-  const { p, rules } = await rulesFor(args.program);
+  mayAct();
+  const { p, rules } = args.program
+    ? await rulesFor(args.program)
+    : { p: null, rules: null as Rules | null };
   const why = refusal(args.target, args.engine, rules);
   if (why)
     throw new Error(
-      `Not scanned: ${why} Only what the program's scope rules cover may be scanned.`,
+      `Not scanned: ${why} Only what the program's scope rules cover may be scanned for it.`,
     );
-  const { launch } = await import("@/lib/scan/runner.server");
+  const { handInput, launch } = await import("@/lib/scan/runner.server");
   const { addProjectRun } = await import("@/lib/project/projects.server");
-  const projectId = p.program.slice("project:".length);
+  const projectId = await keepIn(p);
   const name = `${args.engine} ${args.target} (AI)`;
+  // A project's own rate and header win; otherwise what the AI was told to send.
+  const asked =
+    args.rate || args.header?.trim() ? { rate: args.rate, header: args.header } : undefined;
   const job = await launch(
-    {
+    handInput({
       location: args.location ?? "local",
+      sshUser: args.sshUser,
       engine: args.engine,
-      targets: [args.target],
-      ...(args.nmapProfile ? { nmapProfile: args.nmapProfile } : {}),
-      ...(args.bbotPreset ? { bbotPreset: args.bbotPreset } : {}),
-      ...(args.ports ? { ports: args.ports } : {}),
-      ...(rules.program ? { program: rules.program } : {}),
-    } as Parameters<typeof launch>[0],
+      target: args.target,
+      authorized: true,
+      nmapProfile: args.nmapProfile,
+      bbotPreset: args.bbotPreset,
+      ports: args.ports,
+      timing: args.timing,
+      skip: args.skip,
+      iface: args.iface,
+      program: rules?.program ?? asked,
+    } as Parameters<typeof handInput>[0]),
     {
       origin: "hand",
       by: "ai",
-      // The rules are the permission: they were checked above and are checked again inside.
+      // The person allowed this call in their AI client; any rules were checked above and are
+      // checked again inside, and a scope file holds it as for every scan.
       permission: true,
-      pageRules: rules.text,
+      ...(rules ? { pageRules: rules.text } : {}),
       onEnd: (end) => {
         const output = end.output;
         if (!output?.trim()) return;
@@ -158,7 +196,7 @@ export async function scan(args: {
   started.set(job.id, { projectId, name });
   return {
     ...short(job),
-    note: "Started. Ask lattice_scan_status for its progress. When it ends, its output is kept in the project as a new run, which the other tools read.",
+    note: `Started. Ask lattice_scan_status for its progress. When it ends, its output is kept in ${p?.kind === "project" ? `"${p.name}"` : `the project "${AI_PROJECT}"`} as a new run, which the other tools read.`,
   };
 }
 
@@ -195,22 +233,23 @@ export async function scanStop(args: { id: string }) {
   return short(job);
 }
 
-export async function takeoverCheck(args: { program: string; names: string[] }) {
-  const { rules } = await rulesFor(args.program);
+export async function takeoverCheck(args: { program?: string; names: string[] }) {
+  mayAct();
+  const { rules } = args.program ? await rulesFor(args.program) : { rules: null };
   const { kept, refused } = heldTo(
     [...new Set(args.names.map((n) => n.trim().toLowerCase()))].slice(0, MAX_TAKEOVER_NAMES),
     rules,
   );
   if (!kept.length) throw new Error("None of those names is covered by the program's scope rules.");
   const { checkTakeovers } = await import("@/lib/graph/takeover.server");
-  const report = await checkTakeovers(kept, rules.program);
+  const report = await checkTakeovers(kept, rules?.program);
   return {
     ...report,
     ...(refused.length ? { notChecked: refused, why: "not covered by the scope rules" } : {}),
   };
 }
 
-/** Look for the real servers behind the CDN names in a program's newest run, in scope only. */
+/** Look for the real servers behind the CDN names in a program's newest run, in its scope. */
 export async function findOrigins(args: { program: string; run?: string }) {
   const { p, rules } = await rulesFor(args.program);
   const { graph } = await graphOf(p, args.run);
@@ -231,7 +270,7 @@ export async function findOrigins(args: { program: string; run?: string }) {
   const report = await run(
     names.kept.slice(0, MAX_FRONTED),
     addrs.kept.slice(0, MAX_CANDIDATES),
-    rules.program,
+    rules?.program,
   );
   const left = names.refused.length + addrs.refused.length;
   return {

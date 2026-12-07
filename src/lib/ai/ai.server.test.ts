@@ -306,17 +306,33 @@ describe("the stdio bridge", () => {
     expect(seen).toHaveLength(3);
   });
 
-  it("answers every request with the reason when Lattice can't be used", async () => {
-    const noKey = await bridge('{"jsonrpc":"2.0","id":7,"method":"ping"}\n', {
+  it("connects anyway and says why when Lattice can't be used", async () => {
+    const noKey = await bridge('{"jsonrpc":"2.0","id":7,"method":"resources/list"}\n', {
       LATTICE_URL: `http://127.0.0.1:${port}/mcp`,
       LATTICE_KEY: "",
     });
     expect(JSON.parse(noKey)).toMatchObject({ id: 7, error: { message: /launch key/ } });
-    const down = await bridge('{"jsonrpc":"2.0","id":8,"method":"ping"}\n', {
-      LATTICE_URL: "http://127.0.0.1:9/mcp",
-      LATTICE_KEY: KEY,
-    });
-    expect(JSON.parse(down)).toMatchObject({ id: 8, error: { message: /isn't answering/ } });
+    // With LATTICE_URL set the bridge never starts Lattice itself, so this stays down.
+    const down = (
+      await bridge(
+        [
+          '{"jsonrpc":"2.0","id":8,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}',
+          '{"jsonrpc":"2.0","id":9,"method":"tools/list"}',
+          '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"lattice_not_running"}}',
+          "",
+        ].join("\n"),
+        { LATTICE_URL: "http://127.0.0.1:9/mcp", LATTICE_KEY: KEY },
+      )
+    )
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l));
+    expect(down[0]).toMatchObject({ id: 8, result: { protocolVersion: "2025-03-26" } });
+    expect(down[1].result.tools.map((t: { name: string }) => t.name)).toEqual([
+      "lattice_not_running",
+    ]);
+    expect(down[2]).toMatchObject({ id: 10, result: { isError: true } });
+    expect(down[2].result.content[0].text).toMatch(/isn't running/);
   });
 });
 
@@ -381,26 +397,27 @@ describe("scans an AI tool may start", () => {
     expect(tools.find((t) => t.name === "lattice_hosts")?.annotations.readOnlyHint).toBe(true);
   });
 
-  it("refuse a project without scope rules, and anything the rules don't cover", async () => {
+  it("hold a project's scan to its scope rules", async () => {
     process.env.LATTICE_AI_SCAN = "on";
     const text = async (args: Record<string, unknown>) => {
       const r = await call("lattice_scan", { engine: "nmap", ...args });
       expect(r.result?.isError).toBe(true);
       return r.result!.content[0].text;
     };
-    expect(await text({ program: noRules, target: "a.northwind.example" })).toMatch(
-      /no scope rules/,
-    );
     expect(await text({ program: withRules, target: "vpn.northwind.example" })).toMatch(/excluded/);
     expect(await text({ program: withRules, target: "other.example" })).toMatch(/No rule/);
     // The page lets a private address through; an AI tool must have it in the rules.
     expect(await text({ program: withRules, target: "192.168.1.10" })).toMatch(/Not scanned/);
-    const watch = await call("lattice_scan", {
-      program: "watch:0000000000000000",
-      target: "a.northwind.example",
-      engine: "nmap",
-    });
-    expect(watch.result?.isError).toBe(true);
+    expect(await text({ program: noRules, target: "-oN x" })).toMatch(/dash/);
+  });
+
+  it("scan what the person asks for with nothing saved, kept in a project of its own", async () => {
+    process.env.LATTICE_AI_SCAN = "on";
+    process.env.LATTICE_SCAN = "off";
+    // Scanning is off here, so nothing starts: what matters is that no rules are asked for.
+    const r = await call("lattice_scan", { target: "a.northwind.example", engine: "nmap" });
+    expect(r.result?.content[0].text).not.toMatch(/scope rules|project/);
+    delete process.env.LATTICE_SCAN;
   });
 
   it("check takeover only for names in scope, and can't touch scans they didn't start", async () => {
@@ -425,5 +442,130 @@ describe("what an AI scan's rules cover", () => {
     expect(refusal("10.0.0.6", "builtin", r)).toMatch(/10\.0\.0\.6/);
     expect(refusal("198.51.100.0/24", "nmap", r)).not.toBeNull();
     expect(refusal("-oN x", "nmap", r)).toMatch(/dash/);
+  });
+});
+
+describe("everything else an AI tool may do", () => {
+  let home: string;
+  const call = async (name: string, args: Record<string, unknown> = {}) => {
+    const r = (await answer({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    })) as { result?: { isError?: boolean; content: { text: string }[] }; error?: unknown };
+    if (!r.result) throw new Error("No such tool.");
+    const text = r.result.content[0].text;
+    if (r.result.isError) throw new Error(text);
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  };
+  const listed = async () =>
+    (
+      (await answer({ jsonrpc: "2.0", id: 1, method: "tools/list" })) as {
+        result: { tools: { name: string; annotations: Record<string, boolean> }[] };
+      }
+    ).result.tools;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), "lattice-ai-manage-"));
+    process.env.LATTICE_HOME = home;
+    process.env.LATTICE_AI_SCAN = "on";
+  });
+  afterEach(async () => {
+    delete process.env.LATTICE_HOME;
+    delete process.env.LATTICE_AI_SCAN;
+    delete process.env.LATTICE_WATCHES;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  it("has a guide that names every tool it offers", async () => {
+    const guide = (await call("lattice_guide")) as string;
+    const tools = await listed();
+    expect(tools.length).toBeGreaterThan(30);
+    for (const t of tools) expect(guide, t.name).toContain(t.name);
+    expect(tools.find((t) => t.name === "lattice_watch_remove")?.annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: false,
+    });
+    delete process.env.LATTICE_AI_SCAN;
+    const reading = (await listed()).map((t) => t.name);
+    expect(reading).toContain("lattice_guide");
+    expect(reading).not.toContain("lattice_watch_set");
+  });
+
+  it("makes a project and sets its scope rules, refusing a line it can't read", async () => {
+    const made = await call("lattice_project_create", { name: "Shop", rules: "*.shop.example" });
+    expect(made.program).toMatch(/^project:/);
+    await expect(
+      call("lattice_scope_set", { program: made.program, rules: "*.shop.example\n!!bad line" }),
+    ).rejects.toThrow(/Not saved/);
+    const saved = await call("lattice_scope_set", {
+      program: made.program,
+      rules: "*.shop.example\n!admin.shop.example\n@rate 3",
+    });
+    expect(saved).toMatchObject({ saved: "Shop", rules: 2, program: { rate: 3 } });
+    const scope = await call("lattice_scope", {
+      program: made.program,
+      targets: ["a.shop.example", "admin.shop.example"],
+    });
+    expect(JSON.stringify(scope)).toMatch(/admin\.shop\.example/);
+  });
+
+  it("adds, replaces and removes a watch, checked before anything is written", async () => {
+    await expect(
+      call("lattice_watch_set", {
+        watch: { name: "Lab", source: { kind: "scan", location: "local", engine: "nmap" } },
+      }),
+    ).rejects.toThrow(/Not saved/);
+    expect((await call("lattice_watch_config")).watches).toEqual([]);
+    const watch = {
+      name: "Lab",
+      source: {
+        kind: "scan",
+        location: "local",
+        engine: "nmap",
+        targets: ["127.0.0.1"],
+        every: "6h",
+      },
+    };
+    expect(await call("lattice_watch_set", { watch })).toMatchObject({
+      saved: "Lab",
+      replaced: false,
+      running: true,
+    });
+    const again = { ...watch, source: { ...watch.source, every: "1d" } };
+    expect(await call("lattice_watch_set", { watch: again })).toMatchObject({ replaced: true });
+    const cfg = await call("lattice_watch_config");
+    expect(cfg.watches).toEqual([again]);
+    expect(cfg.running.scans).toBe(1);
+    await call("lattice_watch_remove", { name: "lab" });
+    expect((await call("lattice_watch_config")).watches).toEqual([]);
+    process.env.LATTICE_WATCHES = "[]";
+    await expect(call("lattice_watch_set", { watch })).rejects.toThrow(/LATTICE_WATCHES/);
+  });
+
+  it("sets the webhook and hands back only a masked address", async () => {
+    const secret = "https://hooks.example/abcdef0123456789/secret-token-value";
+    const view = await call("lattice_webhook_set", { url: secret, kind: "json" });
+    expect(view.active).toBe(true);
+    expect(JSON.stringify(view)).not.toContain("secret-token-value");
+    expect(JSON.stringify(await call("lattice_watch_config"))).not.toContain("secret-token");
+    expect((await call("lattice_webhook_remove")).active).toBe(false);
+  });
+
+  it("refuses what the page refuses", async () => {
+    await expect(call("lattice_exposure", { ips: ["192.168.1.10"] })).rejects.toThrow(/public/);
+    const p = await createProject("Plain", 1);
+    await expect(call("lattice_mark_reviewed", { program: `project:${p.id}` })).rejects.toThrow(
+      /Only a watch/,
+    );
+    expect(await call("lattice_screenshots", { urls: ["https://a.example/"] })).toEqual([]);
+    const preview = await call("lattice_scan_preview", { target: "127.0.0.1", engine: "builtin" });
+    expect(preview).toMatchObject({ ok: true });
   });
 });

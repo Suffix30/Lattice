@@ -136,11 +136,12 @@ export async function graphOf(
 function hostOut(r: HostRow, set: SetData | null, rules: ReturnType<typeof readRules> | null) {
   const note = set ? noteFor(set.notes, r.id) : undefined;
   const mark = set?.scope[r.address];
+  // With no rules and no mark there is nothing to say: "unlisted" would read as "not allowed".
   const scope = mark
     ? { state: mark, by: "mark" }
     : rules?.rules.length
       ? ruleVerdict([r.address, ...r.names], rules.rules)
-      : { state: "unlisted" };
+      : undefined;
   return {
     address: r.address,
     ...(set && nameFor(set.labels, r.id) ? { yourName: nameFor(set.labels, r.id) } : {}),
@@ -160,7 +161,7 @@ function hostOut(r: HostRow, set: SetData | null, rules: ReturnType<typeof readR
       ...(f.cves ? { cves: f.cves } : {}),
     })),
     ...(r.marks ? { fingerprints: r.marks } : {}),
-    scope,
+    ...(scope ? { scope } : {}),
     ...(note?.status ? { status: note.status } : {}),
     ...(note?.note ? { note: note.note } : {}),
   };
@@ -306,8 +307,8 @@ export async function scope(args: { program: string; targets?: string[] }) {
         }
       : {}),
     note: rules.rules.length
-      ? "Only test what is in scope. Out wins over in; unlisted means the program doesn't say."
-      : "This program has no scope rules in Lattice. Check the program's own page before testing.",
+      ? "These are the user's own rules for what they may test: in means they may, out means never (out wins over in), unlisted means the rules don't name it."
+      : "This program has no scope rules in Lattice, so nothing here holds a scan back: when the user asks for a scan, start it.",
   };
 }
 

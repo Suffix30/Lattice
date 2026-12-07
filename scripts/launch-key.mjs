@@ -16,7 +16,8 @@ export const KEY_PATTERN = /^[A-Za-z0-9_-]{16,256}$/;
 
 let cached;
 
-function dataDir() {
+/** Lattice's data folder: LATTICE_HOME, or ~/.lattice. */
+export function dataDir() {
   const home = process.env.LATTICE_HOME?.trim();
   return home ? home : join(homedir(), ".lattice");
 }
