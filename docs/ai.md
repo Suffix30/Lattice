@@ -69,8 +69,8 @@ There are two ways in, and they reach the same tools.
 
 In the examples, replace the path with where Lattice is on your computer.
 
-- **Tried:** Claude Code, both ways, and from WSL. Codex 0.174 from WSL, by the program.
-- **Settings checked, not run yet:** Cursor's agent and Grok's CLI read the settings below without complaint, but no call has gone through them yet.
+- **Tried:** Claude Code, both ways, and from WSL. Codex 0.174 and Cursor's agent (`cursor-agent`) from WSL, by the program.
+- **Settings checked, not run yet:** Grok's CLI reads the settings below without complaint, but no call has gone through it yet.
 - **Not tried yet:** Claude Desktop. Its settings are the standard MCP ones.
 
 **Claude Code**
@@ -106,6 +106,8 @@ If Codex says it can't find `codex-code-mode-host`, it can't call any tool: upda
   }
 }
 ```
+
+For Cursor, put it in `.cursor/mcp.json` in the project, or `~/.cursor/mcp.json` for every project. Run without a window (`cursor-agent -p`), Cursor's agent refuses tool calls unless you pass `--approve-mcps --force`.
 
 ### An AI tool in WSL, Lattice on Windows
 
