@@ -28,6 +28,8 @@ const close = (s: Server) =>
   });
 
 beforeAll(async () => {
+  // No WSL distros asked: these pages are all on this computer.
+  process.env.LATTICE_SHOTS_VIA = "off";
   home = await mkdtemp(join(tmpdir(), "lattice-shots-test-"));
   process.env.LATTICE_HOME = home;
   other = createServer((_req, res) => {

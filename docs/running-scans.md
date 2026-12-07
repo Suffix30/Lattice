@@ -117,8 +117,10 @@ The **Run on** row lists every place Lattice can scan from, found automatically:
 
 ### Lab VPNs (Hack The Box, TryHackMe)
 
-- **VPN in a WSL distro** (`sudo openvpn lab.ovpn` in Kali): nmap and BBOT scans in that distro reach the boxes; pick it, or **This PC**, which runs them there. Windows itself can't reach the boxes, so the built-in scanner and screenshots can't either.
-- **VPN on Windows** (the OpenVPN client): everything reaches the boxes, including screenshots and your own browser, and WSL distros usually reach them through Windows too.
+- **VPN in a WSL distro** (`sudo openvpn lab.ovpn` in Kali): nmap and BBOT scans in that distro reach the boxes; pick it, or **This PC**, which runs them there. Screenshots load through the distro (see [Pages only WSL reaches](bug-bounty.md#pages-only-wsl-reaches-windows)). Windows itself can't reach the boxes, so the built-in scanner on **This PC** can't either.
+- **VPN on Windows** (the OpenVPN client): everything reaches the boxes, including your own browser, and WSL distros usually reach them through Windows too.
+- **Every distro:** WSL distros share one network, so a VPN started in Kali covers Ubuntu too. Each keeps its own `/etc/hosts`.
+- **A box name** (`box.htb`): add it to the `/etc/hosts` of the distro with the VPN, as the box's page says.
 
 ## VirtualBox VMs
 

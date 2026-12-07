@@ -321,6 +321,16 @@ Lattice can keep a picture of a web page, so you can see what is there without o
 - **Certificate errors** are ignored, since test hosts often have bad certificates.
 - **What is kept:** the top 1280×800 of the page as a JPEG, with its title and status.
 
+### Pages only WSL reaches (Windows)
+
+A lab VPN (Hack The Box, TryHackMe) is often connected inside a WSL distro such as Kali, and Windows has no route to the boxes. Lattice still takes their pictures:
+
+- **How:** when Windows can't reach a page but a running distro can, Lattice runs a small proxy in that distro for the batch. The browser stays on Windows, and the page loads through the distro and its VPN. The result says **Loaded through** and the distro.
+- **Names:** they resolve in the distro, so a box name in Kali's `/etc/hosts` (`box.htb`) works.
+- **The proxy:** it listens on `127.0.0.1` (WSL forwards it to Windows), connects only to the pages asked for, and stops when the batch ends. It needs `python3` in the distro.
+- **The check:** before a batch, Lattice tries one connection to each page from Windows, and from a running distro for those Windows can't reach.
+- **Turning it off:** `LATTICE_SHOTS_VIA=off`.
+
 ### When a page changes
 
 - **Kept again only when it looks different:** each picture gets a small fingerprint of how it looks. A page that hasn't changed keeps its one picture, and the details say when it last looked the same.

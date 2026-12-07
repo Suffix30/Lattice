@@ -52,7 +52,7 @@ export const NO_BROWSER =
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-function freePort(): Promise<number> {
+export function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const s = createServer().listen(0, "127.0.0.1", () => {
       const a = s.address();
@@ -72,8 +72,11 @@ export type Browser = {
   close: () => Promise<void>;
 };
 
-/** Start the browser on a blank page. Throws when it can't be found or doesn't start. */
-export async function openBrowser(): Promise<Browser> {
+/**
+ * Start the browser on a blank page. Throws when it can't be found or doesn't start.
+ * `proxyPort` sends its pages through a local proxy (route.server.ts).
+ */
+export async function openBrowser(proxyPort?: number): Promise<Browser> {
   const exe = findBrowser();
   if (!exe) throw new Error(NO_BROWSER);
   const port = await freePort();
@@ -102,6 +105,7 @@ export async function openBrowser(): Promise<Browser> {
       "--metrics-recording-only",
       "--dns-prefetch-disable",
       "--disable-features=Translate,OptimizationHints,MediaRouter,AutofillServerCommunication,InterestFeedContentSuggestions",
+      ...(proxyPort ? [`--proxy-server=http://127.0.0.1:${proxyPort}`] : []),
       "about:blank",
     ],
     { stdio: "ignore" },

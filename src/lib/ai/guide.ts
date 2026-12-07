@@ -58,7 +58,7 @@ is lattice_guide.
   output is the program's newest run, which the read tools see.
 - lattice_takeover_check: check names for subdomain takeover (CNAMEs, then the page's sign).
 - lattice_find_origins: look for the real servers behind a project's CDN names.
-- lattice_screenshots_take: screenshot web pages (at most 25), kept again only when they change.
+- lattice_screenshots_take: screenshot web pages (at most 25), kept again only when they change. On Windows, a page only a WSL distro reaches (a lab VPN in Kali) loads through that distro by itself.
 - lattice_exposure: Shodan's InternetDB for public addresses: open ports, software, CVEs, tags.
 - lattice_locate: where public addresses are (city), from a local database, then ip-api.com.
 - lattice_freshness_lookup: a fresh duplicate-risk lookup (certificate logs, Internet Archive,

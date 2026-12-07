@@ -20,7 +20,8 @@ import { headerOf, pacer, programFromRules, type ProgramRules } from "@/lib/scan
 import { checkScope, parseScopeFile, type ScopeFile } from "@/lib/scan/scopefile";
 import { loadScope, scopePath } from "@/lib/scan/scopefile.server";
 import { parseTarget } from "@/lib/scan/target";
-import { openBrowser, VIEW, type Browser } from "./browser.server";
+import { freePort, openBrowser, VIEW, type Browser } from "./browser.server";
+import { distroRoutes, startProxy, type DistroProxy } from "./route.server";
 import {
   looksDifferent,
   MAX_SHOT_URLS,
@@ -282,16 +283,49 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
   let notReached = 0;
   if (!go.length) return { results, notReached };
 
-  let b: Browser;
-  try {
-    b = await openBrowser();
-  } catch (e) {
-    const note = e instanceof Error ? e.message : String(e);
-    for (const url of go) results.push({ url, state: "failed", note });
-    return { results, notReached };
+  // Pages Windows can't reach but a running WSL distro can (a lab VPN in Kali) go through it.
+  const routes = await distroRoutes(go);
+  const groups = new Map<string | undefined, string[]>();
+  for (const url of go) {
+    const via = routes.get(url);
+    groups.set(via, [...(groups.get(via) ?? []), url]);
   }
   const index = await readIndex();
   const stopAt = Date.now() + DEADLINE_MS;
+  try {
+    for (const [via, urls] of groups) {
+      notReached += await batch(urls, via, ask, index, stopAt, results);
+    }
+  } finally {
+    await prune(index);
+    await writeJson(indexPath(), index);
+  }
+  return { results, notReached };
+}
+
+/** Take some pages with one browser, through a distro when `via` names one. */
+async function batch(
+  urls: string[],
+  via: string | undefined,
+  ask: ShotAsk,
+  index: Index,
+  stopAt: number,
+  results: ShotResult[],
+): Promise<number> {
+  let notReached = 0;
+  let proxy: DistroProxy | undefined;
+  let b: Browser;
+  try {
+    if (via) proxy = await startProxy(via, urls, await freePort());
+    b = await openBrowser(proxy?.port);
+  } catch (e) {
+    proxy?.close();
+    const note = e instanceof Error ? e.message : String(e);
+    for (const url of urls) results.push({ url, state: "failed", note });
+    return notReached;
+  }
+  const through = via ? `Loaded through ${via}: Windows can't reach it.` : undefined;
+  const join2 = (...notes: (string | undefined)[]) => notes.filter(Boolean).join(" ") || undefined;
   try {
     await b.send("Page.enable");
     await b.send("Network.enable");
@@ -309,7 +343,7 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
       await b.send("Network.setExtraHTTPHeaders", { headers: { [header.name]: header.value } });
     const pace = pacer(ask.program?.rate);
 
-    for (const url of go) {
+    for (const url of urls) {
       if (Date.now() > stopAt) {
         notReached += 1;
         continue;
@@ -327,7 +361,7 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
       if (!taken.ok) {
         entry.problem = taken.note;
         index.entries[url] = entry;
-        results.push({ url, state: "failed", note: taken.note });
+        results.push({ url, state: "failed", note: join2(taken.note, through) });
         continue;
       }
       delete entry.problem;
@@ -337,7 +371,7 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
         : undefined;
       if (!looksDifferent(last?.hash, taken.hash)) {
         index.entries[url] = entry;
-        results.push({ url, state: "same", note: heldNote });
+        results.push({ url, state: "same", note: join2(heldNote, through) });
         continue;
       }
       const v: ShotVersion = {
@@ -350,12 +384,11 @@ async function run(ask: ShotAsk): Promise<ShotReport> {
       await saveImage(fileOf(url, at), taken.jpeg);
       entry.versions.push(v);
       index.entries[url] = entry;
-      results.push({ url, state: last ? "changed" : "new", note: heldNote });
+      results.push({ url, state: last ? "changed" : "new", note: join2(heldNote, through) });
     }
   } finally {
     await b.close();
-    await prune(index);
-    await writeJson(indexPath(), index);
+    proxy?.close();
   }
-  return { results, notReached };
+  return notReached;
 }
