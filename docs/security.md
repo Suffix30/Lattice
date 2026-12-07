@@ -56,6 +56,7 @@ Start Lattice with any of these:
 | `LATTICE_AI=off`        | The [AI connection](ai.md) (`/mcp`).                                                                                                                                |
 | `LATTICE_WSL_LINK=off`  | Putting back WSL's link to Windows programs when a distro removed it (see [An AI tool in WSL](ai.md#an-ai-tool-in-wsl-lattice-on-windows)).                         |
 | `LATTICE_SHOTS_VIA=off` | Loading screenshots through a WSL distro when Windows can't reach the page (see [Pages only WSL reaches](bug-bounty.md#pages-only-wsl-reaches-windows)).            |
+| `LATTICE_WSL_MTU=off`   | Lowering a WSL VPN's packet size when WSL's network can't carry it (see [Lab VPNs](running-scans.md#lab-vpns-hack-the-box-tryhackme)).                              |
 
 The AI connection needs the key like everything else, and only reads unless Lattice was started with `LATTICE_AI_SCAN=on`. Even then, your AI tool asks you before each scan or settings change, the scope file can't be changed from it, a scan for a project is held to its scope rules, and a scope file (`LATTICE_SCOPE`) holds every scan (see [Letting it scan](ai.md#letting-it-scan)).
 

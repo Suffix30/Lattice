@@ -319,6 +319,7 @@ Lattice can keep a picture of a web page, so you can see what is there without o
 - **Only the page's own host:** the page may load only from its own host name. Requests to anything else (fonts, analytics, CDNs) are held back, and the result says how many hosts were. A redirect to another host isn't followed.
 - **The program's rate and header** go with every request, as with a scan.
 - **Certificate errors** are ignored, since test hosts often have bad certificates.
+- **Apps that draw themselves:** after the page loads, Lattice waits until nothing has loaded for a moment (at most 10 seconds more), so a page built by its scripts isn't taken blank.
 - **What is kept:** the top 1280×800 of the page as a JPEG, with its title and status.
 
 ### Pages only WSL reaches (Windows)
@@ -328,6 +329,7 @@ A lab VPN (Hack The Box, TryHackMe) is often connected inside a WSL distro such 
 - **How:** when Windows can't reach a page but a running distro can, Lattice runs a small proxy in that distro for the batch. The browser stays on Windows, and the page loads through the distro and its VPN. The result says **Loaded through** and the distro.
 - **Names:** they resolve in the distro, so a box name in Kali's `/etc/hosts` (`box.htb`) works.
 - **The proxy:** it listens on `127.0.0.1` (WSL forwards it to Windows), connects only to the pages asked for, and stops when the batch ends. It needs `python3` in the distro.
+- **Small packets:** it asks the box for small packets, since a VPN in WSL often can't carry full-size ones (see [Lab VPNs](running-scans.md#lab-vpns-hack-the-box-tryhackme)).
 - **The check:** before a batch, Lattice tries one connection to each page from Windows, and from a running distro for those Windows can't reach.
 - **Turning it off:** `LATTICE_SHOTS_VIA=off`.
 

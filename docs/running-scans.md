@@ -120,6 +120,7 @@ The **Run on** row lists every place Lattice can scan from, found automatically:
 - **VPN in a WSL distro** (`sudo openvpn lab.ovpn` in Kali): nmap and BBOT scans in that distro reach the boxes; pick it, or **This PC**, which runs them there. Screenshots load through the distro (see [Pages only WSL reaches](bug-bounty.md#pages-only-wsl-reaches-windows)). Windows itself can't reach the boxes, so the built-in scanner on **This PC** can't either.
 - **VPN on Windows** (the OpenVPN client): everything reaches the boxes, including your own browser, and WSL distros usually reach them through Windows too.
 - **Every distro:** WSL distros share one network, so a VPN started in Kali covers Ubuntu too. Each keeps its own `/etc/hosts`.
+- **Packet size:** a VPN started in WSL usually expects bigger packets than WSL's own network carries, so small replies arrive and big ones (a web app's scripts, a download) stall. While Lattice runs on Windows it lowers the VPN's packet size to fit, as root through a running distro, and `lattice.log` says when. It lasts until the VPN reconnects, when Lattice does it again. `LATTICE_WSL_MTU=off` turns it off.
 - **A box name** (`box.htb`): add it to the `/etc/hosts` of the distro with the VPN, as the box's page says.
 
 ## VirtualBox VMs

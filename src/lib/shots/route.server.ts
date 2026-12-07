@@ -7,6 +7,7 @@
  * - It listens on 127.0.0.1 in the distro, which WSL forwards to Windows' own 127.0.0.1.
  * - It connects only to the hosts and ports of the pages asked for. Anything else gets 403.
  * - Names resolve in the distro, so a name in its /etc/hosts (`box.htb`) works.
+ * - It asks the far end for small packets, since a VPN in WSL often can't carry full-size ones.
  * - It stops when Lattice closes it (its input ends), and after 15 minutes regardless.
  *
  * It needs python3 in the distro. Off Windows, or with LATTICE_SHOTS_VIA=off, pages load
@@ -41,6 +42,24 @@ def stop():
         os._exit(0)
 threading.Thread(target=stop, daemon=True).start()
 threading.Timer(900, lambda: os._exit(0)).start()
+def dial(host, p):
+    # Ask for small packets: a VPN inside WSL often can't carry full-size ones, and then
+    # anything bigger than a page's first few kilobytes stalls.
+    err = None
+    for af, kind, proto, _, addr in socket.getaddrinfo(host, p, 0, socket.SOCK_STREAM):
+        s = socket.socket(af, kind, proto)
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_MAXSEG, 1100)
+        except OSError:
+            pass
+        s.settimeout(15)
+        try:
+            s.connect(addr)
+            return s
+        except OSError as e:
+            err = e
+            s.close()
+    raise err or OSError("no address")
 def relay(a, b):
     socks = [a, b]
     while True:
@@ -78,7 +97,7 @@ def handle(c):
         if "%s:%d" % (host, p) not in allow:
             c.sendall(b"HTTP/1.1 403 Forbidden\\r\\nConnection: close\\r\\n\\r\\n")
             return
-        up = socket.create_connection((host, p), timeout=15)
+        up = dial(host, p)
         up.settimeout(None)
         if method == "CONNECT":
             c.sendall(b"HTTP/1.1 200 Connection established\\r\\n\\r\\n")

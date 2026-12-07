@@ -34,6 +34,10 @@ import {
 
 /** How long one page may take to load before it is taken as it is. */
 const PAGE_MS = 20_000;
+/** After load, how long to wait at most for the page to finish drawing itself. */
+const SETTLE_MS = 10_000;
+/** The network counts as quiet after this long with nothing loading. */
+const QUIET_MS = 800;
 /** A batch stops starting pages after this long. */
 const DEADLINE_MS = 5 * 60_000;
 const DEFAULT_CAP_MB = 500;
@@ -151,6 +155,10 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
   let status: number | undefined;
   let loaded!: () => void;
   const load = new Promise<void>((r) => (loaded = r));
+  // An app that draws itself with scripts (most of them now) is blank at "load": it is taken
+  // once the network has been quiet for a moment, or after SETTLE_MS more.
+  const inFlight = new Set<string>();
+  let lastNet = Date.now();
   const offs = [
     b.on("Fetch.requestPaused", (p) => {
       const requestId = p.requestId as string;
@@ -184,6 +192,18 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
       }
     }),
     b.on("Page.loadEventFired", () => loaded()),
+    b.on("Network.requestWillBeSent", (p) => {
+      inFlight.add(p.requestId as string);
+      lastNet = Date.now();
+    }),
+    b.on("Network.loadingFinished", (p) => {
+      inFlight.delete(p.requestId as string);
+      lastNet = Date.now();
+    }),
+    b.on("Network.loadingFailed", (p) => {
+      inFlight.delete(p.requestId as string);
+      lastNet = Date.now();
+    }),
   ];
   try {
     const nav = await b.send<{ errorText?: string }>("Page.navigate", { url });
@@ -196,7 +216,10 @@ async function capture(b: Browser, url: string, pace: () => Promise<void>): Prom
       return { ok: false, note: NET_ERRORS[nav.errorText] ?? `It didn't load (${nav.errorText}).` };
     }
     await Promise.race([load, new Promise((r) => setTimeout(r, PAGE_MS))]);
-    await new Promise((r) => setTimeout(r, 800));
+    const settleBy = Date.now() + SETTLE_MS;
+    do await new Promise((r) => setTimeout(r, 250));
+    while (Date.now() < settleBy && (inFlight.size > 0 || Date.now() - lastNet < QUIET_MS));
+    await new Promise((r) => setTimeout(r, 300));
     const title = await b
       .send<{ result: { value?: unknown } }>("Runtime.evaluate", {
         expression: "document.title",

@@ -34,6 +34,9 @@ async function tick(): Promise<void> {
     // with the monitor off, since an AI tool in WSL needs it to reach Lattice at all.
     const { keepWslLink } = await import("@/lib/scan/wsllink.server");
     await keepWslLink().catch(() => undefined);
+    // A VPN in WSL whose packets are too big for WSL's network: lowered so big replies arrive.
+    const { keepVpnMtu } = await import("@/lib/scan/wslmtu.server");
+    await keepVpnMtu().catch(() => undefined);
     if (process.env.LATTICE_MONITOR === "off") return;
     await runWatches();
     const { runScanWatches } = await import("@/lib/monitor/scheduler.server");
