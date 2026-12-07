@@ -479,7 +479,8 @@ describe("everything else an AI tool may do", () => {
     delete process.env.LATTICE_HOME;
     delete process.env.LATTICE_AI_SCAN;
     delete process.env.LATTICE_WATCHES;
-    await rm(home, { recursive: true, force: true });
+    // Reading config.json refreshes its backup in the background: retry while that lands.
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   it("has a guide that names every tool it offers", async () => {
