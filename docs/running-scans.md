@@ -86,7 +86,7 @@ Under the target are the same safeguards a scan watch has. **Skip**, **Ports**, 
 ### nmap and BBOT on Windows
 
 - **No native build:** nmap and BBOT have no native Windows build.
-- **Through WSL:** if you pick one on **This PC** running Windows and a WSL distro has it, Lattice runs it through that distro (shown as _via Ubuntu_). The Start button reads **Start on this PC (via Ubuntu)**.
+- **Through WSL:** if you pick one on **This PC** running Windows and a WSL distro has it, Lattice runs it through that distro (shown as _via Ubuntu_). A distro that is stopped is started for the scan when no running one has the tool. The Start button reads **Start on this PC (via Ubuntu)**.
 - **Your network:** WSL reaches your Windows network over its NAT, so you still scan your own range.
 
 ## Run on: where the scan comes from

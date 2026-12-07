@@ -590,7 +590,40 @@ async function wslToolProviders(): Promise<
     if (kv.get("nmap") && !out.nmap) out.nmap = { distro, version: version(kv.get("nmapver")) };
     if (kv.get("bbot") && !out.bbot) out.bbot = { distro };
   }
+  if (out.nmap) lastHad.nmap = out.nmap.distro;
+  if (out.bbot) lastHad.bbot = out.bbot.distro;
   return out;
+}
+
+/** The distro each tool was last found in, so a stopped one can be used without a look. */
+const lastHad: Partial<Record<"nmap" | "bbot", string>> = {};
+
+/**
+ * On Windows, a stopped WSL distro that has nmap or BBOT, for a This PC scan when no running
+ * one has it. The one it was last found in, if it is still installed; else, with look, each
+ * stopped distro is asked in turn (which starts it, as the scan would anyway).
+ */
+export async function stoppedWslWith(
+  tool: "nmap" | "bbot",
+  look: boolean,
+): Promise<string | undefined> {
+  if (process.platform !== "win32") return undefined;
+  const stopped = (await listLocations()).filter((l) => l.kind === "wsl" && l.state !== "running");
+  const known = lastHad[tool];
+  if (known && stopped.some((d) => d.name === known)) return known;
+  if (!look) return undefined;
+  for (const d of stopped) {
+    const res = await capture(
+      "wsl",
+      ["-d", d.name, "-e", "bash", "-lc", `${WSL_TOOL_PROBE.split("\n")[0]}\ncommand -v ${tool}`],
+      60_000,
+    );
+    if (res.code === 0 && res.out.trim()) {
+      lastHad[tool] = d.name;
+      return d.name;
+    }
+  }
+  return undefined;
 }
 
 /** One script answers "which tools, which versions, which networks" on a Linux location. */

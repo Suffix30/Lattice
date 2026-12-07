@@ -14,6 +14,7 @@ import {
   locationDetail,
   sshKeyInfo,
   startLocation,
+  stoppedWslWith,
   type Proc,
 } from "@/lib/scan/locations.server";
 import { bbotKeepLine } from "@/lib/graph/bbot";
@@ -614,11 +615,16 @@ async function plan(
     const detail = await locationDetail(loc.id, input.sshUser, false);
     if (!detail.ok) throw new Error(detail.reason);
     const tool = detail.tools[input.engine];
-    if (!tool.available)
+    // This PC on Windows: the tool may be in a WSL distro that isn't running yet.
+    const asleep =
+      !tool.available && loc.kind === "local" && input.engine !== "builtin"
+        ? await stoppedWslWith(input.engine, !opts.cached)
+        : undefined;
+    if (!tool.available && !asleep)
       throw new Error(
         tool.missing ?? `${ENGINE_NAME[input.engine]} isn't available on ${loc.label}.`,
       );
-    viaDistro = loc.kind === "local" ? tool.via : undefined;
+    viaDistro = loc.kind === "local" ? (asleep ?? tool.via) : undefined;
   }
   if (viaDistro) sendsFrom = { id: `wsl:${viaDistro}`, label: viaDistro };
   // A required network interface must be there, with an address, when the run starts. The
