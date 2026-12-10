@@ -116,9 +116,10 @@ export function titleOf(html: string): string {
   const m = html.match(/<title[^>]*>([\s\S]{0,400}?)<\/title>/i);
   return m
     ? m[1]
-        .replace(/&amp;/g, "&")
         .replace(/&#39;|&apos;/g, "'")
         .replace(/&quot;/g, '"')
+        // Last, so "&amp;quot;" stays "&quot;" instead of becoming a quote.
+        .replace(/&amp;/g, "&")
         .replace(/\s+/g, " ")
         .trim()
     : "";

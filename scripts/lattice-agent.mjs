@@ -569,11 +569,12 @@ function withTimeout(p, ms) {
 }
 function decodeEntities(s) {
   return s
-    .replace(/&amp;/g, "&")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+    .replace(/&#39;/g, "'")
+    // Last, so "&amp;lt;" stays "&lt;" instead of becoming "<".
+    .replace(/&amp;/g, "&");
 }
 function toNum(ip) {
   return ip.split(".").reduce((n, p) => n * 256 + Number(p), 0);
